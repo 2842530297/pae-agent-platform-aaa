@@ -48,7 +48,7 @@ def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
     try:
         session_id = ensure_session(session_id)
     except api_client.ApiError as exc:
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", "", btn_off(), btn_off()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", "", btn_off(), btn_off()
         return
     yield format_progress(0.02, "正在上传压缩包到分析服务…"), "", btn_off(), btn_off()
     try:
@@ -57,7 +57,7 @@ def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
         yield format_progress(0.8, "正在识别数据格式…"), "", btn_off(), btn_off()
         result = _detect_or_cleanup(agent, "single", {"data_path": uploaded["path"]}, [uploaded["staging_id"]], session_id)
         mb = max(uploaded.get("bytes") or 0, 0) // (1024 * 1024)
-        note = f"<p style='color:#8b9bb4;font-size:13px;'>已占用临时空间约 {mb} MB，生成报告后自动删除。</p>"
+        note = f"<p class='pae-msg-muted'>已占用临时空间约 {mb} MB，生成报告后自动删除。</p>"
         progress(1, desc="识别完成")
         ok = bool(result.get("ok"))
         yield (
@@ -67,21 +67,21 @@ def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
             btn_on() if ok else btn_off(),
         )
     except api_client.ApiError as exc:
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", "", btn_on(), btn_off()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", "", btn_on(), btn_off()
 
 
 def run_single(agent: str, session_id, resolved_path, force_refresh, progress=gr.Progress()):
-    yield "<p style='color:#8b9bb4;'>正在生成报告…</p>", btn_off(), btn_off()
+    yield "<p class='pae-msg-muted'>正在生成报告…</p>", btn_off(), btn_off()
     try:
         session_id = ensure_session(session_id)
         progress(0.15, desc="正在生成报告")
         result = api_client.run(agent, "single", {"data_path": resolved_path}, bool(force_refresh), session_id)
         progress(1, desc="报告已生成")
         kpi = format_kpi(result.get("summary"), result.get("cache_hit", False), result.get("elapsed_ms"))
-        done = "<p style='color:#34d399;font-size:13px;'>原始数据包已删除。报告仅当前浏览器会话可见，关闭或点「清除我的数据」后也会删除。</p>"
+        done = "<p class='pae-msg-ok'>原始数据包已删除。报告仅当前浏览器会话可见，关闭或点「清除我的数据」后也会删除。</p>"
         yield kpi + done + report_iframe(result["job_id"], result.get("artifacts") or []), btn_off(), btn_off()
     except api_client.ApiError as exc:
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", btn_off(), btn_on()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", btn_off(), btn_on()
 
 
 def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress()):
@@ -89,7 +89,7 @@ def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress())
     try:
         session_id = ensure_session(session_id)
     except api_client.ApiError as exc:
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", "", "", btn_off(), btn_off()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", "", "", btn_off(), btn_off()
         return
     yield format_progress(0.02, "正在上传基准数据包…"), "", "", btn_off(), btn_off()
     try:
@@ -116,18 +116,18 @@ def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress())
                 api_client.delete_staging(sid, session_id)
             except api_client.ApiError:
                 pass
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", "", "", btn_on(), btn_off()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", "", "", btn_on(), btn_off()
 
 
 def run_compare(agent: str, session_id, path_a, path_b, force_refresh, progress=gr.Progress()):
-    yield "<p style='color:#8b9bb4;'>正在生成比对报告…</p>", btn_off(), btn_off()
+    yield "<p class='pae-msg-muted'>正在生成比对报告…</p>", btn_off(), btn_off()
     try:
         session_id = ensure_session(session_id)
         progress(0.15, desc="正在生成比对报告")
         result = api_client.run(agent, "compare", {"path_a": path_a, "path_b": path_b}, bool(force_refresh), session_id)
         progress(1, desc="报告已生成")
         kpi = format_kpi(result.get("summary"), result.get("cache_hit", False), result.get("elapsed_ms"))
-        done = "<p style='color:#34d399;font-size:13px;'>两侧原始数据已删除。报告仅当前会话可见。</p>"
+        done = "<p class='pae-msg-ok'>两侧原始数据已删除。报告仅当前会话可见。</p>"
         yield kpi + done + report_iframe(result["job_id"], result.get("artifacts") or []), btn_off(), btn_off()
     except api_client.ApiError as exc:
-        yield f"<p style='color:#f87171;'>{exc.message}</p>", btn_off(), btn_on()
+        yield f"<p class='pae-msg-err'>{exc.message}</p>", btn_off(), btn_on()

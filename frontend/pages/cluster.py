@@ -28,7 +28,7 @@ def _run_compare(session_id, path_a, path_b, force, progress=gr.Progress()):
 def build_cluster(session):
     with gr.Column(visible=False, elem_classes=["pae-page"]) as page:
         gr.HTML(CLUSTER_HERO)
-        to_card = gr.Button("看起来像单卡数据？去单卡分析", elem_classes=["ghost-btn"])
+        to_card = gr.Button("看起来像单卡数据？去单卡分析", elem_classes=["link-btn"])
         with gr.Tabs():
             with gr.Tab("单集群"):
                 zip_file = gr.File(label="上传数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])

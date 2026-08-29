@@ -28,7 +28,7 @@ def _run_compare(session_id, path_a, path_b, force, progress=gr.Progress()):
 def build_card(session):
     with gr.Column(visible=False, elem_classes=["pae-page"]) as page:
         gr.HTML(CARD_HERO)
-        to_cluster = gr.Button("看起来像集群数据？去集群分析", elem_classes=["ghost-btn"])
+        to_cluster = gr.Button("看起来像集群数据？去集群分析", elem_classes=["link-btn"])
         with gr.Tabs():
             with gr.Tab("单卡"):
                 zip_file = gr.File(label="上传数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])

@@ -47,11 +47,13 @@ def build_app() -> gr.Blocks:
         with gr.Row(elem_id="pae-shell"):
             with gr.Column(scale=1, min_width=240, elem_id="pae-nav"):
                 gr.HTML(NAV_BRAND)
-                nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn"])
+                nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn", "is-active"])
                 nav_cluster = gr.Button("集群分析", elem_id="nav-cluster", elem_classes=["nav-btn"])
                 nav_card = gr.Button("单卡分析", elem_id="nav-card", elem_classes=["nav-btn"])
-                gr.HTML("<div style='margin-top:18px;padding:10px 12px;color:#64748b;font-size:12px;line-height:1.5;'>数据按浏览器标签页隔离<br/>刷新保持同一会话，关标签即换新</div>")
+                gr.HTML("<div class='nav-note'>数据按浏览器标签页隔离。刷新保持同一会话，关闭标签即换新。</div>")
             with gr.Column(scale=5, elem_id="pae-main"):
+                with gr.Row(elem_id="pae-topbar"):
+                    theme_btn = gr.Button("☀", elem_id="pae-theme-toggle", size="sm")
                 home_page, home_to_cluster, home_to_card, home_load = build_home(sid_box)
                 cluster_page, cluster_to_card = build_cluster(sid_box)
                 card_page, card_to_cluster = build_card(sid_box)
@@ -68,6 +70,11 @@ def build_app() -> gr.Blocks:
             outputs=[sid_box, *home_load[1]],
             js="""
             (current) => {
+              if (window.paeApplyTheme) {
+                var t = 'dark';
+                try { if (localStorage.getItem('paeTheme') === 'light') t = 'light'; } catch (e) {}
+                window.paeApplyTheme(t);
+              }
               const stored = (window.paeReadSid && window.paeReadSid()) || '';
               return [stored || current || ''];
             }
@@ -86,6 +93,11 @@ def build_app() -> gr.Blocks:
         home_to_card.click(lambda: _show("card"), js="() => { window.paeGo('card'); }", **kw)
         cluster_to_card.click(lambda: _show("card"), js="() => { window.paeGo('card'); }", **kw)
         card_to_cluster.click(lambda: _show("cluster"), js="() => { window.paeGo('cluster'); }", **kw)
+        theme_btn.click(
+            fn=None,
+            js="() => { if (window.paeToggleTheme) window.paeToggleTheme(); }",
+            show_progress="hidden",
+        )
     return demo
 
 

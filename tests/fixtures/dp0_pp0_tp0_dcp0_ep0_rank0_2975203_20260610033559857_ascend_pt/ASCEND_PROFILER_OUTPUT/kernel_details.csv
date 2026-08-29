@@ -1,0 +1,4 @@
+Name,Type,Duration(us),Wait Time(us),Block Dim,Step Id
+MatMul,Cube,12000,80,32,1
+Add,Vector,800,10,8,1
+AllReduce,HCCL,2400.0,40,1,2

@@ -1,0 +1,41 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    environment:
+      DATABASE_PATH: /app/data/pae.db
+      OUTPUT_DIR: /app/outputs
+      UPLOAD_DIR: /app/data/uploads
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-2147483648}
+      MAX_UNPACKED_BYTES: ${MAX_UNPACKED_BYTES:-8589934592}
+      STAGING_TTL_SECONDS: ${STAGING_TTL_SECONDS:-7200}
+      JOB_TTL_SECONDS: ${JOB_TTL_SECONDS:-7200}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./cluster-analysis:/app/cluster-analysis
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+    environment:
+      API_BASE_URL: http://backend:8000
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+      GRADIO_SERVER_NAME: 0.0.0.0
+      GRADIO_SERVER_PORT: "3000"
+      GRADIO_ANALYTICS_ENABLED: "false"
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-2147483648}
+    volumes:
+      - ./frontend:/app/frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped

@@ -1,0 +1,3 @@
+Op Name,OP Type,Task Type,Task Duration(us),Task Wait Time(us),Block Dim
+MatMul,Cube,AI_CORE,16000,80,32
+Add,Vector,AI_VECTOR,800,10,8

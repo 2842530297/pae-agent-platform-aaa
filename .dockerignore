@@ -1,0 +1,12 @@
+.venv
+.git
+__pycache__
+**/__pycache__
+*.pyc
+data
+outputs
+tests/fixtures
+.cursor
+*.db
+*.db-wal
+*.db-shm

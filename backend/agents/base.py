@@ -63,7 +63,7 @@ class BaseAgent:
     def detect(self, mode: str, inputs: dict[str, Any]) -> DetectResult:
         raise NotImplementedError
 
-    def extract(self, path: str) -> dict[str, Any]:
+    def extract(self, path: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
     def render(

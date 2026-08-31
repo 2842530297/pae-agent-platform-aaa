@@ -12,9 +12,10 @@ if str(ROOT) not in sys.path:
 
 import gradio as gr
 
-from frontend.pages.cluster import build_cluster
+from frontend.pages.cluster_analysis import build_cluster_analysis
+from frontend.pages.compare import build_compare
+from frontend.pages.dump import build_dump
 from frontend.pages.home import build_home, refresh_home
-from frontend.pages.single_card import build_card
 from frontend.theme import CUSTOM_CSS, HEAD, NAV_BRAND, make_theme
 
 _SID_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -24,13 +25,11 @@ _SAVE_SID_JS = """
 }
 """
 
+PAGES = ("home", "cluster-analysis", "compare-analyzer", "ascend-dump-analyzer")
+
 
 def _show(page: str):
-    return (
-        gr.update(visible=page == "home"),
-        gr.update(visible=page == "cluster"),
-        gr.update(visible=page == "card"),
-    )
+    return tuple(gr.update(visible=page == name) for name in PAGES)
 
 
 def build_app() -> gr.Blocks:
@@ -48,15 +47,17 @@ def build_app() -> gr.Blocks:
             with gr.Column(scale=1, min_width=240, elem_id="pae-nav"):
                 gr.HTML(NAV_BRAND)
                 nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn", "is-active"])
-                nav_cluster = gr.Button("集群分析", elem_id="nav-cluster", elem_classes=["nav-btn"])
-                nav_card = gr.Button("单卡分析", elem_id="nav-card", elem_classes=["nav-btn"])
-                gr.HTML("<div class='nav-note'>数据按浏览器标签页隔离。刷新保持同一会话，关闭标签即换新。</div>")
+                nav_cluster = gr.Button("集群性能分析", elem_id="nav-cluster-analysis", elem_classes=["nav-btn"])
+                nav_compare = gr.Button("性能比对", elem_id="nav-compare-analyzer", elem_classes=["nav-btn"])
+                nav_dump = gr.Button("环境 Dump", elem_id="nav-ascend-dump-analyzer", elem_classes=["nav-btn"])
+                gr.HTML("<div class='nav-note'>按 Skill 分工具。数据按浏览器标签页隔离。刷新保持同一会话，关闭标签即换新。</div>")
             with gr.Column(scale=5, elem_id="pae-main"):
                 with gr.Row(elem_id="pae-topbar"):
                     theme_btn = gr.Button("☀", elem_id="pae-theme-toggle", size="sm")
-                home_page, home_to_cluster, home_to_card, home_load = build_home(sid_box)
-                cluster_page, cluster_to_card = build_cluster(sid_box)
-                card_page, card_to_cluster = build_card(sid_box)
+                home_page, home_load = build_home(sid_box)
+                cluster_page = build_cluster_analysis(sid_box)
+                compare_page = build_compare(sid_box)
+                dump_page = build_dump(sid_box)
 
         def _boot(current: str | None = None):
             raw = str(current or "").strip()
@@ -84,15 +85,12 @@ def build_app() -> gr.Blocks:
             inputs=[sid_box],
             js=_SAVE_SID_JS,
         )
-        outs = [home_page, cluster_page, card_page]
+        outs = [home_page, cluster_page, compare_page, dump_page]
         kw = dict(outputs=outs, show_progress="hidden")
         nav_home.click(lambda: _show("home"), js="() => { window.paeGo('home'); }", **kw)
-        nav_cluster.click(lambda: _show("cluster"), js="() => { window.paeGo('cluster'); }", **kw)
-        nav_card.click(lambda: _show("card"), js="() => { window.paeGo('card'); }", **kw)
-        home_to_cluster.click(lambda: _show("cluster"), js="() => { window.paeGo('cluster'); }", **kw)
-        home_to_card.click(lambda: _show("card"), js="() => { window.paeGo('card'); }", **kw)
-        cluster_to_card.click(lambda: _show("card"), js="() => { window.paeGo('card'); }", **kw)
-        card_to_cluster.click(lambda: _show("cluster"), js="() => { window.paeGo('cluster'); }", **kw)
+        nav_cluster.click(lambda: _show("cluster-analysis"), js="() => { window.paeGo('cluster-analysis'); }", **kw)
+        nav_compare.click(lambda: _show("compare-analyzer"), js="() => { window.paeGo('compare-analyzer'); }", **kw)
+        nav_dump.click(lambda: _show("ascend-dump-analyzer"), js="() => { window.paeGo('ascend-dump-analyzer'); }", **kw)
         theme_btn.click(
             fn=None,
             js="() => { if (window.paeToggleTheme) window.paeToggleTheme(); }",

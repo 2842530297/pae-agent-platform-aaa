@@ -138,7 +138,7 @@ def test_end_to_end_preview_then_download():
 
 def _run_with_clients(backend: TestClient, proxy: TestClient, rank0: Path, rank1: Path, zip0: Path):
     run = backend.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": str(rank0)}},
     )
@@ -186,13 +186,13 @@ def _run_with_clients(backend: TestClient, proxy: TestClient, rank0: Path, rank1
     assert uploaded.status_code == 200, uploaded.text
     path = uploaded.json()["path"]
     detect = backend.post(
-        "/api/v1/agents/card/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": path}},
     )
     assert detect.json()["ok"] is True
     run_up = backend.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": path}},
     )
@@ -204,7 +204,7 @@ def _run_with_clients(backend: TestClient, proxy: TestClient, rank0: Path, rank1
     assert proxy.get(f"/pae-files/{up_job}/{up_art['filename']}", params={"k": up_token, "download": "1"}).status_code == 200
 
     compare = backend.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "compare", "inputs": {"path_a": str(rank0), "path_b": str(rank1)}},
     )

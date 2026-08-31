@@ -1,3 +1,3 @@
-from backend.routers import agents, card, cluster, files, jobs, uploads
+from backend.routers import agents, card, cluster, compare, dump, files, jobs, uploads
 
-__all__ = ["agents", "card", "cluster", "files", "jobs", "uploads"]
+__all__ = ["agents", "card", "cluster", "compare", "dump", "files", "jobs", "uploads"]

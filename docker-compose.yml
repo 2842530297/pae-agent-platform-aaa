@@ -16,7 +16,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./outputs:/app/outputs
-      - ./cluster-analysis:/app/cluster-analysis
+      - ./skills:/app/skills
     ports:
       - "8000:8000"
     restart: unless-stopped

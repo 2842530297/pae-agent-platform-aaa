@@ -44,7 +44,7 @@ def on_compare_files(file_a, file_b):
     return btn_on() if ready else btn_off(), btn_off(), "", "", "", ""
 
 
-def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
+def detect_single(agent: str, session_id, zip_file, progress=gr.Progress(), extra: dict | None = None):
     try:
         session_id = ensure_session(session_id)
     except api_client.ApiError as exc:
@@ -55,7 +55,8 @@ def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
         uploaded = ingest_upload(zip_file, session_id, on_progress=progress_cb(progress, 0.05, 0.7, "上传中"))
         progress(0.8, desc="正在识别数据格式")
         yield format_progress(0.8, "正在识别数据格式…"), "", btn_off(), btn_off()
-        result = _detect_or_cleanup(agent, "single", {"data_path": uploaded["path"]}, [uploaded["staging_id"]], session_id)
+        payload = {"data_path": uploaded["path"], **(extra or {})}
+        result = _detect_or_cleanup(agent, "single", payload, [uploaded["staging_id"]], session_id)
         mb = max(uploaded.get("bytes") or 0, 0) // (1024 * 1024)
         note = f"<p class='pae-msg-muted'>已占用临时空间约 {mb} MB，生成报告后自动删除。</p>"
         progress(1, desc="识别完成")
@@ -70,12 +71,13 @@ def detect_single(agent: str, session_id, zip_file, progress=gr.Progress()):
         yield f"<p class='pae-msg-err'>{exc.message}</p>", "", btn_on(), btn_off()
 
 
-def run_single(agent: str, session_id, resolved_path, force_refresh, progress=gr.Progress()):
+def run_single(agent: str, session_id, resolved_path, force_refresh, progress=gr.Progress(), extra: dict | None = None):
     yield "<p class='pae-msg-muted'>正在生成报告…</p>", btn_off(), btn_off()
     try:
         session_id = ensure_session(session_id)
         progress(0.15, desc="正在生成报告")
-        result = api_client.run(agent, "single", {"data_path": resolved_path}, bool(force_refresh), session_id)
+        payload = {"data_path": resolved_path, **(extra or {})}
+        result = api_client.run(agent, "single", payload, bool(force_refresh), session_id)
         progress(1, desc="报告已生成")
         kpi = format_kpi(result.get("summary"), result.get("cache_hit", False), result.get("elapsed_ms"))
         done = "<p class='pae-msg-ok'>原始数据包已删除。报告仅当前浏览器会话可见，关闭或点「清除我的数据」后也会删除。</p>"
@@ -84,7 +86,7 @@ def run_single(agent: str, session_id, resolved_path, force_refresh, progress=gr
         yield f"<p class='pae-msg-err'>{exc.message}</p>", btn_off(), btn_on()
 
 
-def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress()):
+def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress(), extra: dict | None = None):
     staging = []
     try:
         session_id = ensure_session(session_id)
@@ -100,7 +102,8 @@ def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress())
         staging.append(b["staging_id"])
         progress(0.82, desc="正在识别两侧数据")
         yield format_progress(0.85, "正在识别两侧数据…"), "", "", btn_off(), btn_off()
-        result = _detect_or_cleanup(agent, "compare", {"path_a": a["path"], "path_b": b["path"]}, staging, session_id)
+        payload = {"path_a": a["path"], "path_b": b["path"], **(extra or {})}
+        result = _detect_or_cleanup(agent, "compare", payload, staging, session_id)
         ok = bool(result.get("ok"))
         progress(1, desc="识别完成")
         yield (
@@ -119,12 +122,13 @@ def detect_compare(agent: str, session_id, zip_a, zip_b, progress=gr.Progress())
         yield f"<p class='pae-msg-err'>{exc.message}</p>", "", "", btn_on(), btn_off()
 
 
-def run_compare(agent: str, session_id, path_a, path_b, force_refresh, progress=gr.Progress()):
+def run_compare(agent: str, session_id, path_a, path_b, force_refresh, progress=gr.Progress(), extra: dict | None = None):
     yield "<p class='pae-msg-muted'>正在生成比对报告…</p>", btn_off(), btn_off()
     try:
         session_id = ensure_session(session_id)
         progress(0.15, desc="正在生成比对报告")
-        result = api_client.run(agent, "compare", {"path_a": path_a, "path_b": path_b}, bool(force_refresh), session_id)
+        payload = {"path_a": path_a, "path_b": path_b, **(extra or {})}
+        result = api_client.run(agent, "compare", payload, bool(force_refresh), session_id)
         progress(1, desc="报告已生成")
         kpi = format_kpi(result.get("summary"), result.get("cache_hit", False), result.get("elapsed_ms"))
         done = "<p class='pae-msg-ok'>两侧原始数据已删除。报告仅当前会话可见。</p>"

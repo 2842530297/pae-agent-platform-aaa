@@ -26,7 +26,7 @@ class ComingSoonAgent(BaseAgent):
             hint=self.spec.description,
         )
 
-    def extract(self, path: str) -> dict[str, Any]:
+    def extract(self, path: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         raise AgentError(self._msg())
 
     def render(self, mode, extracted, inputs, job_dir) -> AgentResult:

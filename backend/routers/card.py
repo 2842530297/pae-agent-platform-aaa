@@ -19,7 +19,7 @@ def _inputs(body: PathRequest, mode: str) -> dict:
 @router.post("/card/analyze")
 def card_analyze(body: PathRequest, session_id: str = Depends(require_session)):
     try:
-        return runtime.run("card", "single", _inputs(body, "single"), body.force_refresh, session_id=session_id)
+        return runtime.run("cluster-analysis", "single", _inputs(body, "single"), body.force_refresh, session_id=session_id)
     except AgentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
@@ -27,6 +27,6 @@ def card_analyze(body: PathRequest, session_id: str = Depends(require_session)):
 @router.post("/card/compare")
 def card_compare(body: PathRequest, session_id: str = Depends(require_session)):
     try:
-        return runtime.run("card", "compare", _inputs(body, "compare"), body.force_refresh, session_id=session_id)
+        return runtime.run("cluster-analysis", "compare", _inputs(body, "compare"), body.force_refresh, session_id=session_id)
     except AgentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

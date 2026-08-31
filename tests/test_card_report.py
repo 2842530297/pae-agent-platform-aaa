@@ -39,7 +39,7 @@ S2 = {"X-PAE-Session": "d" * 32}
 
 
 def _ensure_scripts_path():
-    scripts = ROOT / "cluster-analysis" / "scripts"
+    scripts = ROOT / "skills" / "cluster-analysis" / "scripts"
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
 
@@ -82,7 +82,7 @@ def _html_art(body: dict) -> dict:
 
 def test_api_card_detect_run_preview(client: TestClient, rank0: Path, rank1: Path, zip0: Path):
     missing = client.post(
-        "/api/v1/agents/card/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": "/tmp/not-a-card"}},
     )
@@ -90,17 +90,16 @@ def test_api_card_detect_run_preview(client: TestClient, rank0: Path, rank1: Pat
 
     cluster_dir = ROOT / "tests" / "fixtures" / "mini_cluster_a"
     if cluster_dir.is_dir():
-        wrong = client.post(
-            "/api/v1/agents/card/detect",
+        cluster_hit = client.post(
+            "/api/v1/agents/cluster-analysis/detect",
             headers=S1,
             json={"mode": "single", "inputs": {"data_path": str(cluster_dir)}},
         )
-        assert wrong.status_code == 200
-        assert wrong.json()["ok"] is False
-        assert wrong.json().get("suggest_page") == "cluster"
+        assert cluster_hit.status_code == 200
+        assert cluster_hit.json()["ok"] is True
 
     detect = client.post(
-        "/api/v1/agents/card/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": str(rank0)}},
     )
@@ -110,7 +109,7 @@ def test_api_card_detect_run_preview(client: TestClient, rank0: Path, rank1: Pat
     assert body["format"] == "text"
 
     run1 = client.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": str(rank0)}},
     )
@@ -159,7 +158,7 @@ def test_api_card_detect_run_preview(client: TestClient, rank0: Path, rank1: Pat
     assert "展开更多预览高度" in preview
 
     compare = client.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "compare", "inputs": {"path_a": str(rank0), "path_b": str(rank1)}},
     )
@@ -180,14 +179,14 @@ def test_api_card_detect_run_preview(client: TestClient, rank0: Path, rank1: Pat
     up = uploaded.json()
     assert RANK0_DIR in up["path"]
     detect_up = client.post(
-        "/api/v1/agents/card/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": up["path"]}},
     )
     assert detect_up.status_code == 200, detect_up.text
     assert detect_up.json()["ok"] is True
     run_up = client.post(
-        "/api/v1/agents/card/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": up["path"]}},
     )

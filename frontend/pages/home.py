@@ -15,9 +15,13 @@ def _agent_cards_html(agents: list[dict]) -> str:
         ready = a.get("status") == "ready"
         badge = "可用" if ready else "即将上线"
         badge_cls = "pae-agent-badge" if ready else "pae-agent-badge soon"
+        page_id = str(a.get("page_id") or a.get("id") or "")
+        clickable = f' data-page="{page_id}" role="link" tabindex="0"' if ready and page_id else ""
+        soon_cls = "" if ready else " is-soon"
+        open_hint = "<p class='pae-agent-open'>点击打开</p>" if ready else ""
         cards.append(
             f"""
-            <div class="pae-agent-card">
+            <div class="pae-agent-card{soon_cls}"{clickable}>
               <div class="pae-agent-top">
                 <div class="pae-agent-name-row">
                   <div class="pae-agent-icon">{ICONS.get(a.get('id'), '•')}</div>
@@ -27,6 +31,7 @@ def _agent_cards_html(agents: list[dict]) -> str:
               </div>
               <p class="pae-agent-desc">{a.get('description')}</p>
               <p class="pae-agent-fit">适合 {a.get('suitable_for') or '—'}</p>
+              {open_hint}
             </div>
             """
         )
@@ -87,8 +92,6 @@ def build_home(session):
         gr.HTML(HOME_HERO)
         cards = gr.HTML()
         with gr.Row(elem_classes=["pae-toolbar"], equal_height=True):
-            to_cluster = gr.Button("打开集群分析", elem_classes=["tool-btn"], scale=1, min_width=0)
-            to_card = gr.Button("打开单卡分析", elem_classes=["tool-btn"], scale=1, min_width=0)
             refresh = gr.Button("刷新列表", elem_classes=["ghost-btn"], scale=1, min_width=0)
             wipe = gr.Button("清除我的数据", elem_classes=["danger-btn"], scale=1, min_width=0)
         gr.HTML("<div class='pae-section-label'>本会话任务（仅自己可见）</div>")
@@ -107,4 +110,4 @@ def build_home(session):
         refresh.click(refresh_home, inputs=[session], outputs=[cards, jobs_html, job_pick])
         open_btn.click(open_job, inputs=[session, job_pick], outputs=[job_view])
         wipe.click(wipe_my_data, inputs=[session], outputs=[cards, jobs_html, job_pick, job_view])
-    return page, to_cluster, to_card, (refresh_home, [cards, jobs_html, job_pick])
+    return page, (refresh_home, [cards, jobs_html, job_pick])

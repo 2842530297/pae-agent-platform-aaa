@@ -7,6 +7,7 @@ from typing import Any
 from backend.agents.base import AgentError, AgentResult, AgentSpec, Artifact, BaseAgent, DetectResult
 from backend.services.io_utils import fingerprint_files, list_dir_names, resolve_existing_path
 from backend.services.scripts import ensure_scripts_on_path, templates_dir
+from backend.services.skill_files import find_compare_xlsx, find_dump_json
 
 CLUSTER_KEY_FILES = [
     "cluster.db",
@@ -165,6 +166,29 @@ class ClusterAgent(BaseAgent):
                 suggest_page="card",
             )
 
+        xlsx = find_compare_xlsx(path)
+        if xlsx:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前目录更像 msprof 性能比对 xlsx，而不是集群分析结果。",
+                found_files=names,
+                missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
+                hint="请改用「性能比对」页。",
+                suggest_page="compare",
+            )
+        dump = find_dump_json(path)
+        if dump:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前目录更像 Ascend 环境 Dump，而不是集群分析结果。",
+                found_files=names,
+                missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
+                hint="请改用「环境 Dump」页。",
+                suggest_page="dump",
+            )
+
         return DetectResult(
             ok=False,
             format="unknown",
@@ -174,7 +198,7 @@ class ClusterAgent(BaseAgent):
             hint="请指向 cluster_analysis_output 目录，或其上一级（同时含 cluster.db / 输出目录）。",
         )
 
-    def extract(self, path: str) -> dict[str, Any]:
+    def extract(self, path: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         ensure_scripts_on_path()
         import cluster_data_extractor as extractor
 

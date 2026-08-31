@@ -28,16 +28,18 @@ def _run(client: TestClient):
     assert h.status_code == 200 and h.json()["ok"], h.text
 
     assert client.get("/api/v1/jobs").status_code == 401
-    assert client.post("/api/v1/agents/cluster/detect", json={"mode": "single", "inputs": {"data_path": A}}).status_code == 401
+    assert client.post("/api/v1/agents/cluster-analysis/detect", json={"mode": "single", "inputs": {"data_path": A}}).status_code == 401
 
     agents = client.get("/api/v1/agents").json()["items"]
     ids = {a["id"]: a["status"] for a in agents}
-    assert ids["cluster"] == "ready"
-    assert ids["card"] == "ready"
+    assert ids["cluster-analysis"] == "ready"
+    assert ids["compare-analyzer"] == "ready"
+    assert ids["ascend-dump-analyzer"] == "ready"
+    assert "card" not in ids
     assert ids["fast-slow-rank"] == "coming_soon"
 
     missing = client.post(
-        "/api/v1/agents/cluster/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": "/tmp/not-a-cluster"}},
     )
@@ -45,7 +47,7 @@ def _run(client: TestClient):
     assert "不存在" in missing.json()["detail"]
 
     detect = client.post(
-        "/api/v1/agents/cluster/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": A}},
     )
@@ -54,7 +56,7 @@ def _run(client: TestClient):
     assert detect.json()["format"] == "db_old"
 
     run1 = client.post(
-        "/api/v1/agents/cluster/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": A}},
     )
@@ -70,7 +72,7 @@ def _run(client: TestClient):
     assert "?k=" in html_url
 
     run2 = client.post(
-        "/api/v1/agents/cluster/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": A}},
     )
@@ -78,7 +80,7 @@ def _run(client: TestClient):
     assert run2.json()["cache_hit"] is False
 
     compare = client.post(
-        "/api/v1/agents/cluster/run",
+        "/api/v1/agents/cluster-analysis/run",
         headers=S1,
         json={"mode": "compare", "inputs": {"path_a": A, "path_b": B}},
     )
@@ -107,19 +109,20 @@ def _run(client: TestClient):
     assert "attachment" in dl.headers.get("content-disposition", "").lower()
     assert dl.content == f.content
 
-    card = client.post(
-        "/api/v1/agents/card/detect",
+    via_alias = client.post(
+        "/api/v1/agents/cluster/detect",
         headers=S1,
         json={"mode": "single", "inputs": {"data_path": A}},
     )
-    assert card.status_code == 200
-    assert card.json()["ok"] is False
-    assert card.json()["suggest_page"] == "cluster"
+    assert via_alias.status_code == 200
+    assert via_alias.json()["ok"] is True
 
+    empty = _tmp / "empty-pack"
+    empty.mkdir()
     tmp = client.post(
-        "/api/v1/agents/cluster/detect",
+        "/api/v1/agents/cluster-analysis/detect",
         headers=S1,
-        json={"mode": "single", "inputs": {"data_path": "/tmp"}},
+        json={"mode": "single", "inputs": {"data_path": str(empty)}},
     )
     assert tmp.status_code == 200
     assert tmp.json()["ok"] is False

@@ -108,7 +108,7 @@ window.paeGo = function(page) {
       main.classList.remove('is-leaving');
     }, 260);
   }
-  ['nav-home','nav-cluster','nav-card'].forEach(function(id) {
+  ['nav-home','nav-cluster-analysis','nav-compare-analyzer','nav-ascend-dump-analyzer'].forEach(function(id) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('is-active', id === 'nav-' + page);
   });
@@ -119,6 +119,26 @@ window.addEventListener('load', function () {
     if (home) home.classList.add('is-active');
   }
 });
+(function () {
+  function openSkillCard(card) {
+    var page = card.getAttribute('data-page');
+    if (!page) return;
+    var nav = document.getElementById('nav-' + page);
+    var btn = nav && (nav.matches && nav.matches('button') ? nav : nav.querySelector('button'));
+    if (btn) btn.click();
+  }
+  document.addEventListener('click', function (e) {
+    var card = e.target.closest && e.target.closest('.pae-agent-card[data-page]');
+    if (card) openSkillCard(card);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var card = e.target.closest && e.target.closest('.pae-agent-card[data-page]');
+    if (!card) return;
+    e.preventDefault();
+    openSkillCard(card);
+  });
+})();
 (function () {
   function mb(n) {
     return (n / (1024 * 1024)).toFixed(1) + ' MB';
@@ -468,8 +488,9 @@ footer, .footer, .built-with { display: none !important; }
 }
 
 #nav-home.is-active button,
-#nav-cluster.is-active button,
-#nav-card.is-active button {
+#nav-cluster-analysis.is-active button,
+#nav-compare-analyzer.is-active button,
+#nav-ascend-dump-analyzer.is-active button {
   background: var(--pae-ok-bg) !important;
   border-color: var(--pae-fold-line) !important;
   color: var(--pae-text) !important;
@@ -1101,6 +1122,26 @@ button.label-wrap .icon {
   min-height: 168px;
   box-shadow: var(--pae-shadow);
 }
+.pae-agent-card[data-page] {
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+.pae-agent-card[data-page]:hover,
+.pae-agent-card[data-page]:focus {
+  border-color: var(--pae-fold-line);
+  transform: translateY(-2px);
+  outline: none;
+}
+.pae-agent-card.is-soon {
+  opacity: 0.75;
+  cursor: default;
+}
+.pae-agent-open {
+  margin: 12px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--pae-accent);
+}
 .pae-agent-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .pae-agent-name-row { display: flex; align-items: center; gap: 10px; }
 .pae-agent-icon {
@@ -1359,7 +1400,7 @@ HOME_HERO = """
 <div class="page-hero home">
   <div class="kicker">WORKSPACE</div>
   <h1>工作台</h1>
-  <p>上传压缩包识别后生成报告。数据按浏览器会话隔离；原始包用完即删。本会话报告可回看，点「清除我的数据」会全部删除。</p>
+  <p>点击下方卡片打开对应 Skill。上传压缩包识别后生成报告。数据按浏览器会话隔离；原始包用完即删。</p>
   <div class="steps">
     <span class="step">1 选数据</span>
     <span class="step two">2 识别确认</span>
@@ -1368,18 +1409,26 @@ HOME_HERO = """
 </div>
 """
 
-CLUSTER_HERO = """
+CLUSTER_ANALYSIS_HERO = """
 <div class="page-hero cluster">
-  <div class="kicker">CLUSTER</div>
-  <h1>集群分析</h1>
-  <p>上传 <code>cluster_analysis_output</code> 压缩包。单集群全景，或把<strong class="ok">基准（正常）</strong>和<strong class="bad">对比（异常）</strong>并排放在一起。差值 = 对比 − 基准。</p>
+  <div class="kicker">SKILL · CLUSTER-ANALYSIS</div>
+  <h1>集群性能分析</h1>
+  <p>四个分节：<strong>单集群</strong>、<strong>双集群</strong>、<strong>单卡</strong>、<strong>双卡</strong>。比对时左侧<strong class="ok">基准（正常）</strong>、右侧<strong class="bad">对比（异常）</strong>，差值 = 对比 − 基准。</p>
 </div>
 """
 
-CARD_HERO = """
-<div class="page-hero card">
-  <div class="kicker">RANK</div>
-  <h1>单卡分析</h1>
-  <p>上传 <code>*_ascend_pt</code> / <code>PROF_*</code> 压缩包。左侧基准 Rank，右侧对比 Rank。</p>
+COMPARE_HERO = """
+<div class="page-hero compare">
+  <div class="kicker">SKILL · COMPARE-ANALYZER</div>
+  <h1>性能比对</h1>
+  <p>上传 <code>performance_comparison_result_*.xlsx</code> 压缩包。xlsx 本身已是 msprof-analyze 比对结果，识别后生成 HTML 与中文表。</p>
+</div>
+"""
+
+DUMP_HERO = """
+<div class="page-hero dump">
+  <div class="kicker">SKILL · ASCEND-DUMP-ANALYZER</div>
+  <h1>环境 Dump</h1>
+  <p>上传 dump JSON 压缩包。单机看采集结果，或把<strong class="ok">基准环境</strong>和<strong class="bad">对比环境</strong>并排放在一起查配置漂移。采集请在 NPU 服务器上运行脚本。</p>
 </div>
 """

@@ -4,7 +4,7 @@
 
 - **前端**：Gradio 工作台（`:3000`），只调 HTTP，不含分析逻辑
 - **后端**：FastAPI（`:8000`）+ 自研 Tool Agent 协议 + SQLite 本地缓存
-- **分析**：复用根目录 `cluster-analysis/` 脚本
+- **分析**：每个 Cursor Skill 对应一个 Agent 和一页前端（`skills/` 下的脚本）
 
 ## 启动
 
@@ -37,11 +37,12 @@ docker compose up -d --build
 
 ## 使用
 
-1. 工作台选 **集群分析** 或 **单卡分析**
+1. 工作台按 Skill 选择：**集群性能分析**、**性能比对**、**环境 Dump**
 2. 把分析需要的子目录打成 zip / tar.gz 后上传（不要打包整个训练任务）
-3. 先点 **识别数据**，确认格式后再 **生成报告**
-4. 比对时：左侧基准（正常），右侧对比（异常），差值 = 对比 − 基准
-5. 原始上传会在出报告后删除；本会话仍可回看 HTML 报告。工作台「清除我的数据」会删掉本会话全部上传、任务记录和报告
+3. 集群性能分析内分四节：单集群、双集群、单卡、双卡；先点 **识别数据**，确认后再 **生成报告**
+4. 双份比对时：左侧基准（正常），右侧对比（异常）
+5. 性能比对上传 msprof-analyze 的 `performance_comparison_result_*.xlsx` 压缩包即可（xlsx 本身已是比对结果）
+6. 原始上传会在出报告后删除；本会话仍可回看 HTML 报告。工作台「清除我的数据」会删掉本会话全部上传、任务记录和报告
 
 默认上传上限 2GB，解压上限 8GB。未分析完的临时目录、以及过期报告默认 2 小时后清理。可用 `MAX_UPLOAD_BYTES`、`MAX_UNPACKED_BYTES`、`STAGING_TTL_SECONDS`、`JOB_TTL_SECONDS` 调整。
 
@@ -54,9 +55,18 @@ docker compose up -d --build
 
 ## 接入新 Agent
 
-1. 在 `backend/agents/` 实现 `BaseAgent`（`detect` / `extract` / `render`）
-2. 在 `backend/registry.py` 注册
-3. 前端加一页，或先用 `coming_soon` 占位
+1. 把 Skill 放到 `skills/<name>/`（脚本在 `scripts/` 或 `references/`）
+2. 在 `backend/agents/` 实现 `BaseAgent`（`detect` / `extract` / `render`），`id` / `page_id` 与 skill 目录名一致
+3. 在 `backend/registry.py` 注册
+4. 前端加一页（向导可复用 `frontend/pages/wizard.py`），侧栏与工作台入口用同一 `page_id`
+
+当前 Skill：
+
+| Skill | Agent id | 能力 |
+|-------|----------|------|
+| `cluster-analysis` | `cluster-analysis` | 单集群 / 双集群 / 单卡 / 双卡 |
+| `compare-analyzer` | `compare-analyzer` | msprof-analyze 比对 xlsx |
+| `ascend-dump-analyzer` | `ascend-dump-analyzer` | 环境 dump JSON 分析与比对 |
 
 统一执行入口：`POST /api/v1/agents/{id}/run`。
 
@@ -65,4 +75,4 @@ docker compose up -d --build
 - SQLite：`data/pae.db`（按会话隔离的任务记录）
 - 报告：`outputs/jobs/<job_id>/`（带口令访问，TTL / 手动清除后删除）
 - 上传暂存：`data/uploads/<session>/`（出报告后删除）
-- Cursor Skill 仍可用：`cluster-analysis/SKILL.md`
+- Cursor Skills：`skills/cluster-analysis/`、`skills/compare-analyzer/`、`skills/ascend-dump-analyzer/`

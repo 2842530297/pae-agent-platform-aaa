@@ -55,7 +55,7 @@ class JobRuntime:
 
         try:
             targets = agent.fingerprint_paths(mode, inputs)
-            extracted = {key: agent.extract(path) for key, path in targets.items()}
+            extracted = {key: agent.extract(path, inputs) for key, path in targets.items()}
             result = agent.render(mode, extracted, inputs, str(job_dir))
             result.cache_hit = False
             elapsed_ms = int((time.perf_counter() - started) * 1000)

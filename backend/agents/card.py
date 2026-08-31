@@ -7,6 +7,7 @@ from typing import Any
 from backend.agents.base import AgentError, AgentResult, AgentSpec, Artifact, BaseAgent, DetectResult
 from backend.services.io_utils import fingerprint_files, list_dir_names, resolve_existing_path
 from backend.services.scripts import ensure_scripts_on_path, templates_dir
+from backend.services.skill_files import find_compare_xlsx, find_dump_json
 
 CARD_KEY_FILES = [
     "ASCEND_PROFILER_OUTPUT/mindstudio_insight_data.db",
@@ -128,6 +129,29 @@ class CardAgent(BaseAgent):
                 suggest_page="cluster",
             )
 
+        xlsx = find_compare_xlsx(path)
+        if xlsx:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前目录更像 msprof 性能比对 xlsx，而不是单卡 profiling。",
+                found_files=names,
+                missing_files=["mindstudio_insight_data.db", "kernel_details.csv", "ASCEND_PROFILER_OUTPUT/"],
+                hint="请改用「性能比对」页。",
+                suggest_page="compare",
+            )
+        dump = find_dump_json(path)
+        if dump:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前目录更像 Ascend 环境 Dump，而不是单卡 profiling。",
+                found_files=names,
+                missing_files=["mindstudio_insight_data.db", "kernel_details.csv", "ASCEND_PROFILER_OUTPUT/"],
+                hint="请改用「环境 Dump」页。",
+                suggest_page="dump",
+            )
+
         return DetectResult(
             ok=False,
             format="unknown",
@@ -137,7 +161,7 @@ class CardAgent(BaseAgent):
             hint="请指向 *_ascend_pt、PROF_* 或其中的 ASCEND_PROFILER_OUTPUT 目录。",
         )
 
-    def extract(self, path: str) -> dict[str, Any]:
+    def extract(self, path: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         ensure_scripts_on_path()
         import single_card_extractor as extractor
 

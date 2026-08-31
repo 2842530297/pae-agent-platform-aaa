@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import ensure_dirs, settings
 from backend.db import init_db
-from backend.routers import agents, card, cluster, files, jobs, uploads
+from backend.routers import agents, card, cluster, compare, dump, files, jobs, uploads
 from backend.services.cache import clear_extract_cache, purge_expired_jobs
 from backend.services.io_utils import purge_stale_uploads
 
@@ -21,6 +21,8 @@ app.add_middleware(
 app.include_router(agents.router, prefix="/api/v1")
 app.include_router(cluster.router, prefix="/api/v1")
 app.include_router(card.router, prefix="/api/v1")
+app.include_router(compare.router, prefix="/api/v1")
+app.include_router(dump.router, prefix="/api/v1")
 app.include_router(jobs.router, prefix="/api/v1")
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(uploads.router, prefix="/api/v1")

@@ -2,44 +2,46 @@ from __future__ import annotations
 
 import gradio as gr
 
-from frontend.pages.helpers import CLUSTER_HINT, UPLOAD_NOTE
+from frontend.pages.helpers import DUMP_HINT, UPLOAD_NOTE
 from frontend.pages import wizard
-from frontend.theme import CLUSTER_HERO
+from frontend.theme import DUMP_HERO
 
 FILE_TYPES = [".zip", ".gz", ".tgz"]
 
 
+AGENT = "ascend-dump-analyzer"
+
+
 def _detect_single(session_id, zip_file, progress=gr.Progress()):
-    yield from wizard.detect_single("cluster", session_id, zip_file, progress)
+    yield from wizard.detect_single(AGENT, session_id, zip_file, progress)
 
 
 def _run_single(session_id, resolved_path, force, progress=gr.Progress()):
-    yield from wizard.run_single("cluster", session_id, resolved_path, force, progress)
+    yield from wizard.run_single(AGENT, session_id, resolved_path, force, progress)
 
 
 def _detect_compare(session_id, zip_a, zip_b, progress=gr.Progress()):
-    yield from wizard.detect_compare("cluster", session_id, zip_a, zip_b, progress)
+    yield from wizard.detect_compare(AGENT, session_id, zip_a, zip_b, progress)
 
 
 def _run_compare(session_id, path_a, path_b, force, progress=gr.Progress()):
-    yield from wizard.run_compare("cluster", session_id, path_a, path_b, force, progress)
+    yield from wizard.run_compare(AGENT, session_id, path_a, path_b, force, progress)
 
 
-def build_cluster(session):
+def build_dump(session):
     with gr.Column(visible=False, elem_classes=["pae-page"]) as page:
-        gr.HTML(CLUSTER_HERO)
-        to_card = gr.Button("看起来像单卡数据？去单卡分析", elem_classes=["link-btn"])
+        gr.HTML(DUMP_HERO)
         with gr.Tabs():
-            with gr.Tab("单集群"):
+            with gr.Tab("单机 Dump"):
                 zip_file = gr.File(label="上传数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
                 gr.HTML(UPLOAD_NOTE)
                 with gr.Accordion("压缩包里应该有什么", open=False, elem_classes=["pae-fold"]):
-                    gr.HTML(CLUSTER_HINT)
+                    gr.HTML(DUMP_HINT)
                 detect_btn = gr.Button("识别数据", variant="primary", interactive=False, elem_classes=["action-btn"])
                 detect_view = gr.HTML()
                 resolved = gr.Textbox(visible=False)
                 with gr.Accordion("高级选项", open=False, elem_classes=["pae-fold"]):
-                    force = gr.Checkbox(label="强制重新提取（忽略分析结果缓存）")
+                    force = gr.Checkbox(label="强制重新提取")
                 run_btn = gr.Button("生成报告", variant="primary", interactive=False, elem_classes=["action-btn"])
                 result_view = gr.HTML(elem_classes=["pae-result"])
                 zip_file.change(
@@ -59,15 +61,17 @@ def build_cluster(session):
                     outputs=[result_view, detect_btn, run_btn],
                     show_progress="full",
                 )
-            with gr.Tab("双集群比对"):
+            with gr.Tab("双环境比对"):
                 with gr.Row():
                     with gr.Column():
-                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>基准集群（正常）</strong></div>")
+                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>基准环境</strong></div>")
                         zip_a = gr.File(label="基准数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
                     with gr.Column():
-                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>对比集群（异常）</strong> · 差值 = 对比 − 基准</div>")
+                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>对比环境</strong></div>")
                         zip_b = gr.File(label="对比数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
                 gr.HTML(UPLOAD_NOTE)
+                with gr.Accordion("压缩包里应该有什么", open=False, elem_classes=["pae-fold"]):
+                    gr.HTML(DUMP_HINT)
                 detect_c = gr.Button("识别两侧数据", variant="primary", interactive=False, elem_classes=["action-btn"])
                 detect_c_view = gr.HTML()
                 resolved_a = gr.Textbox(visible=False)
@@ -98,4 +102,4 @@ def build_cluster(session):
                     outputs=[result_c, detect_c, run_c],
                     show_progress="full",
                 )
-    return page, to_card
+    return page

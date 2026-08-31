@@ -82,8 +82,13 @@ def progress_cb(progress, start: float, span: float, label: str):
 
 
 ICONS = {
+    "cluster-analysis": "▣",
     "cluster": "▣",
-    "card": "◆",
+    "card": "▣",
+    "compare-analyzer": "⇄",
+    "compare": "⇄",
+    "ascend-dump-analyzer": "⧉",
+    "dump": "⧉",
     "fast-slow-rank": "⚡",
     "path-b": "◎",
     "new-agent-guide": "+",
@@ -108,10 +113,15 @@ def format_detect(result: dict[str, Any]) -> str:
         missing_block = f"<div class='pae-detect-label'>缺少 {chips}</div>"
     suggest = result.get("suggest_page")
     suggest_html = ""
-    if suggest == "card":
-        suggest_html = "<div class='pae-detect-suggest'>建议改去「单卡分析」页。</div>"
-    elif suggest == "cluster":
-        suggest_html = "<div class='pae-detect-suggest'>建议改去「集群分析」页。</div>"
+    suggest_map = {
+        "compare-analyzer": "性能比对",
+        "compare": "性能比对",
+        "ascend-dump-analyzer": "环境 Dump",
+        "dump": "环境 Dump",
+        "cluster-analysis": "集群性能分析",
+    }
+    if suggest in suggest_map:
+        suggest_html = f"<div class='pae-detect-suggest'>建议改去「{suggest_map[suggest]}」。</div>"
     tone = "" if ok else " bad"
     return f"""
     <div class="pae-detect{tone}">
@@ -212,7 +222,7 @@ def format_jobs(jobs: list[dict]) -> str:
     if not jobs:
         return """
         <div class="pae-jobs-empty">
-          本会话还没有分析任务。从「集群分析」或「单卡分析」上传压缩包；列表只显示你自己的任务。
+          本会话还没有分析任务。从左侧工具页上传压缩包；列表只显示你自己的任务。
         </div>
         """
     rows = ""
@@ -258,7 +268,7 @@ CLUSTER_HINT = """
     <li><code>cluster_analysis_output/cluster_analysis.db</code>（新版）</li>
     <li><code>cluster_step_trace_time.csv</code> + <code>communication_group.json</code>（TEXT）</li>
   </ul>
-  <p>推荐只打包 <code>cluster_analysis_output</code>。单卡 <code>*_ascend_pt</code> 请去单卡分析。</p>
+  <p>推荐只打包 <code>cluster_analysis_output</code>。Rank profiling 请用「单卡 / 双卡」分节。</p>
 </div>
 """
 
@@ -270,6 +280,28 @@ CARD_HINT = """
     <li>其中的 <code>ASCEND_PROFILER_OUTPUT/</code></li>
     <li><code>mindstudio_insight_data.db</code> / <code>ascend_pytorch_profiler_*.db</code> / <code>kernel_details.csv</code></li>
   </ul>
-  <p>推荐只打包单卡采集目录。集群 <code>cluster_analysis_output</code> 请去集群分析。</p>
+  <p>推荐只打包单卡采集目录。集群输出请用「单集群 / 双集群」分节。</p>
+</div>
+"""
+
+COMPARE_HINT = """
+<div class="pae-hint">
+  <strong>把下面之一打进压缩包即可</strong>
+  <ul>
+    <li><code>performance_comparison_result_*.xlsx</code>（msprof-analyze compare 输出）</li>
+    <li>含该 xlsx 的目录</li>
+  </ul>
+  <p>xlsx 本身已是比对结果，本页只需上传一份。</p>
+</div>
+"""
+
+DUMP_HINT = """
+<div class="pae-hint">
+  <strong>把下面之一打进压缩包即可</strong>
+  <ul>
+    <li><code>msprechecker_dumped.json</code> 或其它 dump JSON</li>
+    <li>含 <code>system</code> / <code>ascend</code> / <code>env</code> / <code>_meta</code> 字段的采集结果</li>
+  </ul>
+  <p>两侧压缩包各放一份 dump JSON。采集脚本请在 NPU 服务器上运行，本页只做分析与比对。</p>
 </div>
 """

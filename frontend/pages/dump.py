@@ -64,10 +64,10 @@ def build_dump(session):
             with gr.Tab("双环境比对"):
                 with gr.Row():
                     with gr.Column():
-                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>基准环境</strong></div>")
+                        gr.HTML("<div class='pae-side ok'><strong>基准环境</strong><span>正常</span></div>")
                         zip_a = gr.File(label="基准数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
                     with gr.Column():
-                        gr.HTML("<div class='pae-hint' style='padding:10px 14px;'><strong>对比环境</strong></div>")
+                        gr.HTML("<div class='pae-side bad'><strong>对比环境</strong><span>差值 = 对比 − 基准</span></div>")
                         zip_b = gr.File(label="对比数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
                 gr.HTML(UPLOAD_NOTE)
                 with gr.Accordion("压缩包里应该有什么", open=False, elem_classes=["pae-fold"]):

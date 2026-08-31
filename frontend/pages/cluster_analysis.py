@@ -72,10 +72,10 @@ def _single_tab(session, kind: str, hint: str, force_label: str):
 def _compare_tab(session, kind: str, left_title: str, right_title: str, hint: str):
     with gr.Row():
         with gr.Column():
-            gr.HTML(f"<div class='pae-hint' style='padding:10px 14px;'><strong>{left_title}</strong></div>")
+            gr.HTML(f"<div class='pae-side ok'><strong>{left_title}</strong><span>正常</span></div>")
             zip_a = gr.File(label="基准数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
         with gr.Column():
-            gr.HTML(f"<div class='pae-hint' style='padding:10px 14px;'><strong>{right_title}</strong></div>")
+            gr.HTML(f"<div class='pae-side bad'><strong>{right_title}</strong><span>差值 = 对比 − 基准</span></div>")
             zip_b = gr.File(label="对比数据包", file_types=FILE_TYPES, elem_classes=["pae-file"])
     gr.HTML(UPLOAD_NOTE)
     with gr.Accordion("压缩包里应该有什么", open=False, elem_classes=["pae-fold"]):
@@ -119,9 +119,9 @@ def build_cluster_analysis(session):
             with gr.Tab("单集群"):
                 _single_tab(session, "cluster", CLUSTER_HINT, "强制重新提取（忽略分析结果缓存）")
             with gr.Tab("双集群比对"):
-                _compare_tab(session, "cluster", "基准集群（正常）", "对比集群（异常） · 差值 = 对比 − 基准", CLUSTER_HINT)
+                _compare_tab(session, "cluster", "基准集群", "对比集群", CLUSTER_HINT)
             with gr.Tab("单卡"):
                 _single_tab(session, "rank", CARD_HINT, "强制重新提取")
             with gr.Tab("双卡比对"):
-                _compare_tab(session, "rank", "基准 Rank（正常）", "对比 Rank · 差值 = 对比 − 基准", CARD_HINT)
+                _compare_tab(session, "rank", "基准 Rank", "对比 Rank", CARD_HINT)
     return page

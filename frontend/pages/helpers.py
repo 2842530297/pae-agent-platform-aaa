@@ -161,7 +161,7 @@ def format_kpi(summary: dict[str, Any] | None, cache_hit: bool, elapsed_ms: int 
         color = palette[i % len(palette)]
         i += 1
         cards.append(
-            f"""<div class="pae-kpi-card">
+            f"""<div class="pae-kpi-card pae-kpi-tone-{i % 6}">
               <div class="pae-kpi-label">{label}</div>
               <div class="pae-kpi-val {color}">{html.escape(str(summary[key]))}</div>
             </div>"""
@@ -222,7 +222,9 @@ def format_jobs(jobs: list[dict]) -> str:
     if not jobs:
         return """
         <div class="pae-jobs-empty">
-          本会话还没有分析任务。从左侧工具页上传压缩包；列表只显示你自己的任务。
+          <div class="pae-jobs-empty-mark">◇</div>
+          <p>本会话还没有分析任务</p>
+          <span>从左侧打开工具并上传压缩包后，任务会出现在这里。</span>
         </div>
         """
     rows = ""

@@ -18,7 +18,7 @@ def _agent_cards_html(agents: list[dict]) -> str:
         page_id = str(a.get("page_id") or a.get("id") or "")
         clickable = f' data-page="{page_id}" role="link" tabindex="0"' if ready and page_id else ""
         soon_cls = "" if ready else " is-soon"
-        open_hint = "<p class='pae-agent-open'>点击打开</p>" if ready else ""
+        open_hint = "<p class='pae-agent-open'>打开页面 <span>→</span></p>" if ready else ""
         cards.append(
             f"""
             <div class="pae-agent-card{soon_cls}"{clickable}>

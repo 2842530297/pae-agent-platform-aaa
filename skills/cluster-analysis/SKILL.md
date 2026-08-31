@@ -12,7 +12,7 @@ description: "Ascend cluster performance analysis and comparison tool. Invoke wh
 当用户出现以下意图时触发：
 - "分析集群数据"、"集群性能报告"、"cluster analysis"
 - "比对两个集群"、"对比正常和异常集群"、"cluster compare"
-- 用户提供 `cluster_analysis_output` 目录路径或 `cluster.db` 文件路径
+- 用户提供 `cluster_analysis_output` 目录路径或 `cluster_analysis.db` 文件路径
 - 用户提到 `ClusterStepTraceTime`、`ClusterCommunicationTime` 等表名
 
 ## 核心工作流（必须严格遵循）
@@ -24,8 +24,8 @@ description: "Ascend cluster performance analysis and comparison tool. Invoke wh
 #### 步骤 1.1: 识别数据格式
 
 检查用户提供的路径：
-- **DB 模式**：路径下存在 `cluster.db`（旧格式）或 `cluster_analysis_output/cluster_communication_analyzer.db`（新格式）
-- **TEXT 模式**：路径下存在 `cluster_analysis_output/cluster_step_trace_time.csv` + `communication_group.json`
+- **DB 模式**：路径下存在 `cluster_analysis.db`（根目录或 `cluster_analysis_output/`）
+- **TEXT 模式**：路径下存在 `cluster_step_trace_time.csv` + `communication_group.json`
 - **混合模式**：同时存在 DB 和 TEXT 文件（优先使用 DB）
 
 #### 步骤 1.2: 提取全景数据
@@ -33,20 +33,18 @@ description: "Ascend cluster performance analysis and comparison tool. Invoke wh
 **DB 模式 SQL 查询**（参考 `references/db_schema.md` 获取完整表结构）：
 
 ```sql
--- 1. 集群基础信息
-SELECT key, value FROM cluster_base_info;
--- 或新格式: SELECT * FROM CommunicationGroupMapping;
+-- 1. 通信组 / 基础信息
+SELECT * FROM CommunicationGroupMapping;
 
--- 2. Step 时间全景（核心表）
-SELECT step_id, AVG(compute_time), AVG(pure_communication_time),
-       AVG(overlap_communication_time), AVG(communication_time),
-       AVG(free_time), AVG(stage_time), AVG(bubble_time), AVG(preparing)
-FROM step_statistic_info GROUP BY step_id;
--- 新格式表名: ClusterStepTraceTime, 字段名略有不同
+-- 2. Step 时间全景（核心表，type='rank'）
+SELECT step, AVG(computing), AVG(communication_not_overlapped),
+       AVG(overlapped), AVG(communication),
+       AVG(free), AVG(stage), AVG(bubble), AVG(preparing)
+FROM ClusterStepTraceTime WHERE type = 'rank' GROUP BY step;
 
--- 3. 各 Rank 时间明细
-SELECT rank_id, step_id, compute_time, communication_time, free_time, stage_time
-FROM step_statistic_info ORDER BY step_id, rank_id;
+-- 3. 各 Rank 时间明细（index 为 SQL 保留字，需双引号）
+SELECT "index", step, computing, communication, free, stage
+FROM ClusterStepTraceTime WHERE type = 'rank' ORDER BY step, "index";
 
 -- 4. 通信时间汇总（如有数据）
 SELECT hccl_op_name, AVG(elapsed_time), AVG(transit_time), AVG(wait_time),
@@ -60,10 +58,6 @@ FROM ClusterCommunicationBandwidth GROUP BY band_type;
 -- 6. 通信矩阵（如有数据）
 SELECT src_rank, dst_rank, transport_type, AVG(bandwidth), AVG(transit_size)
 FROM ClusterCommunicationMatrix GROUP BY src_rank, dst_rank, transport_type;
-
--- 7. Rank/Host 总数
-SELECT COUNT(DISTINCT rankId) FROM RankDeviceMap;
-SELECT COUNT(DISTINCT hostUid) FROM HostInfo;
 ```
 
 **TEXT 模式文件解析**（参考 `references/text_schema.md`）：
@@ -143,27 +137,27 @@ MD 文件必须包含以下章节：
 2. HTML 报告保存到用户指定输出路径或原始数据文件夹下
 3. 向用户展示报告摘要（关键发现 + 数据链接）
 
-## 数据格式兼容
+## 数据格式
 
-本 skill 必须同时兼容两种数据格式：
+本 skill 支持 DB 与 TEXT 两种输入，DB 优先。
 
-| 维度 | DB 模式（旧格式） | DB 模式（新格式） | TEXT 模式 |
-|------|------------------|------------------|-----------|
-| **DB 文件名** | `cluster.db`（根目录） | `cluster_analysis.db`（cluster_analysis_output/ 下） | 无 DB 文件 |
-| **Step 时间表** | `step_statistic_info` | `ClusterStepTraceTime` | `cluster_step_trace_time.csv` |
-| **通信时间表** | `communication_time_info` | `ClusterCommunicationTime` | `cluster_communication.json` |
-| **通信带宽表** | `communication_bandwidth_info` | `ClusterCommunicationBandwidth` | `cluster_communication_matrix.json`（按传输类型聚合） |
-| **通信矩阵表** | `communication_matrix` | `ClusterCommunicationMatrix` | `cluster_communication_matrix.json`（4 层嵌套 JSON） |
-| **基础信息表** | `cluster_base_info` | `CommunicationGroupMapping` | `communication_group.json` |
-| **字段名差异** | `compute_time` | `computing` | `Computing` |
-| **字段名差异** | `communication_time` | `communication` | `Communication` |
-| **字段名差异** | `free_time` | `free` | `Free` |
-| **字段名差异** | `stage_time` | `stage` | `Stage` |
-| **字段名差异** | `rank_id` | `index`（SQL 保留字，需双引号包裹） | `Index` |
-| **时间单位** | μs | μs | μs（CSV）/ ms（JSON 通信数据） |
-| **路径检测** | `data_dir/cluster.db` | `data_dir/cluster_analysis_output/cluster_analysis.db` | `data_dir/cluster_step_trace_time.csv` 或 `data_dir/cluster_analysis_output/cluster_step_trace_time.csv` |
+| 维度 | DB | TEXT |
+|------|----|------|
+| **文件** | `cluster_analysis.db`（根目录或 `cluster_analysis_output/`） | 无 DB |
+| **Step 时间** | `ClusterStepTraceTime` | `cluster_step_trace_time.csv` |
+| **通信时间** | `ClusterCommunicationTime` | `cluster_communication.json` |
+| **通信带宽** | `ClusterCommunicationBandwidth` | `cluster_communication_matrix.json`（按传输类型聚合） |
+| **通信矩阵** | `ClusterCommunicationMatrix` | `cluster_communication_matrix.json`（4 层嵌套 JSON） |
+| **基础信息** | `CommunicationGroupMapping` | `communication_group.json` |
+| **计算时间** | `computing` | `Computing` |
+| **通信时间字段** | `communication` | `Communication` |
+| **空闲** | `free` | `Free` |
+| **Stage** | `stage` | `Stage` |
+| **Rank 标识** | `"index"`（SQL 保留字，需双引号） | `Index` |
+| **时间单位** | μs | μs（CSV）/ ms（JSON 通信数据） |
+| **路径检测** | `data_dir/cluster_analysis.db` 或 `data_dir/cluster_analysis_output/cluster_analysis.db` | `data_dir/cluster_step_trace_time.csv` 或 `data_dir/cluster_analysis_output/cluster_step_trace_time.csv` |
 
-**字段映射策略**：提取数据时先检查表存在性和列名，自动适配对应字段名。
+提取时先检查表存在性和列名，再选择字段。
 
 ## 脚本工具
 
@@ -203,6 +197,6 @@ python scripts/generate_cluster_report.py --mode compare --data-a <a.json> --dat
 
 - 原始数据单位为微秒（μs），展示时转换为毫秒（ms），保留 2 位小数
 - 通信表可能为空（如单卡场景或未采集通信数据），报告中需标注"无通信数据"
-- 并行策略信息从 `cluster_base_info` 的 `algorithm`/`dp_size`/`pp_size`/`tp_size` 字段或 `profiler_metadata.json` 获取
+- 并行策略信息从 `CommunicationGroupMapping` 或 `profiler_metadata.json` 获取
 - 慢卡识别阈值：Stage 时间偏离所有 Rank 均值超过 10% 即标记为异常
 - 比对报告中，集群 A 为基准（正常），集群 B 为对比（异常），所有差值 = B − A

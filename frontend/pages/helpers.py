@@ -264,11 +264,11 @@ CLUSTER_HINT = """
 <div class="pae-hint">
   <strong>把下面之一打进压缩包即可</strong>
   <ul>
-    <li><code>cluster.db</code>（旧版，可在根目录或 <code>cluster_analysis_output/</code> 下）</li>
-    <li><code>cluster_analysis_output/cluster_analysis.db</code>（新版）</li>
+    <li><code>cluster_analysis_output/</code>（推荐，含 <code>cluster_analysis.db</code>）</li>
+    <li><code>cluster_analysis.db</code></li>
     <li><code>cluster_step_trace_time.csv</code> + <code>communication_group.json</code>（TEXT）</li>
   </ul>
-  <p>推荐只打包 <code>cluster_analysis_output</code>。Rank profiling 请用「单卡 / 双卡」分节。</p>
+  <p>Rank profiling 请用「单卡 / 双卡」分节。</p>
 </div>
 """
 

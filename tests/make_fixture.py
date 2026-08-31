@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create tiny cluster.db and single-card TEXT fixtures for API tests."""
+"""Create tiny cluster_analysis.db and single-card TEXT fixtures for API tests."""
 from __future__ import annotations
 
 import csv
@@ -21,21 +21,26 @@ RANK1_ZIP = f"{RANK1_DIR}.zip"
 def write_cluster(name: str, stage_base: float) -> Path:
     dest = BASE / name
     dest.mkdir(parents=True, exist_ok=True)
-    db = dest / "cluster.db"
+    leftover = dest / "cluster.db"
+    if leftover.exists():
+        leftover.unlink()
+    out = dest / "cluster_analysis_output"
+    out.mkdir(parents=True, exist_ok=True)
+    db = out / "cluster_analysis.db"
     if db.exists():
         db.unlink()
     conn = sqlite3.connect(db)
-    conn.execute("CREATE TABLE cluster_base_info (key TEXT, value TEXT)")
-    conn.executemany(
-        "INSERT INTO cluster_base_info VALUES (?, ?)",
-        [("tp_size", "2"), ("pp_size", "1"), ("dp_size", "2"), ("algorithm", "demo")],
-    )
     conn.execute(
         """
-        CREATE TABLE step_statistic_info (
-            step_id INTEGER, rank_id INTEGER,
-            compute_time REAL, communication_time REAL, free_time REAL,
-            stage_time REAL, overlap_communication_time REAL
+        CREATE TABLE ClusterStepTraceTime (
+            step TEXT,
+            type TEXT,
+            "index" TEXT,
+            computing REAL,
+            communication REAL,
+            free REAL,
+            stage REAL,
+            overlapped REAL
         )
         """
     )
@@ -46,10 +51,21 @@ def write_cluster(name: str, stage_base: float) -> Path:
             comm = 3000 + step * 50
             free = 500
             stage = stage_base + compute + comm + free
-            rows.append((step, rank, compute, comm, free, stage, 200))
+            rows.append((str(step), "rank", str(rank), compute, comm, free, stage, 200))
     conn.executemany(
-        "INSERT INTO step_statistic_info VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ClusterStepTraceTime VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
+    )
+    conn.execute(
+        """
+        CREATE TABLE CommunicationGroupMapping (
+            type TEXT, rank_set TEXT, group_name TEXT, group_id TEXT, pg_name TEXT
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO CommunicationGroupMapping VALUES (?, ?, ?, ?, ?)",
+        ("collective", "[0, 1, 2, 3]", "tp", "g1", "tp"),
     )
     conn.commit()
     conn.close()

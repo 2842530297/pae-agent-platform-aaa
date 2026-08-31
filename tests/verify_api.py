@@ -53,7 +53,7 @@ def _run(client: TestClient):
     )
     assert detect.status_code == 200, detect.text
     assert detect.json()["ok"] is True
-    assert detect.json()["format"] == "db_old"
+    assert detect.json()["format"] == "db"
 
     run1 = client.post(
         "/api/v1/agents/cluster-analysis/run",
@@ -126,7 +126,7 @@ def _run(client: TestClient):
     )
     assert tmp.status_code == 200
     assert tmp.json()["ok"] is False
-    assert "cluster.db" in " ".join(tmp.json().get("missing_files") or [])
+    assert "cluster_analysis.db" in " ".join(tmp.json().get("missing_files") or [])
 
     wiped = client.delete("/api/v1/session", headers=S1)
     assert wiped.status_code == 200, wiped.text

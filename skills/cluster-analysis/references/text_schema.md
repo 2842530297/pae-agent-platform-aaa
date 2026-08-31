@@ -241,18 +241,18 @@ def parse_comm_matrix(json_path):
 
 ## TEXT 与 DB 字段映射
 
-| TEXT (CSV 列名) | DB 旧格式 | DB 新格式 | 说明 |
-|----------------|----------|----------|------|
-| `Computing` | `compute_time` | `computing` | 计算时间 |
-| `Communication(Not Overlapped)` | `pure_communication_time` | `communication_not_overlapped` | 未重叠通信 |
-| `Overlapped` | `overlap_communication_time` | `overlapped` | 重叠时间 |
-| `Communication` | `communication_time` | `communication` | 总通信 |
-| `Free` | `free_time` | `free` | 空闲 |
-| `Stage` | `stage_time` | `stage` | Stage 总时间 |
-| `Bubble` | `bubble_time` | `bubble` | Bubble |
-| `Preparing` | `preparing` | `preparing` | 准备时间 |
-| `Step` | `step_id` | `step` | Step 编号 |
-| `Index` (当 Type=rank) | `rank_id` | `index` | Rank ID |
+| TEXT (CSV 列名) | DB（ClusterStepTraceTime） | 说明 |
+|----------------|---------------------------|------|
+| `Computing` | `computing` | 计算时间 |
+| `Communication(Not Overlapped)` | `communication_not_overlapped` | 未重叠通信 |
+| `Overlapped` | `overlapped` | 重叠时间 |
+| `Communication` | `communication` | 总通信 |
+| `Free` | `free` | 空闲 |
+| `Stage` | `stage` | Stage 总时间 |
+| `Bubble` | `bubble` | Bubble |
+| `Preparing` | `preparing` | 准备时间 |
+| `Step` | `step` | Step 编号 |
+| `Index` (当 Type=rank) | `"index"` | Rank ID |
 
 ## 数据完整性检测
 

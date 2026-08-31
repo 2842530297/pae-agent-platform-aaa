@@ -115,7 +115,7 @@ class CardAgent(BaseAgent):
             )
 
         clusterish = any(
-            n in ("cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv", "cluster_analysis_output/")
+            n in ("cluster_analysis.db", "cluster.db", "cluster_step_trace_time.csv", "cluster_analysis_output/")
             for n in names
         ) or (path / "cluster_analysis_output").is_dir() or path.name == "cluster_analysis_output"
         if clusterish:

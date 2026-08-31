@@ -4,7 +4,7 @@ cluster_data_extractor.py
 Ascend 集群性能数据提取器 — 自动识别 DB/TEXT 格式，提取全景数据，输出 JSON。
 
 修复记录:
-  1. DB 文件名识别: cluster.db (旧) + cluster_analysis.db (新，在 cluster_analysis_output/ 下)
+  1. DB 统一为 cluster_analysis.db（ClusterStepTraceTime 等表）
   2. SQL index 保留字: 用双引号包裹
   3. TEXT 路径检测: 支持直接路径和嵌套路径两种
   4. TEXT base_info: 从 communication_group.json 或 CSV 提取 rank 信息
@@ -23,56 +23,45 @@ from datetime import datetime
 
 # ==================== 格式检测 ====================
 
-def detect_format(data_dir):
-    """识别数据格式: db_old / db_new / text / mixed
+_DB_FILENAMES = (
+    "cluster_analysis.db",
+    "cluster_communication_analyzer.db",
+    "cluster.db",
+)
 
-    DB 文件名:
-      - cluster.db (旧格式，通常在根目录)
-      - cluster_analysis.db (新格式，在 cluster_analysis_output/ 下)
-    TEXT 文件:
-      - cluster_step_trace_time.csv (在 cluster_analysis_output/ 下或直接在 data_dir 下)
+
+def _find_cluster_db(data_dir):
+    for name in _DB_FILENAMES:
+        for candidate in (
+            os.path.join(data_dir, name),
+            os.path.join(data_dir, "cluster_analysis_output", name),
+        ):
+            if os.path.exists(candidate):
+                return candidate
+    return None
+
+
+def detect_format(data_dir):
+    """识别数据格式: db / text / mixed / unknown
+
+    DB: cluster_analysis.db（或同结构的 cluster_communication_analyzer.db / cluster.db）
+    TEXT: cluster_step_trace_time.csv（data_dir 或 cluster_analysis_output/ 下）
     """
     result = {"format": "unknown", "db_path": None, "text_dir": None}
 
-    # --- DB 检测 ---
-    # 1. cluster.db (旧格式) — 在根目录或 cluster_analysis_output/ 下
-    for db_candidate in [
-        os.path.join(data_dir, "cluster.db"),
-        os.path.join(data_dir, "cluster_analysis_output", "cluster.db"),
-    ]:
-        if os.path.exists(db_candidate):
-            result["db_path"] = db_candidate
-            result["format"] = "db_old"
-            break
+    db_path = _find_cluster_db(data_dir)
+    if db_path:
+        result["db_path"] = db_path
+        result["format"] = "db"
 
-    # 2. cluster_analysis.db (新格式) — 在 cluster_analysis_output/ 下
-    new_db = os.path.join(data_dir, "cluster_analysis_output", "cluster_analysis.db")
-    if os.path.exists(new_db):
-        if result["format"] == "db_old":
-            result["format"] = "mixed"
-        else:
-            result["format"] = "db_new"
-        result["db_path"] = new_db
-
-    # --- TEXT 检测 ---
-    # 支持两种路径:
-    #   a) data_dir/cluster_step_trace_time.csv (用户直接提供 cluster_analysis_output 目录)
-    #   b) data_dir/cluster_analysis_output/cluster_step_trace_time.csv (嵌套结构)
     text_csv_direct = os.path.join(data_dir, "cluster_step_trace_time.csv")
     text_csv_nested = os.path.join(data_dir, "cluster_analysis_output", "cluster_step_trace_time.csv")
-
     if os.path.exists(text_csv_direct):
-        if result["format"] in ("db_old", "db_new"):
-            result["format"] = "mixed"
-        else:
-            result["format"] = "text"
         result["text_dir"] = data_dir
+        result["format"] = "mixed" if result["format"] == "db" else "text"
     elif os.path.exists(text_csv_nested):
-        if result["format"] in ("db_old", "db_new"):
-            result["format"] = "mixed"
-        else:
-            result["format"] = "text"
         result["text_dir"] = os.path.join(data_dir, "cluster_analysis_output")
+        result["format"] = "mixed" if result["format"] == "db" else "text"
 
     return result
 
@@ -156,85 +145,27 @@ def build_step_summary(rows, f_step, f_compute, f_comm, f_free, f_stage, f_overl
     return result_step, result_rank
 
 
-# ==================== DB 旧格式提取 (cluster.db) ====================
+# ==================== DB 提取 (cluster_analysis.db) ====================
 
-def extract_db_old(db_path):
-    data = {"format": "db_old", "tables_found": [], "tables_empty": []}
+def _pick_table(tables, names):
+    for name in names:
+        if name in tables:
+            return name
+    return None
+
+
+def extract_db(db_path):
+    data = {"format": "db", "tables_found": [], "tables_empty": []}
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     tables = get_table_list(conn)
     data["tables_found"] = tables
 
-    # cluster_base_info
     if "cluster_base_info" in tables:
         rows = query_to_dicts(conn, "SELECT key, value FROM cluster_base_info")
         data["base_info"] = {row["key"]: row["value"] for row in rows}
 
-    # step_statistic_info
-    if "step_statistic_info" in tables:
-        rows = query_to_dicts(conn, "SELECT * FROM step_statistic_info ORDER BY step_id, rank_id")
-        if rows:
-            data["step_statistic"] = rows
-            ss, rs = build_step_summary(rows, "step_id", "compute_time", "communication_time",
-                                        "free_time", "stage_time", "overlap_communication_time")
-            data["step_summary"] = ss
-            data["rank_summary"] = rs
-        else:
-            data["tables_empty"].append("step_statistic_info")
-    else:
-        data["tables_empty"].append("step_statistic_info")
-
-    # communication_time_info
-    if "communication_time_info" in tables:
-        rows = query_to_dicts(conn,
-            "SELECT op_name, AVG(elapse_time) as avg_elapsed, AVG(transit_time) as avg_transit, "
-            "AVG(wait_time) as avg_wait, AVG(synchronization_time) as avg_sync "
-            "FROM communication_time_info GROUP BY op_name ORDER BY avg_elapsed DESC LIMIT 20")
-        if rows:
-            data["comm_time_ops"] = rows
-        else:
-            data["tables_empty"].append("communication_time_info")
-
-    # communication_bandwidth_info
-    if "communication_bandwidth_info" in tables:
-        rows = query_to_dicts(conn,
-            "SELECT transport_type, AVG(bandwidth_size) as avg_bw, AVG(transit_size) as avg_size, "
-            "AVG(transit_time) as avg_time FROM communication_bandwidth_info GROUP BY transport_type")
-        if rows:
-            data["comm_bandwidth"] = rows
-        else:
-            data["tables_empty"].append("communication_bandwidth_info")
-
-    # communication_matrix
-    if "communication_matrix" in tables:
-        rows = query_to_dicts(conn,
-            "SELECT src_rank, dst_rank, transport_type, AVG(bandwidth) as avg_bw, "
-            "AVG(transit_size) as avg_size FROM communication_matrix "
-            "GROUP BY src_rank, dst_rank, transport_type LIMIT 50")
-        if rows:
-            data["comm_matrix"] = rows
-        else:
-            data["tables_empty"].append("communication_matrix")
-
-    conn.close()
-    return data
-
-
-# ==================== DB 新格式提取 (cluster_analysis.db) ====================
-
-def extract_db_new(db_path):
-    data = {"format": "db_new", "tables_found": [], "tables_empty": []}
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    tables = get_table_list(conn)
-    data["tables_found"] = tables
-
-    # 确定步骤表名
-    step_table = None
-    for t in ["ClusterStepTraceTime", "step_statistic_info"]:
-        if t in tables:
-            step_table = t
-            break
+    step_table = _pick_table(tables, ["ClusterStepTraceTime", "step_statistic_info"])
 
     if step_table:
         cols = get_columns(conn, step_table)
@@ -267,8 +198,8 @@ def extract_db_new(db_path):
     else:
         data["tables_empty"].append("step_table")
 
-    # ClusterCommunicationTime
-    if "ClusterCommunicationTime" in tables:
+    comm_time_table = _pick_table(tables, ["ClusterCommunicationTime", "communication_time_info"])
+    if comm_time_table == "ClusterCommunicationTime":
         rows = query_to_dicts(conn,
             "SELECT hccl_op_name, AVG(elapsed_time) as avg_elapsed, AVG(transit_time) as avg_transit, "
             "AVG(wait_time) as avg_wait, AVG(synchronization_time) as avg_sync, AVG(idle_time) as avg_idle "
@@ -276,20 +207,37 @@ def extract_db_new(db_path):
         if rows:
             data["comm_time_ops"] = rows
         else:
-            data["tables_empty"].append("ClusterCommunicationTime")
+            data["tables_empty"].append(comm_time_table)
+    elif comm_time_table == "communication_time_info":
+        rows = query_to_dicts(conn,
+            "SELECT op_name as hccl_op_name, AVG(elapse_time) as avg_elapsed, AVG(transit_time) as avg_transit, "
+            "AVG(wait_time) as avg_wait, AVG(synchronization_time) as avg_sync "
+            "FROM communication_time_info GROUP BY op_name ORDER BY avg_elapsed DESC LIMIT 20")
+        if rows:
+            data["comm_time_ops"] = rows
+        else:
+            data["tables_empty"].append(comm_time_table)
 
-    # ClusterCommunicationBandwidth
-    if "ClusterCommunicationBandwidth" in tables:
+    bw_table = _pick_table(tables, ["ClusterCommunicationBandwidth", "communication_bandwidth_info"])
+    if bw_table == "ClusterCommunicationBandwidth":
         rows = query_to_dicts(conn,
             "SELECT band_type, AVG(bandwidth) as avg_bw, AVG(transit_size) as avg_size, "
             "AVG(transit_time) as avg_time FROM ClusterCommunicationBandwidth GROUP BY band_type")
         if rows:
             data["comm_bandwidth"] = rows
         else:
-            data["tables_empty"].append("ClusterCommunicationBandwidth")
+            data["tables_empty"].append(bw_table)
+    elif bw_table == "communication_bandwidth_info":
+        rows = query_to_dicts(conn,
+            "SELECT transport_type as band_type, AVG(bandwidth_size) as avg_bw, AVG(transit_size) as avg_size, "
+            "AVG(transit_time) as avg_time FROM communication_bandwidth_info GROUP BY transport_type")
+        if rows:
+            data["comm_bandwidth"] = rows
+        else:
+            data["tables_empty"].append(bw_table)
 
-    # ClusterCommunicationMatrix
-    if "ClusterCommunicationMatrix" in tables:
+    matrix_table = _pick_table(tables, ["ClusterCommunicationMatrix", "communication_matrix"])
+    if matrix_table == "ClusterCommunicationMatrix":
         rows = query_to_dicts(conn,
             "SELECT src_rank, dst_rank, transport_type, AVG(CAST(bandwidth AS REAL)) as avg_bw, "
             "AVG(transit_size) as avg_size FROM ClusterCommunicationMatrix "
@@ -297,7 +245,16 @@ def extract_db_new(db_path):
         if rows:
             data["comm_matrix"] = rows
         else:
-            data["tables_empty"].append("ClusterCommunicationMatrix")
+            data["tables_empty"].append(matrix_table)
+    elif matrix_table == "communication_matrix":
+        rows = query_to_dicts(conn,
+            "SELECT src_rank, dst_rank, transport_type, AVG(bandwidth) as avg_bw, "
+            "AVG(transit_size) as avg_size FROM communication_matrix "
+            "GROUP BY src_rank, dst_rank, transport_type LIMIT 50")
+        if rows:
+            data["comm_matrix"] = rows
+        else:
+            data["tables_empty"].append(matrix_table)
 
     # CommunicationGroupMapping
     if "CommunicationGroupMapping" in tables:
@@ -563,25 +520,10 @@ def extract_text(text_dir):
 
 def extract_all(data_dir):
     fmt = detect_format(data_dir)
-    # 优先使用 DB
-    if fmt["format"] in ("db_old", "mixed") and fmt["db_path"]:
-        # 检查是旧格式还是新格式
-        db_name = os.path.basename(fmt["db_path"])
-        if db_name == "cluster_analysis.db":
-            return extract_db_new(fmt["db_path"])
-        else:
-            return extract_db_old(fmt["db_path"])
-    if fmt["format"] == "db_new":
-        return extract_db_new(fmt["db_path"])
+    if fmt["db_path"]:
+        return extract_db(fmt["db_path"])
     if fmt["format"] == "text":
         return extract_text(fmt["text_dir"])
-    if fmt["format"] == "mixed":
-        if fmt["db_path"]:
-            db_name = os.path.basename(fmt["db_path"])
-            if db_name == "cluster_analysis.db":
-                return extract_db_new(fmt["db_path"])
-            else:
-                return extract_db_old(fmt["db_path"])
     return {"format": "unknown", "error": "无法识别数据格式", "data_dir": data_dir}
 
 

@@ -10,10 +10,12 @@ from backend.services.scripts import ensure_scripts_on_path, templates_dir
 from backend.services.skill_files import find_compare_xlsx, find_dump_json
 
 CLUSTER_KEY_FILES = [
-    "cluster.db",
     "cluster_analysis.db",
-    "cluster_analysis_output/cluster.db",
     "cluster_analysis_output/cluster_analysis.db",
+    "cluster_communication_analyzer.db",
+    "cluster_analysis_output/cluster_communication_analyzer.db",
+    "cluster.db",
+    "cluster_analysis_output/cluster.db",
     "cluster_step_trace_time.csv",
     "cluster_analysis_output/cluster_step_trace_time.csv",
     "communication_group.json",
@@ -21,12 +23,13 @@ CLUSTER_KEY_FILES = [
 ]
 
 FORMAT_LABELS = {
-    "db_old": "旧版 DB（cluster.db）",
-    "db_new": "新版 DB（cluster_analysis.db）",
+    "db": "DB（cluster_analysis.db）",
     "text": "TEXT（CSV/JSON）",
     "mixed": "混合（优先使用 DB）",
     "unknown": "无法识别",
 }
+
+_CLUSTER_MISSING = ["cluster_analysis.db", "cluster_step_trace_time.csv"]
 
 
 def _cluster_kpi(data: dict[str, Any]) -> dict[str, Any]:
@@ -76,7 +79,7 @@ class ClusterAgent(BaseAgent):
         status="ready",
         modes=["single", "compare"],
         page_id="cluster",
-        suitable_for="已有 cluster_analysis_output / cluster.db / 集群 TEXT 输出",
+        suitable_for="已有 cluster_analysis_output / cluster_analysis.db / 集群 TEXT 输出",
         input_schema={
             "type": "object",
             "properties": {
@@ -140,7 +143,7 @@ class ClusterAgent(BaseAgent):
         if fmt.get("text_dir"):
             found.append(fmt["text_dir"])
 
-        if format_id in ("db_old", "db_new", "text", "mixed"):
+        if format_id in ("db", "text", "mixed"):
             return DetectResult(
                 ok=True,
                 format=format_id,
@@ -161,8 +164,8 @@ class ClusterAgent(BaseAgent):
                 format="unknown",
                 message="当前目录更像单卡 profiling，而不是集群分析结果。",
                 found_files=names,
-                missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
-                hint="请改用「单卡分析」页，或指到包含 cluster_analysis_output 的目录。",
+                missing_files=list(_CLUSTER_MISSING),
+                hint="请改用「单卡」分节，或指到包含 cluster_analysis_output 的目录。",
                 suggest_page="card",
             )
 
@@ -173,7 +176,7 @@ class ClusterAgent(BaseAgent):
                 format="unknown",
                 message="当前目录更像 msprof 性能比对 xlsx，而不是集群分析结果。",
                 found_files=names,
-                missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
+                missing_files=list(_CLUSTER_MISSING),
                 hint="请改用「性能比对」页。",
                 suggest_page="compare",
             )
@@ -184,7 +187,7 @@ class ClusterAgent(BaseAgent):
                 format="unknown",
                 message="当前目录更像 Ascend 环境 Dump，而不是集群分析结果。",
                 found_files=names,
-                missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
+                missing_files=list(_CLUSTER_MISSING),
                 hint="请改用「环境 Dump」页。",
                 suggest_page="dump",
             )
@@ -194,8 +197,8 @@ class ClusterAgent(BaseAgent):
             format="unknown",
             message="未找到集群分析关键文件。",
             found_files=names,
-            missing_files=["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"],
-            hint="请指向 cluster_analysis_output 目录，或其上一级（同时含 cluster.db / 输出目录）。",
+            missing_files=list(_CLUSTER_MISSING),
+            hint="请指向 cluster_analysis_output 目录，或其中的 cluster_analysis.db。",
         )
 
     def extract(self, path: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:

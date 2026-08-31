@@ -6,7 +6,6 @@ from pathlib import Path
 from backend.config import PROJECT_ROOT
 
 SKILLS_ROOT = PROJECT_ROOT / "skills"
-_LEGACY_CLUSTER = PROJECT_ROOT / "cluster-analysis"
 
 
 def skill_dir(name: str) -> Path:
@@ -20,9 +19,6 @@ def skill_scripts_dir(name: str) -> Path:
     refs = skill_dir(name) / "references"
     if refs.is_dir():
         return refs
-    legacy = _LEGACY_CLUSTER / "scripts"
-    if name == "cluster-analysis" and legacy.is_dir():
-        return legacy
     return scripts
 
 
@@ -33,9 +29,6 @@ def skill_templates_dir(name: str) -> Path:
     refs = skill_dir(name) / "references"
     if refs.is_dir():
         return refs
-    legacy = _LEGACY_CLUSTER / "templates"
-    if name == "cluster-analysis" and legacy.is_dir():
-        return legacy
     return templates
 
 

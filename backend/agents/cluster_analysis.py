@@ -35,7 +35,7 @@ class ClusterAnalysisAgent(BaseAgent):
         status="ready",
         modes=["single", "compare"],
         page_id="cluster-analysis",
-        suitable_for="cluster_analysis_output / cluster.db，或 *_ascend_pt / PROF_* / ASCEND_PROFILER_OUTPUT",
+        suitable_for="cluster_analysis_output / cluster_analysis.db，或 *_ascend_pt / PROF_* / ASCEND_PROFILER_OUTPUT",
         input_schema={
             "type": "object",
             "properties": {
@@ -178,14 +178,13 @@ class ClusterAnalysisAgent(BaseAgent):
                 suggest_page="ascend-dump-analyzer",
             )
         if scope == "cluster":
-            missing = ["cluster.db", "cluster_analysis.db", "cluster_step_trace_time.csv"]
-            hint = "请打包 cluster_analysis_output 或 cluster.db。"
+            missing = ["cluster_analysis.db", "cluster_step_trace_time.csv"]
+            hint = "请打包 cluster_analysis_output（含 cluster_analysis.db）。"
         elif scope == "card":
             missing = ["mindstudio_insight_data.db", "kernel_details.csv", "ASCEND_PROFILER_OUTPUT/"]
             hint = "请打包 *_ascend_pt、PROF_* 或 ASCEND_PROFILER_OUTPUT。"
         else:
             missing = [
-                "cluster.db",
                 "cluster_analysis.db",
                 "cluster_step_trace_time.csv",
                 "mindstudio_insight_data.db",

@@ -33,11 +33,16 @@ def _agent_cards_html(agents: list[dict]) -> str:
     return f"<div class='pae-agent-grid'>{''.join(cards)}</div>"
 
 
-def _job_choices(jobs: list[dict]) -> list[str]:
+def _job_choices(jobs: list[dict]) -> list[tuple[str, str]]:
     choices = []
     for j in jobs:
-        if j.get("status") == "success":
-            choices.append(f"{j['id']} | {j.get('agent_type')} / {j.get('mode')} | {j.get('created_at')}")
+        if j.get("status") != "success":
+            continue
+        jid = str(j.get("id") or "")
+        kind = f"{j.get('agent_type') or ''} / {j.get('mode') or ''}".strip(" /")
+        when = str(j.get("created_at") or "")
+        label = "  ·  ".join(x for x in (kind, when, jid) if x)
+        choices.append((label or jid, jid))
     return choices
 
 
@@ -81,11 +86,11 @@ def build_home(session):
     with gr.Column(visible=True, elem_classes=["pae-page"]) as page:
         gr.HTML(HOME_HERO)
         cards = gr.HTML()
-        with gr.Row(elem_classes=["pae-toolbar"]):
-            to_cluster = gr.Button("打开集群分析", elem_classes=["tool-btn"])
-            to_card = gr.Button("打开单卡分析", elem_classes=["tool-btn"])
-            refresh = gr.Button("刷新列表", elem_classes=["ghost-btn"])
-            wipe = gr.Button("清除我的数据", elem_classes=["danger-btn"])
+        with gr.Row(elem_classes=["pae-toolbar"], equal_height=True):
+            to_cluster = gr.Button("打开集群分析", elem_classes=["tool-btn"], scale=1, min_width=0)
+            to_card = gr.Button("打开单卡分析", elem_classes=["tool-btn"], scale=1, min_width=0)
+            refresh = gr.Button("刷新列表", elem_classes=["ghost-btn"], scale=1, min_width=0)
+            wipe = gr.Button("清除我的数据", elem_classes=["danger-btn"], scale=1, min_width=0)
         gr.HTML("<div class='pae-section-label'>本会话任务（仅自己可见）</div>")
         jobs_html = gr.HTML()
         with gr.Row(elem_id="pae-job-row"):
@@ -94,6 +99,7 @@ def build_home(session):
                 choices=[],
                 interactive=True,
                 filterable=True,
+                container=True,
                 elem_id="pae-job-pick",
             )
             open_btn = gr.Button("打开该任务报告", elem_classes=["tool-btn"], scale=0, min_width=160)

@@ -185,6 +185,51 @@ window.addEventListener('load', function () {
     });
   };
 })();
+(function () {
+  var EMPTY = '选择一条本会话已完成的任务，再点右侧打开报告';
+  function root() { return document.getElementById('pae-job-pick'); }
+  function tipFor(input) {
+    var v = ((input && input.value) || '').trim();
+    return v || EMPTY;
+  }
+  function pinOptions() {}
+  function paint() {
+    var el = root();
+    if (!el) return;
+    el.setAttribute('data-tip', EMPTY);
+    var wrap = el.querySelector('.wrap');
+    var input = el.querySelector('input');
+    var text = tipFor(input);
+    if (wrap) wrap.setAttribute('data-tip', text);
+    if (input) {
+      input.setAttribute('title', text);
+      input.setAttribute('placeholder', '选择一条已完成的任务');
+    }
+    el.querySelectorAll('.options .item, .options li, [role="option"]').forEach(function (item) {
+      var t = (item.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (t) item.setAttribute('title', t);
+    });
+    pinOptions();
+  }
+  function boot() {
+    paint();
+    var el = root();
+    if (!el || el.getAttribute('data-pae-tip')) return;
+    el.setAttribute('data-pae-tip', '1');
+    el.addEventListener('mouseover', paint);
+    el.addEventListener('focusin', function () { paint(); requestAnimationFrame(pinOptions); });
+    window.addEventListener('resize', pinOptions);
+    window.addEventListener('scroll', pinOptions, true);
+    new MutationObserver(function () { paint(); requestAnimationFrame(pinOptions); })
+      .observe(el, { childList: true, subtree: true, characterData: true });
+    if (document.body) {
+      new MutationObserver(function () { requestAnimationFrame(pinOptions); })
+        .observe(document.body, { childList: true, subtree: true });
+    }
+  }
+  document.addEventListener('DOMContentLoaded', boot);
+  window.addEventListener('load', boot);
+})();
 </script>
 """
 
@@ -442,8 +487,31 @@ footer, .footer, .built-with { display: none !important; }
   line-height: 1.55;
 }
 
-.pae-toolbar { gap: 10px !important; margin: 10px 0 4px !important; }
-.pae-toolbar button { min-height: 44px !important; font-weight: 700 !important; }
+.pae-toolbar {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: stretch !important;
+  gap: 10px !important;
+  margin: 10px 0 4px !important;
+  width: 100% !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+.pae-toolbar > *,
+.pae-toolbar > div,
+.pae-toolbar .form,
+.pae-toolbar .block,
+.pae-toolbar .styler {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  width: auto !important;
+  max-width: none !important;
+}
+.pae-toolbar button {
+  width: 100% !important;
+  min-height: 44px !important;
+  font-weight: 700 !important;
+  box-sizing: border-box !important;
+}
 
 .ghost-btn button, .link-btn button {
   background: transparent !important;
@@ -582,12 +650,12 @@ input::placeholder, textarea::placeholder {
 }
 
 .options {
-  left: auto !important;
   margin-left: 0 !important;
   box-sizing: border-box !important;
   background: var(--pae-card) !important;
   color: var(--pae-text) !important;
   border: 1px solid var(--pae-line) !important;
+  min-width: 0 !important;
 }
 
 .options .item, .options li {
@@ -771,12 +839,147 @@ button.label-wrap .icon {
 }
 
 #pae-job-row {
-  align-items: end !important;
+  align-items: flex-end !important;
+  align-self: stretch !important;
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
   gap: 12px !important;
 }
 
-#pae-job-pick, #pae-job-pick .block, #pae-job-pick .form, #pae-job-pick .wrap {
+#pae-job-pick {
+  position: relative !important;
+  flex: 1 1 auto !important;
+  align-self: flex-end !important;
+  height: auto !important;
+  max-height: none !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
   overflow: visible !important;
+}
+#pae-job-pick .block,
+#pae-job-pick .form,
+#pae-job-pick .styler,
+#pae-job-pick .container {
+  height: auto !important;
+  max-height: none !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+#pae-job-pick .block-label,
+#pae-job-pick span.block-label,
+#pae-job-pick .block-title,
+#pae-job-pick label > span {
+  position: static !important;
+  display: inline-block !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 0 6px !important;
+  margin: 0 !important;
+  font-size: 13px !important;
+  font-weight: 650 !important;
+  color: var(--pae-muted) !important;
+  line-height: 1.3 !important;
+  max-width: none !important;
+}
+#pae-job-pick .wrap {
+  position: relative !important;
+  box-sizing: border-box !important;
+  height: 42px !important;
+  min-height: 42px !important;
+  max-height: 42px !important;
+  border: 1px solid var(--pae-line) !important;
+  border-radius: 10px !important;
+  background: var(--pae-input) !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+#pae-job-pick .wrap-inner,
+#pae-job-pick .secondary-wrap {
+  height: 42px !important;
+  min-height: 42px !important;
+  max-height: 42px !important;
+  padding: 0 36px 0 12px !important;
+  gap: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#pae-job-pick input {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  background: transparent !important;
+  color: var(--pae-text) !important;
+  font-size: 14px !important;
+  line-height: 1.4 !important;
+  min-height: 42px !important;
+  height: 42px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+#pae-job-pick .wrap[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 80;
+  max-width: min(420px, 60vw);
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pae-line);
+  background: var(--pae-panel);
+  color: var(--pae-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  box-shadow: var(--pae-shadow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+#pae-job-pick .wrap:focus-within:hover::after {
+  content: none;
+}
+#pae-job-pick .options,
+#pae-job-pick ul.options {
+  position: absolute !important;
+  left: -1px !important;
+  right: -1px !important;
+  top: calc(100% + 4px) !important;
+  bottom: auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  font-size: 14px !important;
+  box-sizing: border-box !important;
+  height: auto !important;
+  max-height: min(320px, 50vh) !important;
+  z-index: 80 !important;
+}
+#pae-job-pick .options .item,
+#pae-job-pick .options li {
+  font-size: 14px !important;
+  padding: 8px 12px !important;
+  line-height: 1.45 !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
 }
 
 .page-hero { width: 100%; padding: 8px 4px 14px; padding-right: 44px; }

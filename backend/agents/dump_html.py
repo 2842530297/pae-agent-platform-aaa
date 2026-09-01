@@ -144,7 +144,7 @@ td code {{ font-family: var(--mono); font-size: 0.82em; padding: 0.1em 0.3em; bo
     <table><thead><tr><th>字段</th><th>值</th></tr></thead><tbody>{meta_rows}</tbody></table>
   </div>
   {''.join(blocks)}
-    <div class="footer">本报告由 PAE 环境 Dump 分析生成 · {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+    <div class="footer">本报告由昇启AI agent平台生成 · {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
 </div>
 </body>
 </html>

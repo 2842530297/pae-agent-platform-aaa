@@ -9,7 +9,7 @@ from backend.agents.base import AgentError, AgentResult, AgentSpec, Artifact, Ba
 from backend.agents.dump_html import generate_single_dump_html
 from backend.services.io_utils import fingerprint_files, list_dir_names, resolve_existing_path
 from backend.services.scripts import ensure_skill_on_path
-from backend.services.skill_files import find_compare_xlsx, find_dump_json, find_dump_jsons
+from backend.services.skill_files import find_compare_xlsx, find_dump_json, find_dump_jsons, find_ibmc_root
 
 
 def _rel(path: Path) -> str:
@@ -110,6 +110,17 @@ class DumpAgent(BaseAgent):
                 missing_files=["msprechecker_dumped.json"],
                 hint="请改用「性能比对」skill。",
                 suggest_page="compare-analyzer",
+            )
+        ibmc = find_ibmc_root(path)
+        if ibmc:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前数据包更像 iBMC 一键收集日志，而不是环境 Dump JSON。",
+                found_files=names,
+                missing_files=["msprechecker_dumped.json"],
+                hint="请改用「IBMC分析」skill。",
+                suggest_page="ibmc_analyzer",
             )
         return DetectResult(
             ok=False,

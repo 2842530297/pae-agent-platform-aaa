@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect/run tests for compare-analyzer and ascend-dump-analyzer agents."""
+"""Detect/run tests for compare-analyzer, ascend-dump-analyzer, and ibmc_analyzer agents."""
 from __future__ import annotations
 
 import json
@@ -100,7 +100,9 @@ def test_compare_and_dump(client: TestClient):
     agents = {a["id"]: a["status"] for a in client.get("/api/v1/agents").json()["items"]}
     assert agents["compare-analyzer"] == "ready"
     assert agents["ascend-dump-analyzer"] == "ready"
+    assert agents["ibmc_analyzer"] == "ready"
     assert agents["cluster-analysis"] == "ready"
+    assert agents["kv-cache"] == "ready"
 
     detect_cmp = client.post(
         "/api/v1/agents/compare-analyzer/detect",
@@ -185,9 +187,91 @@ def test_compare_and_dump(client: TestClient):
     assert not Path(up["path"]).exists()
 
 
+def _write_mini_ibmc(dest: Path, tag: str) -> Path:
+    root = dest / tag
+    dump = root / "dump_info"
+    (dump / "AppDump" / "sensor_alarm").mkdir(parents=True)
+    (dump / "RTOSDump" / "versioninfo").mkdir(parents=True)
+    (dump / "AppDump" / "sensor_alarm" / "current_event.txt").write_text("", encoding="utf-8")
+    (dump / "RTOSDump" / "versioninfo" / "app_revision.txt").write_text(
+        "iBMC Version: 6.50.0\nbaseversion: 6.50.0\n",
+        encoding="utf-8",
+    )
+    (dump / "dump_log").write_text("dump begin at 2026-08-01 10:00:00\n", encoding="utf-8")
+    return root
+
+
+def test_ibmc(client: TestClient):
+    machine_a = _write_mini_ibmc(_tmp / "ibmc-a", "HuaKun_SN_A")
+    machine_b = _write_mini_ibmc(_tmp / "ibmc-b", "HuaKun_SN_B")
+    empty = _tmp / "ibmc-empty"
+    empty.mkdir()
+
+    miss = client.post(
+        "/api/v1/agents/ibmc_analyzer/detect",
+        headers=S1,
+        json={"mode": "single", "inputs": {"data_path": str(empty)}},
+    )
+    assert miss.status_code == 200, miss.text
+    assert miss.json()["ok"] is False
+
+    detect = client.post(
+        "/api/v1/agents/ibmc_analyzer/detect",
+        headers=S1,
+        json={"mode": "single", "inputs": {"data_path": str(machine_a)}},
+    )
+    assert detect.status_code == 200, detect.text
+    assert detect.json()["ok"] is True
+    assert detect.json()["format"] == "ibmc_dump"
+
+    alias = client.post(
+        "/api/v1/agents/ibmc/detect",
+        headers=S1,
+        json={"mode": "single", "inputs": {"data_path": str(machine_a)}},
+    )
+    assert alias.status_code == 200
+    assert alias.json()["ok"] is True
+
+    wrong_dump = client.post(
+        "/api/v1/agents/ascend-dump-analyzer/detect",
+        headers=S1,
+        json={"mode": "single", "inputs": {"data_path": str(machine_a)}},
+    )
+    assert wrong_dump.status_code == 200
+    assert wrong_dump.json()["ok"] is False
+    assert wrong_dump.json().get("suggest_page") == "ibmc_analyzer"
+
+    run = client.post(
+        "/api/v1/agents/ibmc_analyzer/run",
+        headers=S1,
+        json={"mode": "single", "inputs": {"data_path": str(machine_a)}},
+    )
+    assert run.status_code == 200, run.text
+    body = run.json()
+    assert body["status"] == "success"
+    assert body["summary"]["format"] == "ibmc_dump"
+    assert body["summary"]["verdict"]
+    page = client.get(_html_art(body)["url"])
+    assert page.status_code == 200
+    assert "iBMC" in page.text or "BMC" in page.text
+
+    compare = client.post(
+        "/api/v1/agents/ibmc_analyzer/run",
+        headers=S1,
+        json={"mode": "compare", "inputs": {"path_a": str(machine_a), "path_b": str(machine_b)}},
+    )
+    assert compare.status_code == 200, compare.text
+    cmp_body = compare.json()
+    assert cmp_body["summary"]["format"] == "ibmc_dump vs ibmc_dump"
+    cmp_page = client.get(_html_art(cmp_body)["url"])
+    assert cmp_page.status_code == 200
+    assert "HuaKun_SN_A" in cmp_page.text or "机器" in cmp_page.text
+
+
 def main():
     with TestClient(app) as client:
         test_compare_and_dump(client)
+        test_ibmc(client)
     print("new skill agents ok")
 
 

@@ -16,6 +16,8 @@ from frontend.pages.cluster_analysis import build_cluster_analysis
 from frontend.pages.compare import build_compare
 from frontend.pages.dump import build_dump
 from frontend.pages.home import build_home, refresh_home
+from frontend.pages.ibmc import build_ibmc
+from frontend.pages.kv_cache import build_kv_cache
 from frontend.theme import CUSTOM_CSS, HEAD, NAV_BRAND, make_theme
 
 _SID_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -25,7 +27,7 @@ _SAVE_SID_JS = """
 }
 """
 
-PAGES = ("home", "cluster-analysis", "compare-analyzer", "ascend-dump-analyzer")
+PAGES = ("home", "cluster-analysis", "compare-analyzer", "ascend-dump-analyzer", "ibmc_analyzer", "kv-cache")
 
 
 def _show(page: str):
@@ -34,7 +36,7 @@ def _show(page: str):
 
 def build_app() -> gr.Blocks:
     with gr.Blocks(
-        title="PAE Agent Platform",
+        title="昇启AI agent平台",
         css=CUSTOM_CSS,
         theme=make_theme(),
         head=HEAD,
@@ -50,6 +52,8 @@ def build_app() -> gr.Blocks:
                 nav_cluster = gr.Button("集群性能分析", elem_id="nav-cluster-analysis", elem_classes=["nav-btn"])
                 nav_compare = gr.Button("性能比对", elem_id="nav-compare-analyzer", elem_classes=["nav-btn"])
                 nav_dump = gr.Button("环境 Dump", elem_id="nav-ascend-dump-analyzer", elem_classes=["nav-btn"])
+                nav_ibmc = gr.Button("IBMC分析", elem_id="nav-ibmc_analyzer", elem_classes=["nav-btn"])
+                nav_kv = gr.Button("显存计算", elem_id="nav-kv-cache", elem_classes=["nav-btn"])
                 gr.HTML("<div class='nav-note'>按 Skill 分工具。数据按浏览器标签页隔离。刷新保持同一会话，关闭标签即换新。</div>")
             with gr.Column(scale=5, elem_id="pae-main"):
                 with gr.Row(elem_id="pae-topbar"):
@@ -58,6 +62,8 @@ def build_app() -> gr.Blocks:
                 cluster_page = build_cluster_analysis(sid_box)
                 compare_page = build_compare(sid_box)
                 dump_page = build_dump(sid_box)
+                ibmc_page = build_ibmc(sid_box)
+                kv_page = build_kv_cache()
 
         def _boot(current: str | None = None):
             raw = str(current or "").strip()
@@ -85,12 +91,14 @@ def build_app() -> gr.Blocks:
             inputs=[sid_box],
             js=_SAVE_SID_JS,
         )
-        outs = [home_page, cluster_page, compare_page, dump_page]
+        outs = [home_page, cluster_page, compare_page, dump_page, ibmc_page, kv_page]
         kw = dict(outputs=outs, show_progress="hidden")
         nav_home.click(lambda: _show("home"), js="() => { window.paeGo('home'); }", **kw)
         nav_cluster.click(lambda: _show("cluster-analysis"), js="() => { window.paeGo('cluster-analysis'); }", **kw)
         nav_compare.click(lambda: _show("compare-analyzer"), js="() => { window.paeGo('compare-analyzer'); }", **kw)
         nav_dump.click(lambda: _show("ascend-dump-analyzer"), js="() => { window.paeGo('ascend-dump-analyzer'); }", **kw)
+        nav_ibmc.click(lambda: _show("ibmc_analyzer"), js="() => { window.paeGo('ibmc_analyzer'); }", **kw)
+        nav_kv.click(lambda: _show("kv-cache"), js="() => { window.paeGo('kv-cache'); }", **kw)
         theme_btn.click(
             fn=None,
             js="() => { if (window.paeToggleTheme) window.paeToggleTheme(); }",

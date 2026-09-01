@@ -1,6 +1,6 @@
-# PAE Agent Platform
+# 昇启AI agent平台
 
-昇腾性能分析 Agent 工具平台。Python 全栈、前后端分离：
+昇启AI agent平台。Python 全栈、前后端分离：
 
 - **前端**：Gradio 工作台（`:3000`），只调 HTTP，不含分析逻辑
 - **后端**：FastAPI（`:8000`）+ 自研 Tool Agent 协议 + SQLite 本地缓存
@@ -37,7 +37,7 @@ docker compose up -d --build
 
 ## 使用
 
-1. 工作台按 Skill 选择：**集群性能分析**、**性能比对**、**环境 Dump**
+1. 工作台按 Skill 选择：**集群性能分析**、**性能比对**、**环境 Dump**、**IBMC分析**、**显存计算**
 2. 把分析需要的子目录打成 zip / tar.gz 后上传（不要打包整个训练任务）
 3. 集群性能分析内分四节：单集群、双集群、单卡、双卡；先点 **识别数据**，确认后再 **生成报告**
 4. 双份比对时：左侧基准（正常），右侧对比（异常）
@@ -67,6 +67,8 @@ docker compose up -d --build
 | `cluster-analysis` | `cluster-analysis` | 单集群 / 双集群 / 单卡 / 双卡 |
 | `compare-analyzer` | `compare-analyzer` | msprof-analyze 比对 xlsx |
 | `ascend-dump-analyzer` | `ascend-dump-analyzer` | 环境 dump JSON 分析与比对 |
+| `ibmc_analyzer` | `ibmc_analyzer` | iBMC 一键收集日志：单机诊断 / 双机对比 |
+| `kv-cache` | `kv-cache` | 外链推理显存建模 / 显存估算 |
 
 统一执行入口：`POST /api/v1/agents/{id}/run`。
 
@@ -75,4 +77,4 @@ docker compose up -d --build
 - SQLite：`data/pae.db`（按会话隔离的任务记录）
 - 报告：`outputs/jobs/<job_id>/`（带口令访问，TTL / 手动清除后删除）
 - 上传暂存：`data/uploads/<session>/`（出报告后删除）
-- Cursor Skills：`skills/cluster-analysis/`、`skills/compare-analyzer/`、`skills/ascend-dump-analyzer/`
+- Cursor Skills：`skills/cluster-analysis/`、`skills/compare-analyzer/`、`skills/ascend-dump-analyzer/`、`skills/ibmc_analyzer/`

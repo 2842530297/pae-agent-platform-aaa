@@ -7,7 +7,7 @@ from typing import Any
 from backend.agents.base import AgentError, AgentResult, AgentSpec, Artifact, BaseAgent, DetectResult
 from backend.services.io_utils import fingerprint_files, list_dir_names, resolve_existing_path
 from backend.services.scripts import ensure_skill_on_path
-from backend.services.skill_files import find_compare_xlsx, find_dump_json
+from backend.services.skill_files import find_compare_xlsx, find_dump_json, find_ibmc_root
 
 
 def _rel(path: Path) -> str:
@@ -69,6 +69,17 @@ class CompareAgent(BaseAgent):
                 missing_files=["performance_comparison_result_*.xlsx"],
                 hint="请改用「环境 Dump」skill。",
                 suggest_page="ascend-dump-analyzer",
+            )
+        ibmc = find_ibmc_root(path)
+        if ibmc:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前数据包更像 iBMC 一键收集日志，而不是性能比对 xlsx。",
+                found_files=names,
+                missing_files=["performance_comparison_result_*.xlsx"],
+                hint="请改用「IBMC分析」skill。",
+                suggest_page="ibmc_analyzer",
             )
         return DetectResult(
             ok=False,

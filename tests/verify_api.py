@@ -35,7 +35,10 @@ def _run(client: TestClient):
     assert ids["cluster-analysis"] == "ready"
     assert ids["compare-analyzer"] == "ready"
     assert ids["ascend-dump-analyzer"] == "ready"
+    assert ids["ibmc_analyzer"] == "ready"
+    assert ids["kv-cache"] == "ready"
     assert "card" not in ids
+    assert "path-b" not in ids
     assert ids["fast-slow-rank"] == "coming_soon"
 
     missing = client.post(

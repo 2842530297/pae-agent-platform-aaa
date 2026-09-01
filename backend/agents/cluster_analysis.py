@@ -7,7 +7,7 @@ from backend.agents.base import AgentError, AgentResult, AgentSpec, BaseAgent, D
 from backend.agents.card import CARD_KEY_FILES, CardAgent
 from backend.agents.cluster import CLUSTER_KEY_FILES, ClusterAgent
 from backend.services.io_utils import fingerprint_files, list_dir_names, resolve_existing_path
-from backend.services.skill_files import find_compare_xlsx, find_dump_json
+from backend.services.skill_files import find_compare_xlsx, find_dump_json, find_ibmc_root
 
 KIND_CLUSTER = "cluster"
 KIND_CARD = "rank"
@@ -176,6 +176,16 @@ class ClusterAnalysisAgent(BaseAgent):
                 found_files=names,
                 hint="请改用「环境 Dump」skill。",
                 suggest_page="ascend-dump-analyzer",
+            )
+        ibmc = find_ibmc_root(root)
+        if ibmc:
+            return DetectResult(
+                ok=False,
+                format="unknown",
+                message="当前数据包更像 iBMC 一键收集日志。",
+                found_files=names,
+                hint="请改用「IBMC分析」skill。",
+                suggest_page="ibmc_analyzer",
             )
         if scope == "cluster":
             missing = ["cluster_analysis.db", "cluster_step_trace_time.csv"]

@@ -89,8 +89,10 @@ ICONS = {
     "compare": "⇄",
     "ascend-dump-analyzer": "⧉",
     "dump": "⧉",
+    "ibmc_analyzer": "⬡",
+    "ibmc": "⬡",
+    "kv-cache": "▤",
     "fast-slow-rank": "⚡",
-    "path-b": "◎",
     "new-agent-guide": "+",
 }
 
@@ -118,6 +120,8 @@ def format_detect(result: dict[str, Any]) -> str:
         "compare": "性能比对",
         "ascend-dump-analyzer": "环境 Dump",
         "dump": "环境 Dump",
+        "ibmc_analyzer": "IBMC分析",
+        "ibmc": "IBMC分析",
         "cluster-analysis": "集群性能分析",
     }
     if suggest in suggest_map:
@@ -152,6 +156,13 @@ def format_kpi(summary: dict[str, Any] | None, cache_hit: bool, elapsed_ms: int 
         "operator_total": "算子数",
         "rank_id": "Rank",
         "format": "格式",
+        "verdict": "判定",
+        "product_sn": "SN",
+        "ibmc_version": "iBMC",
+        "npu_count": "NPU 数",
+        "p0": "P0",
+        "p1": "P1",
+        "machine_count": "机器数",
     }
     cards = []
     i = 0
@@ -305,5 +316,17 @@ DUMP_HINT = """
     <li>含 <code>system</code> / <code>ascend</code> / <code>env</code> / <code>_meta</code> 字段的采集结果</li>
   </ul>
   <p>两侧压缩包各放一份 dump JSON。采集脚本请在 NPU 服务器上运行，本页只做分析与比对。</p>
+</div>
+"""
+
+IBMC_HINT = """
+<div class="pae-hint">
+  <strong>把下面之一打进压缩包即可</strong>
+  <ul>
+    <li>机器目录（如 <code>HuaKunAT3500G3_SN_时间戳/</code>），内含 <code>dump_info/</code></li>
+    <li>直接含 <code>dump_info/AppDump</code> 与 <code>dump_info/RTOSDump</code> 的一键收集目录</li>
+    <li><code>dump_info</code> 目录本身</li>
+  </ul>
+  <p>两侧压缩包各放一台机器的一键收集。采集请在机器侧完成，本页只做分析与比对。Ascend dump JSON 请用「环境 Dump」。</p>
 </div>
 """

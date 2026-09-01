@@ -4,7 +4,9 @@ from backend.agents.base import AgentError, BaseAgent
 from backend.agents.cluster_analysis import ClusterAnalysisAgent
 from backend.agents.compare import CompareAgent
 from backend.agents.dump import DumpAgent
-from backend.agents.placeholders import FAST_SLOW, NEW_AGENT, PATH_B
+from backend.agents.ibmc import IbmcAgent
+from backend.agents.kv_cache import KvCacheAgent
+from backend.agents.placeholders import FAST_SLOW, NEW_AGENT
 
 # Old page-oriented ids still resolve to the skill agent.
 ALIASES = {
@@ -12,6 +14,7 @@ ALIASES = {
     "card": "cluster-analysis",
     "compare": "compare-analyzer",
     "dump": "ascend-dump-analyzer",
+    "ibmc": "ibmc_analyzer",
 }
 
 
@@ -22,8 +25,9 @@ class AgentRegistry:
             ClusterAnalysisAgent(),
             CompareAgent(),
             DumpAgent(),
+            IbmcAgent(),
+            KvCacheAgent(),
             FAST_SLOW,
-            PATH_B,
             NEW_AGENT,
         ):
             self.register(agent)

@@ -41,19 +41,7 @@ FAST_SLOW = ComingSoonAgent(
         status="coming_soon",
         modes=["single"],
         page_id="fast-slow-rank",
-        suitable_for="完整 Profiling 路径 B 的快慢卡诊断",
-    )
-)
-
-PATH_B = ComingSoonAgent(
-    AgentSpec(
-        id="path-b",
-        name="完整 Profiling",
-        description="从原始 *_ascend_pt / PROF_* 走完整 Profiling 流水线，输出 profiling-report。",
-        status="coming_soon",
-        modes=["single"],
-        page_id="path-b",
-        suitable_for="原始采集目录，而不是已产出的 cluster_analysis_output",
+        suitable_for="识别集群中明显偏慢或偏快的 Rank",
     )
 )
 

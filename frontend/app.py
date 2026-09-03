@@ -48,7 +48,8 @@ def build_app() -> gr.Blocks:
         with gr.Row(elem_id="pae-shell"):
             with gr.Column(scale=1, min_width=240, elem_id="pae-nav"):
                 gr.HTML(NAV_BRAND)
-                nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn", "is-active"])
+                nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn", "nav-overview", "is-active"])
+                gr.HTML("<div class='nav-section' aria-hidden='true'></div>", elem_classes=["nav-section-wrap"])
                 nav_cluster = gr.Button("集群性能分析", elem_id="nav-cluster-analysis", elem_classes=["nav-btn"])
                 nav_compare = gr.Button("性能比对", elem_id="nav-compare-analyzer", elem_classes=["nav-btn"])
                 nav_dump = gr.Button("环境 Dump", elem_id="nav-ascend-dump-analyzer", elem_classes=["nav-btn"])

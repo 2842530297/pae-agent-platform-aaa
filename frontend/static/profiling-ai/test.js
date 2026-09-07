@@ -23,6 +23,9 @@ var models = require('./js/models.js');
 var segMod = require('./js/seg.js');
 var stats = require('./js/stats.js');
 var dataset = require('./js/dataset.js');
+var query = require('./js/query.js');
+var agentRt = require('./js/agent.js');
+var md = require('./js/md.js');
 
 var MODELS = models.MODELS, SEM = models.SEMANTICS;
 var U = util, C = csv, S = segMod, ST = stats, D = dataset;
@@ -430,6 +433,121 @@ sec('dataset: 2-rank run exact（pp0 10 层 + pp1 33 层 = 43）', function () {
   // pp1 代表卡的逐遍单位数形态（33 对）
   eq(rec.stages[1].perPass, [33, 33, 33], 'pp1 各模型遍层数');
   eq(rec.stages[0].perPass, [10, 10, 10], 'pp0 各模型遍层数');
+});
+
+sec('query: overview / hot_ops / compare_chunks', function () {
+  var pp0 = parseRunRows(runFileRows([20, 20, 20], 0, 0));
+  var pp1 = parseRunRows(runFileRows([66, 66, 66], 0, 0));
+  var rec = D.assemble({
+    form: 'run',
+    ranks: [mkRank('pp0r0', 'pp0dir', 0, 0, pp0), mkRank('pp1r0', 'pp1dir', 1, 0, pp1)],
+    models: MODELS, sem: SEM, name: 'syn-q'
+  });
+  var segs = new Map();
+  segs.set('pp0r0', pp0);
+  segs.set('pp1r0', pp1);
+  var st = {
+    rec: rec, segs: segs, sem: SEM,
+    sel: { rk: 'pp0r0', kind: 'pass', passIdx: 0, st: 0, chunkK: 1 },
+    label: 'pp0 · chunk 1',
+    profile: {
+      whole: false,
+      modUs: { MoE: 1000, C4A: 400 },
+      modN: { MoE: 2, C4A: 1 },
+      chunks: [
+        { k: 1, modUs: { MoE: 100, C4A: 50 }, modN: { MoE: 1, C4A: 1 } },
+        { k: 2, modUs: { MoE: 300, C4A: 40 }, modN: { MoE: 1, C4A: 1 } }
+      ]
+    }
+  };
+  var ov = query.get_overview({}, st);
+  eq(ov.form, 'run', 'overview form');
+  eq(ov.model, 'DeepSeek-V4-Flash', 'overview model');
+  eq(ov.chunks, 3, 'overview chunks');
+  ok(!!ov.currentScope, 'overview scope label');
+  var none = query.get_overview({}, {});
+  ok(!!none.error, '无数据集应报错');
+  var hot = query.get_hot_ops({ topN: 5 }, st);
+  ok(!hot.error && hot.ops && hot.ops.length >= 1, 'hot ops 有行');
+  ok(hot.ops.length <= 5, 'hot ops 截断 topN');
+  var fileHot = query.get_hot_ops({ topN: 5, scope: 'file' }, st);
+  eq(fileHot.scope, '整份文件', 'scope=file');
+  var found = query.search_ops({ q: 'Hc', topN: 8 }, st);
+  ok(!found.error, 'search 不报错');
+  var mb = query.get_module_breakdown({ chunkK: 2 }, st);
+  eq(mb.chunkK, 2, 'module chunk 2');
+  ok(mb.items && mb.items[0] && mb.items[0].key === 'MoE', 'chunk2 MoE 最高');
+  var cmp = query.compare_chunks({ a: 1, b: 2 }, st);
+  eq(cmp.a, 1, 'compare a');
+  eq(cmp.b, 2, 'compare b');
+  ok(cmp.delta && cmp.delta.length >= 1, 'compare delta');
+});
+
+sec('agent: 本地 tool 分发，不发网络', function () {
+  var names = agentRt.TOOLS.map(function (t) { return t.function.name; });
+  eq(names.join(','), 'get_overview,get_module_breakdown,get_hot_ops,search_ops,compare_chunks', 'tool 名单');
+  eq(agentRt.MAX_TURNS, 4, 'maxTurns');
+  var st = {
+    rec: { name: 'syn', form: 'run', confidence: 'exact', model: { id: 'DeepSeek-V4-Flash' }, layers: 43, stages: [1], ranges: [], warnings: [], summary: { nStage: 1, chunkN: 2 } },
+    segs: {},
+    sel: { kind: 'file', chunkK: 1 },
+    label: 'chunk 1',
+    profile: {
+      whole: false,
+      modUs: { MoE: 1000 },
+      modN: { MoE: 1 },
+      chunks: [
+        { k: 1, modUs: { MoE: 100 }, modN: { MoE: 1 } },
+        { k: 2, modUs: { MoE: 300 }, modN: { MoE: 1 } }
+      ]
+    }
+  };
+  var api = query.withState(st);
+  var ov = JSON.parse(agentRt.execTool('get_overview', {}, api));
+  eq(ov.form, 'run', 'exec overview');
+  eq(ov.model, 'DeepSeek-V4-Flash', 'exec model');
+  var cmp = JSON.parse(agentRt.execTool('compare_chunks', {}, api));
+  eq(cmp.a, 1, '默认 a=1');
+  eq(cmp.b, 2, '默认 b=2');
+  var bad = JSON.parse(agentRt.execTool('nope', {}, api));
+  ok(!!bad.error, '未知工具报错');
+  var miss = JSON.parse(agentRt.execTool('get_overview', {}, null));
+  ok(!!miss.error, '无 query 报错');
+  var calls = agentRt.toolCallsOf({
+    tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_hot_ops', arguments: '{"topN":10}' } }]
+  });
+  eq(calls.length, 1, '解析 tool_calls');
+  eq(agentRt.parseArgs('{"topN":10}').topN, 10, 'parseArgs');
+  var acc = { content: '', reasoning: '', toolCalls: [], finish: '' };
+  agentRt.applyDelta(acc, { choices: [{ delta: { content: '热' } }] });
+  agentRt.applyDelta(acc, { choices: [{ delta: { content: '算子' }, finish_reason: 'stop' }] });
+  eq(acc.content, '热算子', 'stream concat');
+  eq(acc.finish, 'stop', 'finish_reason');
+  var tools = [];
+  agentRt.mergeToolDeltas(tools, [{ index: 0, id: 'c1', function: { name: 'get_hot_ops', arguments: '{"t' } }]);
+  agentRt.mergeToolDeltas(tools, [{ index: 0, function: { arguments: 'opN":8}' } }]);
+  eq(tools[0].function.name, 'get_hot_ops', 'tool name');
+  eq(tools[0].function.arguments, '{"topN":8}', 'tool args concat');
+  var snap = agentRt.buildSnapshot(api);
+  eq(snap.overview.form, 'run', 'snapshot form');
+  eq(snap.overview.model, 'DeepSeek-V4-Flash', 'snapshot model');
+  eq(snap.overview.currentScope, 'chunk 1', 'snapshot scope');
+  ok(snap.modules && snap.modules.items && snap.modules.items.length >= 1, 'snapshot modules');
+  ok(snap.chunkModules && snap.chunkModules.length === 2, 'snapshot per-chunk');
+  ok(!!snap.hotOpsFile, 'snapshot 含整份文件热算子');
+});
+
+sec('md: 表格 / 加粗 / 转义', function () {
+  var h = md.render('## 热算子\n\n**MoE** 最高\n\n| 算子 | 耗时 |\n| --- | --- |\n| `Add` | 1.2ms |\n');
+  ok(h.indexOf('<h2>') >= 0, 'h2');
+  ok(h.indexOf('<strong>MoE</strong>') >= 0, 'bold');
+  ok(h.indexOf('<table>') >= 0 && h.indexOf('<th>') >= 0, 'table');
+  ok(h.indexOf('<code>Add</code>') >= 0, 'inline code');
+  var xss = md.render('<script>alert(1)</script>');
+  ok(xss.indexOf('<script>') < 0, 'escape script tag');
+  ok(xss.indexOf('&lt;script&gt;') >= 0, 'escaped lt');
+  var bad = md.render('[x](javascript:alert(1))');
+  ok(bad.indexOf('javascript:') < 0, 'no javascript url');
 });
 
 sec('dataset: run weak（遍间 Σ 漂移，放弃整模型重建）', function () {

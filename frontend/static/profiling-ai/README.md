@@ -34,6 +34,7 @@
      展开出 **「注意力阶段 / MoE 阶段」两行半层窗子行**（点击即选中该半层作用域）；
      whole 另有前处理 / 后处理 / 投机锚 / 各遍；run 为 stage（pp）→ chunk（遍）→
      层（全局层号）。点 chunk 只展开当前这一项并合拢同级其它 chunk；点行选中作用域（含「整份文件」）。
+   - **最右 分析助手**：导入后可问热算子 / 模块耗时 / chunk 对比。查询在浏览器完成，不上传 CSV。需平台配置 `OPENAI_*`。
    - **右侧上 算子条带**：所选范围内算子按时间轴画条（宽 ∝ Duration、色 ∝ 类别），
      底部青色带 = 主导利用率（ratio，0–1 / 0–100 自动折算）；hover 出详情，点击打开
      原始列抽屉；下方列出类别计数与时间轴范围。
@@ -179,6 +180,9 @@ js/
   parse.worker.js  classic worker 入口（主线程回退亦可用）
   store.js         IndexedDB（kv / 数据集级 / gzip blob / 精简 seg）
   importer.js      导入编排（逐 rank 解析 → 记录 → 缓存），Node 可测
+  query.js         本地查询层（热算子 / 模块拆分 / chunk 对比），给对话 tools 用
+  md.js            对话回复 Markdown → HTML
+  agent.js         右侧对话：同源 Completions 循环，工具在浏览器跑，不上传 CSV
   ui.js            渲染层：树(含层→注意力/MoE 阶段子行)/架构示意条带/模块汇总条/
                    条带(canvas)/统计表(排序+筛选)/抽屉/对话框
   main.js          应用编排 + 浏览器自启动

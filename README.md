@@ -46,6 +46,8 @@ docker compose up -d --build
 
 默认上传上限 2GB，解压上限 8GB。未分析完的临时目录、以及过期报告默认 2 小时后清理。可用 `MAX_UPLOAD_BYTES`、`MAX_UNPACKED_BYTES`、`STAGING_TTL_SECONDS`、`JOB_TTL_SECONDS` 调整。
 
+AI负载分析右侧对话需要 OpenAI 兼容网关（只配在 backend）：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图，对话栏提示不可用。模型只收到聚合查询结果，不会上传 CSV。
+
 ## 数据隔离
 
 - 每个浏览器标签页有独立会话（`X-PAE-Session`），任务列表和报告只对本会话可见；刷新同一标签页会保持同一会话，关闭标签页再开则换新会话
@@ -78,4 +80,4 @@ docker compose up -d --build
 - 报告：`outputs/jobs/<job_id>/`（带口令访问，TTL / 手动清除后删除）
 - 上传暂存：`data/uploads/<session>/`（出报告后删除）
 - Cursor Skills：`skills/cluster-analysis/`、`skills/compare-analyzer/`、`skills/ascend-dump-analyzer/`、`skills/ibmc_analyzer/`
-- AI负载分析：前端静态页 `frontend/static/profiling-ai/`（`/profiling-ai/`，非 Skill）
+- AI负载分析：前端静态页 `frontend/static/profiling-ai/`（`/profiling-ai/`，非 Skill）。右侧分析助手走 OpenAI 兼容接口，需配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`；查询在浏览器本地完成，不上传 CSV。

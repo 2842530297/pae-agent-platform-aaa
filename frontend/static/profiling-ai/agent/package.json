@@ -1,0 +1,6 @@
+{
+  "name": "pae-profiling-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Unused. Production chat is ../js/agent.js — do not npm install on the server."
+}

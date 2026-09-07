@@ -118,9 +118,11 @@ def create_server():
     """Gradio UI plus same-origin `/pae-files` proxy (preview iframe + download)."""
     from fastapi import FastAPI
 
+    from frontend.chat_proxy import router as chat_router
     from frontend.file_proxy import router as file_router
 
     parent = FastAPI(docs_url=None, redoc_url=None)
+    parent.include_router(chat_router)
     web = Path(__file__).resolve().parent / "static" / "profiling-ai"
     if web.is_dir():
         from fastapi.staticfiles import StaticFiles

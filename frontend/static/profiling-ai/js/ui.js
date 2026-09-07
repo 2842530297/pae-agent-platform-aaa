@@ -1747,6 +1747,23 @@ function () {
   }
 
   /* ---------------- 选择刷新 ---------------- */
+  function publishQuery() {
+    if (g.PA && g.PA.query && g.PA.query.bind) {
+      g.PA.query.bind(function () {
+        return {
+          rec: vm && vm.rec,
+          segs: vm && vm.segs,
+          sel: sel,
+          label: sel ? selLabel() : '',
+          profile: vm ? vm._prof : null
+        };
+      });
+    }
+    if (g.PA && g.PA.agent) {
+      if (g.PA.agent.setReady) g.PA.agent.setReady(!!(vm && vm.rec));
+      if (g.PA.agent.setScope) g.PA.agent.setScope(sel ? selLabel() : '');
+    }
+  }
   function setSel(s) {
     sel = s;
     scopeChoice = 'A';
@@ -1755,6 +1772,7 @@ function () {
     renderModBar();
     renderBand();
     renderTable();
+    publishQuery();
   }
   function sameSelDeep(a, b) { return a === b || (a && b && JSON.stringify(a) === JSON.stringify(b)); }
   function currentSel() { return sel; }
@@ -1814,12 +1832,14 @@ function () {
     renderModBar();
     renderArch();                               // 画像就绪后补每层 tooltip 耗时
     if (sel) { renderBand(); renderTable(); }
+    publishQuery();
   }
   function viewGallery() {
     $('app').classList.remove('show');
     $('gallery').style.display = '';
     vm = null; sel = null;
     renderGallery(app._list, null);
+    publishQuery();
   }
   function exposeApp(a) { app = a; }
 

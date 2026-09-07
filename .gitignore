@@ -10,4 +10,7 @@ outputs/
 *.egg-info/
 .pytest_cache/
 .DS_Store
+.env
 /性能Agent(1).tar
+frontend/static/profiling-ai/agent/node_modules/
+frontend/static/profiling-ai/agent/package-lock.json

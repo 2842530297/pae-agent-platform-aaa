@@ -42,6 +42,12 @@ def _run(client: TestClient):
     assert "path-b" not in ids
     assert ids["fast-slow-rank"] == "coming_soon"
 
+    assert client.get("/api/v1/profiling-openai/status").status_code == 401
+    st = client.get("/api/v1/profiling-openai/status", headers=S1)
+    assert st.status_code == 200 and st.json()["configured"] is False, st.text
+    no_cfg = client.post("/api/v1/profiling-openai/chat/completions", headers=S1, json={"messages": [{"role": "user", "content": "hi"}]})
+    assert no_cfg.status_code == 503, no_cfg.text
+
     missing = client.post(
         "/api/v1/agents/cluster-analysis/detect",
         headers=S1,

@@ -28,6 +28,9 @@ class Settings:
         if x.strip()
     ]
     public_api_url: str = os.environ.get("PUBLIC_API_URL", "http://localhost:8000").rstrip("/")
+    openai_base_url: str = os.environ.get("OPENAI_BASE_URL", "").rstrip("/")
+    openai_api_key: str = os.environ.get("OPENAI_API_KEY", "")
+    openai_model: str = os.environ.get("OPENAI_MODEL", "")
 
 
 settings = Settings()

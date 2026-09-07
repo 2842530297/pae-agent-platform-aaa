@@ -102,6 +102,7 @@ def test_compare_and_dump(client: TestClient):
     assert agents["ascend-dump-analyzer"] == "ready"
     assert agents["ibmc_analyzer"] == "ready"
     assert agents["cluster-analysis"] == "ready"
+    assert "profiling-ai" not in agents
     assert agents["kv-cache"] == "ready"
 
     detect_cmp = client.post(

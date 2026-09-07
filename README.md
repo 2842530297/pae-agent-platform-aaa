@@ -37,8 +37,8 @@ docker compose up -d --build
 
 ## 使用
 
-1. 工作台按 Skill 选择：**集群性能分析**、**性能比对**、**环境 Dump**、**IBMC分析**、**显存计算**
-2. 把分析需要的子目录打成 zip / tar.gz 后上传（不要打包整个训练任务）
+1. 工作台按 Skill 选择：**集群性能分析**、**性能比对**、**环境 Dump**、**IBMC分析**、**显存计算**。侧栏 **AI负载分析** 是独立页面（浏览器本地读 Profiling 目录，不上传）
+2. 其它工具把分析需要的子目录打成 zip / tar.gz 后上传（不要打包整个训练任务）
 3. 集群性能分析内分四节：单集群、双集群、单卡、双卡；先点 **识别数据**，确认后再 **生成报告**
 4. 双份比对时：左侧基准（正常），右侧对比（异常）
 5. 性能比对上传 msprof-analyze 的 `performance_comparison_result_*.xlsx` 压缩包即可（xlsx 本身已是比对结果）
@@ -78,3 +78,4 @@ docker compose up -d --build
 - 报告：`outputs/jobs/<job_id>/`（带口令访问，TTL / 手动清除后删除）
 - 上传暂存：`data/uploads/<session>/`（出报告后删除）
 - Cursor Skills：`skills/cluster-analysis/`、`skills/compare-analyzer/`、`skills/ascend-dump-analyzer/`、`skills/ibmc_analyzer/`
+- AI负载分析：前端静态页 `frontend/static/profiling-ai/`（`/profiling-ai/`，非 Skill）

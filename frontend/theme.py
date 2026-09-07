@@ -106,7 +106,7 @@ window.__paePage = window.__paePage || 'home';
 window.paeMarkNav = function(page) {
   page = page || window.__paePage || 'home';
   window.__paePage = page;
-  ['nav-home','nav-cluster-analysis','nav-compare-analyzer','nav-ascend-dump-analyzer','nav-ibmc_analyzer','nav-kv-cache'].forEach(function(id) {
+  ['nav-home','nav-cluster-analysis','nav-profiling-ai','nav-compare-analyzer','nav-ascend-dump-analyzer','nav-ibmc_analyzer','nav-kv-cache'].forEach(function(id) {
     var el = document.getElementById(id);
     if (!el) return;
     var on = id === 'nav-' + page;
@@ -143,12 +143,28 @@ function paeWatchNav() {
 window.addEventListener('load', function () {
   window.paeMarkNav(window.__paePage || 'home');
   paeWatchNav();
+  var hash = (location.hash || '').replace(/^#/, '');
+  if (hash === 'profiling-ai') {
+    window.location.replace('/profiling-ai/');
+    return;
+  }
+  if (hash && hash !== 'home') {
+    window.setTimeout(function () {
+      var nav = document.getElementById('nav-' + hash);
+      var btn = nav && (nav.matches && nav.matches('button') ? nav : nav.querySelector('button'));
+      if (btn) btn.click();
+    }, 600);
+  }
 });
 document.addEventListener('DOMContentLoaded', paeWatchNav);
 (function () {
   function openSkillCard(card) {
     var page = card.getAttribute('data-page');
     if (!page) return;
+    if (page === 'profiling-ai') {
+      window.location.href = '/profiling-ai/';
+      return;
+    }
     var nav = document.getElementById('nav-' + page);
     var btn = nav && (nav.matches && nav.matches('button') ? nav : nav.querySelector('button'));
     if (btn) btn.click();
@@ -335,6 +351,7 @@ CUSTOM_CSS = """
   --pae-skill-compare: #60a5fa;
   --pae-skill-dump: #c4b5fd;
   --pae-skill-ibmc: #22d3ee;
+  --pae-skill-prof: #fb7185;
   --pae-skill-kv: #fbbf24;
 }
 
@@ -393,6 +410,7 @@ html[data-theme="light"] {
   --pae-skill-compare: #2563eb;
   --pae-skill-dump: #7c3aed;
   --pae-skill-ibmc: #0891b2;
+  --pae-skill-prof: #e11d48;
   --pae-skill-kv: #d97706;
   --body-background-fill: #f3f5f8;
   --body-text-color: #0f172a;
@@ -597,6 +615,9 @@ footer, .footer, .built-with { display: none !important; }
 #pae-nav #nav-cluster-analysis {
   --pae-nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='8' height='8' rx='1.5'/%3E%3Crect x='13' y='3' width='8' height='8' rx='1.5'/%3E%3Crect x='3' y='13' width='8' height='8' rx='1.5'/%3E%3Crect x='13' y='13' width='8' height='8' rx='1.5'/%3E%3C/svg%3E");
 }
+#pae-nav #nav-profiling-ai {
+  --pae-nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 14h3l2.5-8 3 16 2.5-8H20'/%3E%3C/svg%3E");
+}
 #pae-nav #nav-compare-analyzer {
   --pae-nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 17 4 13l4-4'/%3E%3Cpath d='M4 13h16'/%3E%3Cpath d='M16 7l4 4-4 4'/%3E%3C/svg%3E");
 }
@@ -625,12 +646,14 @@ footer, .footer, .built-with { display: none !important; }
 #pae-nav button.is-active,
 #nav-home.is-active button,
 #nav-cluster-analysis.is-active button,
+#nav-profiling-ai.is-active button,
 #nav-compare-analyzer.is-active button,
 #nav-ascend-dump-analyzer.is-active button,
 #nav-ibmc_analyzer.is-active button,
 #nav-kv-cache.is-active button,
 #nav-home.is-active,
 #nav-cluster-analysis.is-active,
+#nav-profiling-ai.is-active,
 #nav-compare-analyzer.is-active,
 #nav-ascend-dump-analyzer.is-active,
 #nav-ibmc_analyzer.is-active,
@@ -1659,7 +1682,6 @@ button.label-wrap .icon {
   background: var(--pae-btn-hover);
   color: var(--pae-btn-text) !important;
 }
-
 .pae-file .progress-bar,
 .progress-bar {
   height: 10px !important;
@@ -1756,7 +1778,7 @@ HOME_HERO = """
 <div class="page-hero home">
   <div class="kicker">WORKSPACE</div>
   <h1>工作台</h1>
-  <p>点击下方卡片打开对应 Skill。上传压缩包识别后生成报告。数据按浏览器会话隔离；原始包用完即删。</p>
+  <p>点击下方卡片打开对应 Skill。侧栏「AI负载分析」是独立页面，在浏览器里读本机 Profiling 目录，不上传。其它工具上传压缩包识别后生成报告；数据按浏览器会话隔离，原始包用完即删。</p>
   <div class="steps">
     <span class="step">1 选数据</span>
     <span class="step two">2 识别确认</span>

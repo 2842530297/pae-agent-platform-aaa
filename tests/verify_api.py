@@ -33,6 +33,7 @@ def _run(client: TestClient):
     agents = client.get("/api/v1/agents").json()["items"]
     ids = {a["id"]: a["status"] for a in agents}
     assert ids["cluster-analysis"] == "ready"
+    assert "profiling-ai" not in ids
     assert ids["compare-analyzer"] == "ready"
     assert ids["ascend-dump-analyzer"] == "ready"
     assert ids["ibmc_analyzer"] == "ready"

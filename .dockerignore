@@ -10,3 +10,4 @@ tests/fixtures
 *.db
 *.db-wal
 *.db-shm
+性能Agent(1).tar

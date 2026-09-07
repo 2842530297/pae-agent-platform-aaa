@@ -51,6 +51,7 @@ def build_app() -> gr.Blocks:
                 nav_home = gr.Button("工作台", elem_id="nav-home", elem_classes=["nav-btn", "nav-overview", "is-active"])
                 gr.HTML("<div class='nav-section' aria-hidden='true'></div>", elem_classes=["nav-section-wrap"])
                 nav_cluster = gr.Button("集群性能分析", elem_id="nav-cluster-analysis", elem_classes=["nav-btn"])
+                nav_prof = gr.Button("AI负载分析", elem_id="nav-profiling-ai", elem_classes=["nav-btn"])
                 nav_compare = gr.Button("性能比对", elem_id="nav-compare-analyzer", elem_classes=["nav-btn"])
                 nav_dump = gr.Button("环境 Dump", elem_id="nav-ascend-dump-analyzer", elem_classes=["nav-btn"])
                 nav_ibmc = gr.Button("IBMC分析", elem_id="nav-ibmc_analyzer", elem_classes=["nav-btn"])
@@ -96,6 +97,11 @@ def build_app() -> gr.Blocks:
         kw = dict(outputs=outs, show_progress="hidden")
         nav_home.click(lambda: _show("home"), js="() => { window.paeGo('home'); }", **kw)
         nav_cluster.click(lambda: _show("cluster-analysis"), js="() => { window.paeGo('cluster-analysis'); }", **kw)
+        nav_prof.click(
+            fn=None,
+            js="() => { window.location.href = '/profiling-ai/'; }",
+            show_progress="hidden",
+        )
         nav_compare.click(lambda: _show("compare-analyzer"), js="() => { window.paeGo('compare-analyzer'); }", **kw)
         nav_dump.click(lambda: _show("ascend-dump-analyzer"), js="() => { window.paeGo('ascend-dump-analyzer'); }", **kw)
         nav_ibmc.click(lambda: _show("ibmc_analyzer"), js="() => { window.paeGo('ibmc_analyzer'); }", **kw)
@@ -115,6 +121,11 @@ def create_server():
     from frontend.file_proxy import router as file_router
 
     parent = FastAPI(docs_url=None, redoc_url=None)
+    web = Path(__file__).resolve().parent / "static" / "profiling-ai"
+    if web.is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        parent.mount("/profiling-ai", StaticFiles(directory=str(web), html=True), name="profiling-ai")
     parent.include_router(file_router)
     demo = build_app()
     return gr.mount_gradio_app(

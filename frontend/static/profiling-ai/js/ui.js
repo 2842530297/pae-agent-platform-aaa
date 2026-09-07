@@ -1763,6 +1763,15 @@ function () {
       if (g.PA.agent.setReady) g.PA.agent.setReady(!!(vm && vm.rec));
       if (g.PA.agent.setScope) g.PA.agent.setScope(sel ? selLabel() : '');
     }
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: 'pae-profiling',
+          ready: !!(vm && vm.rec),
+          label: sel ? selLabel() : ''
+        }, window.location.origin);
+      }
+    } catch (e) {}
   }
   function setSel(s) {
     sel = s;

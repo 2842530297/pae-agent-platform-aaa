@@ -1,11 +1,13 @@
-"""Same-origin OpenAI-compatible proxy for the profiling chat island."""
+"""Same-origin proxy: browser → backend LLM gateway. Key never leaves backend."""
 from __future__ import annotations
+
+import os
 
 import httpx
 from fastapi import APIRouter, Request, Response
 from starlette.responses import StreamingResponse
 
-from frontend.api_client import API_BASE_URL
+API_BASE_URL = os.environ.get("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 router = APIRouter()
 _STATUS_TIMEOUT = httpx.Timeout(10.0, connect=5.0)

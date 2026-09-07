@@ -4,6 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>昇启AI agent平台 · AI负载分析</title>
+<script>
+(function () {
+  try {
+    var q = location.search || '';
+    var embed = /(?:\?|&)embed=1(?:&|$)/.test(q) || window !== window.top;
+    if (embed) document.documentElement.classList.add('pae-embed');
+  } catch (e) {}
+})();
+</script>
 <style>
   :root {
     --bg0:#0b0f14; --bg1:#0f151c; --bg2:#141c26; --bg3:#1a2430;
@@ -26,6 +35,12 @@
     padding:18px 20px;
     overflow:hidden;
   }
+  html.pae-embed body { padding:0; gap:0; }
+  html.pae-embed #pae-nav,
+  html.pae-embed #chat,
+  html.pae-embed #btnChatToggle,
+  html.pae-embed #btnNavToggle { display:none !important; }
+  html.pae-embed #pae-shell-main { border:0; border-radius:0; }
   #pae-nav {
     flex:0 0 248px; width:248px;
     min-width:0;
@@ -145,11 +160,7 @@
     mask:var(--ic) center / 16px 16px no-repeat;
   }
   #pae-nav #nav-home { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z'/%3E%3C/svg%3E"); }
-  #pae-nav #nav-cluster-analysis { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='8' height='8' rx='1.5'/%3E%3Crect x='13' y='3' width='8' height='8' rx='1.5'/%3E%3Crect x='3' y='13' width='8' height='8' rx='1.5'/%3E%3Crect x='13' y='13' width='8' height='8' rx='1.5'/%3E%3C/svg%3E"); }
   #pae-nav #nav-profiling-ai { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 14h3l2.5-8 3 16 2.5-8H20'/%3E%3C/svg%3E"); }
-  #pae-nav #nav-compare-analyzer { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 17 4 13l4-4'/%3E%3Cpath d='M4 13h16'/%3E%3Cpath d='M16 7l4 4-4 4'/%3E%3C/svg%3E"); }
-  #pae-nav #nav-ascend-dump-analyzer { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3Cpath d='M8 13h8M8 17h5'/%3E%3C/svg%3E"); }
-  #pae-nav #nav-ibmc_analyzer { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='6' y='6' width='12' height='12' rx='1.5'/%3E%3Cpath d='M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4'/%3E%3C/svg%3E"); }
   #pae-nav #nav-kv-cache { --ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cellipse cx='12' cy='6' rx='7' ry='3'/%3E%3Cpath d='M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6'/%3E%3Cpath d='M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6'/%3E%3C/svg%3E"); }
   #pae-nav a.nav-btn:hover { background:rgba(148,163,184,.08); color:#d7e2ec; }
   #pae-nav a.nav-btn.is-active {
@@ -253,6 +264,8 @@
   #app { display:none; flex:1; min-height:0; }
   #app.show { display:grid; grid-template-columns:300px minmax(0,1fr) var(--chat-w); }
   html.chat-collapsed #app.show { grid-template-columns:300px minmax(0,1fr) 0; }
+  html.pae-embed #app.show,
+  html.pae-embed.chat-collapsed #app.show { grid-template-columns:300px minmax(0,1fr); }
   html.chat-collapsed #chat { width:0; padding:0; border-width:0; opacity:0; overflow:hidden; pointer-events:none; }
   #left {
     border-right:1px solid var(--bd); background:var(--bg1);
@@ -547,13 +560,9 @@
       <div class="nav-logo-sub">AI agent平台</div>
     </div>
   </div>
-  <a class="nav-btn" id="nav-home" href="/">工作台</a>
+  <a class="nav-btn" id="nav-home" href="/#home">工作台</a>
   <div class="nav-section" aria-hidden="true"></div>
-  <a class="nav-btn" id="nav-cluster-analysis" href="/#cluster-analysis">集群性能分析</a>
-  <a class="nav-btn is-active" id="nav-profiling-ai" href="/profiling-ai/">AI负载分析</a>
-  <a class="nav-btn" id="nav-compare-analyzer" href="/#compare-analyzer">性能比对</a>
-  <a class="nav-btn" id="nav-ascend-dump-analyzer" href="/#ascend-dump-analyzer">环境 Dump</a>
-  <a class="nav-btn" id="nav-ibmc_analyzer" href="/#ibmc_analyzer">IBMC分析</a>
+  <a class="nav-btn is-active" id="nav-profiling-ai" href="/#profiling-ai">AI负载分析</a>
   <a class="nav-btn" id="nav-kv-cache" href="/#kv-cache">显存计算</a>
 </aside>
 <div id="pae-shell-main">

@@ -21,15 +21,17 @@ function (root) {
   var SNAP_HOT = 8;
   var SNAP_BYTES = 12 * 1024;
   var SYSTEM =
-    '你是昇腾 Profiling 负载分析助手。用中文回答。只根据快照或工具结果里的数字，不要编造算子或耗时。' +
-    '每轮提问都会附上「当前快照」：数据集概览、当前树选中范围的模块/热算子、整份文件热算子、以及各 chunk 模块合计。' +
+    '你是昇启AI平台助手。用中文回答。平台只有两项能力：AI负载分析（浏览器本地解析 Profiling）和显存计算（内嵌 Memory Planner）。' +
+    '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。' +
+    '每轮提问都会附上「当前快照」（若已导入）：数据集概览、当前树选中范围的模块/热算子、整份文件热算子、以及各 chunk 模块合计。' +
     '用户问整体 / 全文件 / 整份 Profiling 时，用 overview、modules（未指定 chunk 的合计）、hotOpsFile、chunkModules，不要只用当前层或当前 chunk。' +
     '能直接根据快照回答就不要调用工具。' +
     '仅在快照不够时用工具：更多热算子 get_hot_ops（整体传 scope=file）；按名/shape 搜 search_ops（整体同样传 scope=file）；其它 chunk/层 get_module_breakdown 或 get_hot_ops；chunk 对比 compare_chunks。' +
-    '不要调用 get_overview。引用数字时带上范围（哪个 chunk / 层）。没有数据就请用户先导入。' +
+    '其它能力：list_skills → activate_skill(id)。显存计算用 activate_skill("kv-cache") 再 skill_detect，请用户看中间「显存计算」页；不要编造显存数字。' +
+    '不要调用 get_overview。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
     '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
 
-  var TOOLS = [
+  var LOCAL_TOOLS = [
     {
       type: 'function',
       function: {
@@ -99,6 +101,76 @@ function (root) {
     }
   ];
 
+  var META_TOOLS = [
+    {
+      type: 'function',
+      function: {
+        name: 'list_skills',
+        description: '列出平台 skills/ 中可激活的 Skill 及各自 tool 名称。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'activate_skill',
+        description: '按 id 激活 Skill：把 SKILL.md 读进上下文，并启用该 Skill 声明的 tool_call。',
+        parameters: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'string', description: 'Skill 目录名，如 kv-cache 或 profiling-query' } },
+          additionalProperties: false
+        }
+      }
+    }
+  ];
+
+  var LINK_TOOLS = [
+    {
+      type: 'function',
+      function: {
+        name: 'skill_detect',
+        description: '读取 Skill 入口。显存计算（kv-cache）返回内嵌工具链接 hint，不访问服务器。',
+        parameters: {
+          type: 'object',
+          required: ['skill_id'],
+          properties: { skill_id: { type: 'string', description: '如 kv-cache' } },
+          additionalProperties: false
+        }
+      }
+    }
+  ];
+
+  var catalog = [];
+  var activeSkills = {};
+
+  function setCatalog(items) {
+    catalog = items || [];
+  }
+
+  var LINK_BY_NAME = {};
+  for (var si = 0; si < LINK_TOOLS.length; si++) {
+    LINK_BY_NAME[LINK_TOOLS[si].function.name] = LINK_TOOLS[si];
+  }
+
+  function activeToolDefs() {
+    var out = LOCAL_TOOLS.concat(META_TOOLS);
+    var seen = {};
+    var ids = Object.keys(activeSkills);
+    for (var i = 0; i < ids.length; i++) {
+      var sk = activeSkills[ids[i]];
+      var names = (sk && sk.tools) || [];
+      for (var j = 0; j < names.length; j++) {
+        var n = names[j];
+        if (LINK_BY_NAME[n] && !seen[n]) {
+          seen[n] = true;
+          out.push(LINK_BY_NAME[n]);
+        }
+      }
+    }
+    return out;
+  }
+
   function slimMod(m) {
     if (!m || m.error) return m;
     return {
@@ -160,10 +232,40 @@ function (root) {
   }
 
   function systemWithSnap(snap) {
-    return SYSTEM + '\n\n## 当前快照\n```json\n' + JSON.stringify(snap) + '\n```';
+    var extra = '';
+    var page = currentPage();
+    extra += '\n当前页面：' + page + '。';
+    if (page === 'kv-cache') extra += '用户正在看显存计算。用 activate_skill("kv-cache") 与 skill_detect，不要编造 GiB 数字。';
+    if (page === 'home') extra += '用户在工作台。可介绍两项能力，或请用户打开对应页。';
+    var ids = Object.keys(activeSkills);
+    if (ids.length) extra += '\n已激活 Skill：' + ids.join(', ') + '。';
+    extra += '\n目录中的 Skill：' + (catalog.length ? catalog.map(function (c) { return c.id; }).join(', ') : '（尚未加载）') + '。';
+    extra += '\n扩展能力：list_skills → activate_skill(id) → 只用该 Skill 返回的 tools。解析只在浏览器本地完成。';
+    var budget = 6000;
+    for (var i = 0; i < ids.length; i++) {
+      var sk = activeSkills[ids[i]];
+      if (!sk || !sk.body) continue;
+      var chunk = String(sk.body).slice(0, Math.min(4000, budget));
+      extra += '\n\n## Skill ' + (sk.name || ids[i]) + '\n' + chunk;
+      budget -= chunk.length;
+      if (budget <= 0) break;
+    }
+    return SYSTEM + extra + '\n\n## 当前快照\n```json\n' + JSON.stringify(snap) + '\n```';
+  }
+
+  function currentPage() {
+    if (typeof root.paePage === 'function') return root.paePage() || 'home';
+    return 'profiling-ai';
   }
 
   function queryApi() {
+    if (typeof document !== 'undefined') {
+      var frame = document.getElementById('frame-profiling');
+      try {
+        var w = frame && frame.contentWindow;
+        if (w && w.PA && w.PA.query) return w.PA.query;
+      } catch (e) { /* cross-origin or not ready */ }
+    }
     return root.PA && root.PA.query;
   }
 
@@ -171,13 +273,74 @@ function (root) {
     return (root.paeReadSid && root.paeReadSid()) || '';
   }
 
+  function findSkill(id) {
+    if (activeSkills[id]) return activeSkills[id];
+    for (var i = 0; i < catalog.length; i++) if (catalog[i].id === id) return catalog[i];
+    return null;
+  }
+
+  function detectSkill(args) {
+    var id = String((args && (args.skill_id || args.id)) || '').trim();
+    var found = findSkill(id);
+    if (!found) return JSON.stringify({ error: '未找到 Skill: ' + id });
+    return JSON.stringify({
+      ok: true,
+      skill_id: id,
+      handler: found.handler,
+      hint: found.hint || '',
+      message: found.description || ''
+    });
+  }
+
+  function activateSkill(skillId) {
+    var id = String(skillId || '').trim();
+    if (!id) return JSON.stringify({ error: '缺少 id' });
+    var found = findSkill(id);
+    function finishLocal(body) {
+      if (!found && !body) return JSON.stringify({ error: '未找到 Skill: ' + id });
+      var skill = {};
+      if (found) {
+        for (var k in found) if (Object.prototype.hasOwnProperty.call(found, k)) skill[k] = found[k];
+      }
+      skill.id = id;
+      if (body) skill.body = body;
+      activeSkills[id] = skill;
+      return JSON.stringify({
+        ok: true, id: id, name: skill.name || id, handler: skill.handler,
+        tools: skill.tools || [], status: skill.status
+      });
+    }
+    if (typeof fetch !== 'function' || typeof document === 'undefined') return finishLocal();
+    return (async function () {
+      try {
+        var r = await fetch('/skills/' + encodeURIComponent(id) + '/SKILL.md');
+        var text = await r.text();
+        if (r.ok && text) return finishLocal(text);
+      } catch (e) { /* fall through */ }
+      return finishLocal();
+    })();
+  }
+
   function execTool(name, args, api) {
+    var a = args && typeof args === 'object' ? args : {};
+    if (name === 'list_skills') {
+      return JSON.stringify({
+        items: catalog.map(function (c) {
+          return {
+            id: c.id, name: c.name, description: c.description,
+            handler: c.handler, status: c.status, tools: c.tools
+          };
+        }),
+        active: Object.keys(activeSkills)
+      });
+    }
+    if (name === 'activate_skill') return activateSkill(a.id || a.skill_id);
+    if (name === 'skill_detect') return detectSkill(a);
     if (arguments.length < 3) api = queryApi();
     if (!api) return JSON.stringify({ error: '查询层未加载' });
     var fn = api[name];
     if (typeof fn !== 'function') return JSON.stringify({ error: '未知工具: ' + name });
     try {
-      var a = args && typeof args === 'object' ? args : {};
       if (name === 'get_hot_ops' && !a.topN) a.topN = 20;
       if (name === 'search_ops' && !a.topN) a.topN = 20;
       if (name === 'compare_chunks') {
@@ -292,7 +455,7 @@ function (root) {
       body: JSON.stringify({
         model: 'profiling',
         messages: messages,
-        tools: TOOLS,
+        tools: activeToolDefs(),
         tool_choice: 'auto',
         stream: true
       })
@@ -370,7 +533,7 @@ function (root) {
         messages.push({
           role: 'tool',
           tool_call_id: c.id || ('call_' + i),
-          content: execTool(name, args)
+          content: await execTool(name, args)
         });
       }
     }
@@ -386,12 +549,13 @@ function (root) {
 
   function mount() {
     if (typeof document === 'undefined') return;
+    if (document.documentElement.classList.contains('pae-embed')) return;
     var host = document.getElementById('chatMount');
     if (!host || host.getAttribute('data-pae-chat')) return;
     host.setAttribute('data-pae-chat', '1');
 
     var wrap = el('div', 'pae-chat');
-    var hint = el('div', 'pae-chat-hint', '先导入 Profiling，再提问。数据留在本机，模型只看到聚合结果。');
+    var hint = el('div', 'pae-chat-hint', '可问负载分析或显存计算。Profiling 数据留在本机，模型只看到聚合结果。');
     var log = el('div', 'pae-chat-log');
     var form = el('div', 'pae-chat-form');
     var box = document.createElement('textarea');
@@ -419,15 +583,15 @@ function (root) {
     }
 
     function syncInput() {
-      var on = ready && configured !== false && !busy;
+      var on = configured !== false && !busy;
       box.disabled = !on;
       send.disabled = !on;
       if (configured === false) {
         hint.textContent = '未配置 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，对话不可用。';
       } else if (!ready) {
-        hint.textContent = '先导入 Profiling，再提问。数据留在本机，模型只看到聚合结果。';
+        hint.textContent = '可问显存计算，或先在「AI负载分析」导入 Profiling 再问热算子。数据留在本机。';
       } else {
-        hint.textContent = '可询问热算子、模块耗时、chunk 对比。查询在浏览器完成。';
+        hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成。';
       }
     }
 
@@ -446,7 +610,7 @@ function (root) {
 
     async function ask() {
       var text = String(box.value || '').trim();
-      if (!text || busy || !ready) return;
+      if (!text || busy || configured === false) return;
       box.value = '';
       add('user', text);
       busy = true;
@@ -499,10 +663,27 @@ function (root) {
       }
     };
     checkCfg();
+    loadCatalog();
+  }
+
+  async function loadCatalog() {
+    if (typeof fetch !== 'function') return;
+    try {
+      var r = await fetch('/skills/catalog.json');
+      var d = await r.json();
+      if (!r.ok || !d.items) return;
+      catalog = d.items;
+      var hasLocal = false;
+      for (var i = 0; i < catalog.length; i++) if (catalog[i].id === 'profiling-query') hasLocal = true;
+      if (hasLocal) await activateSkill('profiling-query');
+    } catch (e) { /* 目录失败时仍可用本地查询 */ }
   }
 
   return {
-    TOOLS: TOOLS,
+    TOOLS: LOCAL_TOOLS,
+    META_TOOLS: META_TOOLS,
+    getTools: activeToolDefs,
+    setCatalog: setCatalog,
     SYSTEM: SYSTEM,
     MAX_TURNS: MAX_TURNS,
     execTool: execTool,

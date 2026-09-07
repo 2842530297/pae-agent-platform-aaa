@@ -1,0 +1,10 @@
+{
+  "handler": "local",
+  "tools": [
+    "get_overview",
+    "get_module_breakdown",
+    "get_hot_ops",
+    "search_ops",
+    "compare_chunks"
+  ]
+}

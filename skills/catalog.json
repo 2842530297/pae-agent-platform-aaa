@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "id": "profiling-query",
+      "name": "Profiling 本地查询",
+      "description": "热算子、模块拆分、chunk 对比。数据留在浏览器。",
+      "handler": "local",
+      "status": "ready",
+      "tools": [
+        "get_overview",
+        "get_module_breakdown",
+        "get_hot_ops",
+        "search_ops",
+        "compare_chunks"
+      ]
+    },
+    {
+      "id": "kv-cache",
+      "name": "显存计算",
+      "description": "推理显存建模。工具嵌在平台「显存计算」页。",
+      "handler": "link",
+      "status": "ready",
+      "tools": ["skill_detect"],
+      "hint": "https://eco-sphere.github.io/infer-memory-visualizer/"
+    }
+  ]
+}

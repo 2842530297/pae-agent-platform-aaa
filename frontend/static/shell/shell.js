@@ -1,0 +1,230 @@
+(function () {
+  'use strict';
+
+  var PAGES = {
+    home: { title: '工作台' },
+    'profiling-ai': { title: 'AI负载分析' },
+    'kv-cache': { title: '显存计算' }
+  };
+  var KV_EXT = 'https://eco-sphere.github.io/infer-memory-visualizer/';
+  var KV_PROXY = '/kv-app/';
+  var current = 'home';
+  var loaded = { profiling: false, kv: false, kvProxy: false };
+
+  var KEY = 'paeSid';
+  var RE = /^[a-f0-9]{32}$/;
+  function makeSid() {
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+    return out;
+  }
+  window.paeReadSid = function () {
+    try {
+      var s = sessionStorage.getItem(KEY) || '';
+      if (!RE.test(s)) {
+        s = makeSid();
+        sessionStorage.setItem(KEY, s);
+      }
+      window.__paeSid = s;
+      return s;
+    } catch (e) {
+      window.__paeSid = window.__paeSid || makeSid();
+      return window.__paeSid;
+    }
+  };
+  window.paePage = function () { return current; };
+  window.paeReadSid();
+
+  function pageFromHash() {
+    var h = (location.hash || '#home').replace(/^#/, '');
+    if (PAGES[h]) return h;
+    return 'home';
+  }
+
+  function markNav(page) {
+    ['home', 'profiling-ai', 'kv-cache'].forEach(function (id) {
+      var el = document.getElementById('nav-' + id);
+      if (el) el.classList.toggle('is-active', id === page);
+    });
+    var title = document.getElementById('topTitle');
+    if (title) title.textContent = (PAGES[page] && PAGES[page].title) || '工作台';
+  }
+
+  function showView(page) {
+    document.querySelectorAll('#stage .view').forEach(function (el) {
+      var on = el.getAttribute('data-page') === page;
+      el.classList.toggle('is-on', on);
+      if (on) el.removeAttribute('hidden');
+      else el.setAttribute('hidden', '');
+    });
+  }
+
+  function ensureProfiling() {
+    if (loaded.profiling) return;
+    var frame = document.getElementById('frame-profiling');
+    if (!frame) return;
+    frame.src = '/profiling-ai/?embed=1';
+    loaded.profiling = true;
+  }
+
+  function setKvSrc(url) {
+    var frame = document.getElementById('frame-kv');
+    if (!frame) return;
+    frame.src = url;
+    loaded.kv = true;
+  }
+
+  function ensureKv(useProxy) {
+    var fallback = document.getElementById('kvFallback');
+    if (fallback) fallback.hidden = false;
+    if (useProxy) {
+      loaded.kvProxy = true;
+      setKvSrc(KV_PROXY);
+      return;
+    }
+    if (!loaded.kv) setKvSrc(KV_EXT);
+  }
+
+  function go(page, push) {
+    if (!PAGES[page]) page = 'home';
+    current = page;
+    markNav(page);
+    showView(page);
+    if (page === 'profiling-ai') ensureProfiling();
+    if (page === 'kv-cache') ensureKv(loaded.kvProxy);
+    if (push !== false && location.hash.replace(/^#/, '') !== page) {
+      history.replaceState(null, '', '#' + page);
+    }
+    var scope = document.getElementById('chatScope');
+    if (scope && page !== 'profiling-ai') scope.textContent = PAGES[page].title;
+  }
+
+  window.addEventListener('hashchange', function () {
+    go(pageFromHash(), false);
+  });
+  window.addEventListener('message', function (e) {
+    if (e.origin !== location.origin) return;
+    var d = e.data;
+    if (!d || d.type !== 'pae-profiling') return;
+    var agent = window.PA && window.PA.agent;
+    if (agent && agent.setReady) agent.setReady(!!d.ready);
+    if (agent && agent.setScope) agent.setScope(d.label || '');
+  });
+
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]');
+    if (!a) return;
+    var page = (a.getAttribute('href') || '').replace(/^#/, '');
+    if (!PAGES[page]) return;
+    e.preventDefault();
+    go(page, true);
+  });
+
+  var btnKv = document.getElementById('btnKvProxy');
+  if (btnKv) {
+    btnKv.addEventListener('click', function () { ensureKv(true); });
+  }
+
+  (function navToggle() {
+    var root = document.documentElement;
+    var btn = document.getElementById('btnNavToggle');
+    function sync() {
+      var on = root.classList.contains('nav-collapsed');
+      if (btn) {
+        btn.setAttribute('aria-expanded', on ? 'false' : 'true');
+        btn.title = on ? '显示侧栏' : '隐藏侧栏';
+      }
+    }
+    if (btn) {
+      btn.addEventListener('click', function () {
+        root.classList.toggle('nav-collapsed');
+        try { localStorage.setItem('paeNavCollapsed', root.classList.contains('nav-collapsed') ? '1' : '0'); } catch (e) {}
+        sync();
+      });
+    }
+    sync();
+  })();
+
+  (function chatResize() {
+    var KEYC = 'paeChatCollapsed';
+    var WKEY = 'paeChatW';
+    var MIN = 260;
+    var MAX = 800;
+    var root = document.documentElement;
+    var btn = document.getElementById('btnChatToggle');
+    var hide = document.getElementById('btnChatHide');
+    var handle = document.getElementById('chatResize');
+    function setCollapsed(on) {
+      root.classList.toggle('chat-collapsed', !!on);
+      try { localStorage.setItem(KEYC, on ? '1' : '0'); } catch (e) {}
+      sync();
+    }
+    function sync() {
+      var on = root.classList.contains('chat-collapsed');
+      if (btn) {
+        btn.title = on ? '显示分析助手' : '隐藏分析助手';
+        btn.setAttribute('aria-expanded', on ? 'false' : 'true');
+      }
+    }
+    function clamp(w) {
+      var max = Math.min(MAX, Math.floor(window.innerWidth * 0.45));
+      if (max < MIN) max = MIN;
+      return Math.max(MIN, Math.min(max, w));
+    }
+    function applyW(w) {
+      root.style.setProperty('--chat-w', w + 'px');
+    }
+    if (btn) btn.addEventListener('click', function () { setCollapsed(!root.classList.contains('chat-collapsed')); });
+    if (hide) hide.addEventListener('click', function () { setCollapsed(true); });
+    try {
+      var saved = parseInt(localStorage.getItem(WKEY), 10);
+      if (saved === saved) applyW(clamp(saved));
+    } catch (e) {}
+    if (handle) {
+      var drag = null;
+      handle.addEventListener('pointerdown', function (e) {
+        if (root.classList.contains('chat-collapsed')) return;
+        e.preventDefault();
+        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+        var cur = parseInt(getComputedStyle(root).getPropertyValue('--chat-w'), 10);
+        drag = { x: e.clientX, w: cur === cur ? cur : 360 };
+        root.classList.add('chat-resizing');
+      });
+      handle.addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        var raw = drag.w + (drag.x - e.clientX);
+        if (raw < 160) {
+          var keep = parseInt(getComputedStyle(root).getPropertyValue('--chat-w'), 10);
+          if (keep === keep) {
+            try { localStorage.setItem(WKEY, String(keep)); } catch (err) {}
+          }
+          setCollapsed(true);
+          drag = null;
+          root.classList.remove('chat-resizing');
+          return;
+        }
+        applyW(clamp(raw));
+      });
+      function endDrag() {
+        if (!drag) { root.classList.remove('chat-resizing'); return; }
+        drag = null;
+        root.classList.remove('chat-resizing');
+        var w = parseInt(getComputedStyle(root).getPropertyValue('--chat-w'), 10);
+        if (w === w) {
+          try { localStorage.setItem(WKEY, String(w)); } catch (err) {}
+        }
+      }
+      handle.addEventListener('pointerup', endDrag);
+      handle.addEventListener('pointercancel', endDrag);
+      handle.addEventListener('dblclick', function () {
+        applyW(360);
+        try { localStorage.setItem(WKEY, '360'); } catch (e) {}
+      });
+    }
+    sync();
+  })();
+
+  go(pageFromHash(), false);
+})();

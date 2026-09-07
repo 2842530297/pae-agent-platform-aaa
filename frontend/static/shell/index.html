@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>昇启AI agent平台</title>
+<link rel="stylesheet" href="/shell/shell.css">
+<script>
+(function () {
+  try {
+    if (localStorage.getItem('paeNavCollapsed') === '1') {
+      document.documentElement.classList.add('nav-collapsed');
+    }
+    if (localStorage.getItem('paeChatCollapsed') === '1') {
+      document.documentElement.classList.add('chat-collapsed');
+    }
+    var cw = parseInt(localStorage.getItem('paeChatW'), 10);
+    if (cw >= 240 && cw <= 900) {
+      document.documentElement.style.setProperty('--chat-w', cw + 'px');
+    }
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+<aside id="pae-nav">
+  <div class="nav-brand">
+    <div class="nav-logo-mark">昇</div>
+    <div>
+      <div class="nav-logo-title">昇启</div>
+      <div class="nav-logo-sub">AI agent平台</div>
+    </div>
+  </div>
+  <a class="nav-btn is-active" id="nav-home" href="#home">工作台</a>
+  <div class="nav-section" aria-hidden="true"></div>
+  <a class="nav-btn" id="nav-profiling-ai" href="#profiling-ai">AI负载分析</a>
+  <a class="nav-btn" id="nav-kv-cache" href="#kv-cache">显存计算</a>
+  <p class="nav-note">数据在浏览器本地解析，不上传。右侧助手跨页面常驻。</p>
+</aside>
+
+<div id="pae-main">
+  <header id="topbar">
+    <button id="btnNavToggle" type="button" title="隐藏侧栏" aria-controls="pae-nav" aria-expanded="true"><span class="nav-toggle-ic" aria-hidden="true"></span></button>
+    <div class="logo"><span class="ic">昇</span><span id="topTitle">工作台</span></div>
+    <div class="tb-right">
+      <button id="btnChatToggle" type="button" title="隐藏分析助手" aria-controls="chat" aria-expanded="true">分析助手</button>
+    </div>
+  </header>
+
+  <div id="stage">
+    <section id="view-home" class="view is-on" data-page="home">
+      <div class="home-hero">
+        <div class="kicker">WORKSPACE</div>
+        <h1>工作台</h1>
+        <p>只保留两项能力。Profiling 在浏览器本地解析；显存计算嵌在本页右侧助手旁。切换页面不会关掉助手。</p>
+      </div>
+      <div class="home-grid">
+        <a class="home-card" href="#profiling-ai" data-page="profiling-ai">
+          <div class="home-card-top">
+            <span class="home-icon">负载</span>
+            <span class="home-badge">本地解析</span>
+          </div>
+          <div class="home-name">AI负载分析</div>
+          <p>导入昇腾 Profiling 目录，看模型分层与算子耗时。CSV 留在本机。</p>
+          <p class="home-open">打开页面 →</p>
+        </a>
+        <a class="home-card" href="#kv-cache" data-page="kv-cache">
+          <div class="home-card-top">
+            <span class="home-icon mem">显存</span>
+            <span class="home-badge">内嵌工具</span>
+          </div>
+          <div class="home-name">显存计算</div>
+          <p>按模型与并行策略估算单卡 KV Cache 和显存构成。计算在内嵌工具中完成。</p>
+          <p class="home-open">打开页面 →</p>
+        </a>
+      </div>
+    </section>
+    <section id="view-profiling-ai" class="view" data-page="profiling-ai" hidden>
+      <iframe id="frame-profiling" title="AI负载分析" src="about:blank"></iframe>
+    </section>
+    <section id="view-kv-cache" class="view" data-page="kv-cache" hidden>
+      <iframe id="frame-kv" title="显存计算" src="about:blank" referrerpolicy="no-referrer-when-downgrade"></iframe>
+      <p id="kvFallback" class="kv-fallback" hidden>
+        无法内嵌显示时
+        <a href="https://eco-sphere.github.io/infer-memory-visualizer/" target="_blank" rel="noopener noreferrer">在新标签打开显存计算</a>
+        ，或 <button type="button" id="btnKvProxy">改用平台内嵌代理</button>
+      </p>
+    </section>
+  </div>
+</div>
+
+<aside id="chat">
+  <div id="chatResize" role="separator" aria-orientation="vertical" aria-label="拖动调整对话宽度" title="拖动调整宽度"></div>
+  <div class="chat-head">分析助手 <span id="chatScope" class="chat-scope"></span>
+    <button type="button" id="btnChatHide" title="隐藏分析助手" aria-label="隐藏分析助手">✕</button>
+  </div>
+  <div id="chatMount"></div>
+</aside>
+
+<script src="/shell/shell.js"></script>
+<script src="/profiling-ai/js/md.js"></script>
+<script src="/profiling-ai/js/agent.js"></script>
+</body>
+</html>

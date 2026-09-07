@@ -1,3 +1,0 @@
-Name,Host Total Duration(us),Device Total Duration(us),Device Self Duration(us),Input Shapes
-aten::mm,50,16000,11800,"[4096,4096]"
-aten::add,12,800,780,[4096]

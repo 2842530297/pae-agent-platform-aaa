@@ -486,6 +486,29 @@ sec('query: overview / hot_ops / compare_chunks', function () {
 sec('agent: 本地 tool 分发，不发网络', function () {
   var names = agentRt.TOOLS.map(function (t) { return t.function.name; });
   eq(names.join(','), 'get_overview,get_module_breakdown,get_hot_ops,search_ops,compare_chunks', 'tool 名单');
+  var meta = agentRt.getTools().map(function (t) { return t.function.name; });
+  ok(meta.indexOf('list_skills') >= 0 && meta.indexOf('activate_skill') >= 0, '含 skill 元工具');
+  ok(meta.indexOf('skill_run') < 0, '无 skill_run');
+  agentRt.setCatalog([{
+    id: 'kv-cache', name: '显存计算', handler: 'link',
+    description: '显存', tools: ['skill_detect'], status: 'ready',
+    hint: 'https://eco-sphere.github.io/infer-memory-visualizer/'
+  }]);
+  var listed = JSON.parse(agentRt.execTool('list_skills', {}));
+  eq(listed.items[0].id, 'kv-cache', 'list_skills');
+  var act = agentRt.execTool('activate_skill', { id: 'kv-cache' });
+  if (act && typeof act.then === 'function') {
+    throw new Error('activate 在测试中不应挂起 fetch');
+  }
+  var acted = JSON.parse(typeof act === 'string' ? act : JSON.stringify(act));
+  eq(acted.ok, true, 'activate_skill');
+  ok(agentRt.getTools().map(function (t) { return t.function.name; }).indexOf('skill_detect') >= 0, '激活后出现 skill_detect');
+  ok(agentRt.getTools().map(function (t) { return t.function.name; }).indexOf('skill_run') < 0, '不会出现 skill_run');
+  var detected = JSON.parse(agentRt.execTool('skill_detect', { skill_id: 'kv-cache' }));
+  eq(detected.ok, true, 'skill_detect 本地');
+  ok(String(detected.hint).indexOf('infer-memory-visualizer') >= 0, 'skill_detect hint');
+  var blocked = JSON.parse(agentRt.execTool('skill_run', { skill_id: 'kv-cache' }));
+  ok(!!blocked.error, '未知服务端工具报错');
   eq(agentRt.MAX_TURNS, 4, 'maxTurns');
   var st = {
     rec: { name: 'syn', form: 'run', confidence: 'exact', model: { id: 'DeepSeek-V4-Flash' }, layers: 43, stages: [1], ranges: [], warnings: [], summary: { nStage: 1, chunkN: 2 } },

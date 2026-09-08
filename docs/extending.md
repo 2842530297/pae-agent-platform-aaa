@@ -12,7 +12,7 @@ npm install
 npm run build
 ```
 
-产物：`frontend/static/profiling-ai/dist/agent.bundle.js`。Docker 前端已挂载 `./frontend` 与 `./skills`，静态文件刷新即可；`agent.bundle.js` 也在挂载目录里，构建后刷新浏览器即可。
+产物：`frontend/static/profiling-ai/dist/agent.bundle.js`。Docker 前端已挂载 `./frontend` 与 `skills/`。构建后**重启前端进程**（启动时按文件内容写入 `?h=`），入口 HTML 为 `no-cache`，带 hash 的 JS/CSS 为一年 `immutable`。不要再手改 `?v=`。
 
 ---
 
@@ -76,13 +76,15 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 3. 在助手 `makeTools()` 里用同名 `tool()` 包一层，并 `isEnabled: skillDeclares("该名字")`。
 4. `SKILL.md` 说明快照不够时才调 tool。
 
-**内嵌/外链页面（参考 `kv-cache`）**
+**同源计算器页（参考 `kv-cache`）**
 
-1. catalog：`handler: "link"`，`tools: ["skill_detect"]`，带 `hint`。
-2. 页面在壳里用 iframe 打开（见第 3 节）。
-3. `SKILL.md` 只要求：激活后调 `skill_detect`，请用户看中间主区，不要编造结果。
+1. catalog：`handler: "local"`，`tools` 列出 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`）。
+2. 计算源码钉在 `vendor/`（写明上游 commit 与 MIT）。适配在 `frontend/kv-app/`，`npm run build` 落到 `frontend/static/kv-app/`。
+3. 页内暴露 `window.PA.memory`（`get_context` / `estimate`）。助手 `makeTools()` 读 `#frame-kv`（先 `paeEnsureKv`）。
+4. 数字只能来自 `estimate_memory` 的 `gib`。权重未就绪或 ModelScope 失败时返回 `error`，禁止手编 GiB。
+5. 不要把 Profiling CSV 发到 ModelScope；权重 header 只在用户浏览器里拉。
 
-`skill_detect` 已实现：返回 catalog 的 `hint` / `handler` / `description`，不访问服务器、不算数。
+`skill_detect` 仍可用：返回 catalog 的 `hint` / `handler` / `description`，不访问服务器、不算数。
 
 ### 助手侧通常要改的文案
 
@@ -102,11 +104,12 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 ```
 模型 tool_call
   → agent/src/main.js  白名单 tool()（可 isEnabled）
-       → PA.query.*    浏览器本地，不上传
+       → PA.query.*       浏览器本地，不上传
+       → PA.memory.*      同源显存页（#frame-kv）
        → 或 skill_detect / 读 references
 ```
 
-禁止：`eval`、动态 `import` 用户文本、`skill_run`、把 CSV/原始 Profiling 发到后端。后端只转发对话。
+禁止：`eval`、动态 `import` 用户文本、`skill_run`、把 CSV/原始 Profiling 发到后端或 ModelScope。后端只转发对话。
 
 ### 2.1 查询函数（Profiling 一类）
 
@@ -211,10 +214,17 @@ Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中�
    若页面要用 `showDirectoryPicker`：只在 HTTPS / localhost 可用；`http://IP` 部署需像负载分析一样回退 `<input webkitdirectory>`。
 4. 若助手要查页内数据：约定 `iframe.contentWindow` 上的 API，在 `agent/src/main.js` 读取，并 `npm run build`
 
-**B. 外链内嵌（参考显存计算）**
+**B. 同源计算器（参考显存计算）**
 
-1. iframe 指向外部 URL；必要时在 `app.py` 加反向代理（现有 `/kv-app/`）以便嵌入
-2. 配一个 `handler: "link"` 的 Skill + `hint` + `skill_detect`
+1. 计算源码钉在 `vendor/`（写明上游 commit 与 MIT）。平台适配在 `frontend/kv-app/`，`npm run build` 落到 `frontend/static/kv-app/`
+2. `app.py` 用 `StaticFiles` 挂 `/kv-app/`（不要再反向代理 GitHub Pages）
+3. 壳 iframe：`/kv-app/?embed=1&theme=`；Profiling 经 `pae-profiling` → 壳缓存 → `pae-memory-init`
+4. 页内暴露 `window.PA.memory`（`get_context` / `estimate`）。助手 tools 只报 tool 结果，禁止手编 GiB。不要把 Profiling CSV 发到 ModelScope
+
+**B2. 外链内嵌（仅当没有本地页时）**
+
+1. iframe 指向外部 URL
+2. `handler: "link"` + `hint` + `skill_detect`
 3. 不要让模型在对话里「计算」页面结果
 
 **C. 壳内直接写 HTML**
@@ -256,6 +266,7 @@ Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中�
 - [ ] `isEnabled` 绑定 `skillDeclares('<name>')`（元工具除外）
 - [ ] 已 `npm run build`，浏览器强刷加载新 `agent.bundle.js`
 - [ ] 查询类已在 `test.js` 覆盖缺数据 / 主路径
+- [ ] 显存公式改动后跑 `cd frontend/kv-app && npm test`
 
 **页面**
 
@@ -268,5 +279,6 @@ Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中�
 **不要做**
 
 - 新增 `skill_run` 或任何执行用户/Skill 内脚本的路径
-- 把 Profiling CSV 或未聚合的算子表发到 backend
+- 把 Profiling CSV 或未聚合的算子表发到 backend 或 ModelScope
 - 依赖 `index.html` `<body>` 里的 `<script>`（Gradio 会剥掉）
+- 手编显存 GiB（只能引用 `estimate_memory` 的 `gib`）

@@ -1,0 +1,22 @@
+{
+  "name": "pae-kv-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "node test-occupancy.mjs"
+  },
+  "dependencies": {
+    "kv-cache-calculator": "file:../../vendor/kv-cache-calculator",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.19"
+  }
+}

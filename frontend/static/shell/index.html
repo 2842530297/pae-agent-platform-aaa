@@ -78,7 +78,7 @@
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">显存计算</div>
-          <p>按模型与并行策略估算单卡 KV Cache 和显存构成。计算在内嵌工具中完成。</p>
+          <p>同源估算单卡权重、KV Cache 与运行时开销。导入 Profiling 后可联动模型与并行参数。</p>
           <p class="home-open">打开页面 →</p>
         </a>
       </div>
@@ -87,12 +87,7 @@
       <iframe id="frame-profiling" title="AI负载分析" src="about:blank"></iframe>
     </section>
     <section id="view-kv-cache" class="view" data-page="kv-cache" hidden>
-      <iframe id="frame-kv" title="显存计算" src="about:blank" referrerpolicy="no-referrer-when-downgrade"></iframe>
-      <p id="kvFallback" class="kv-fallback" hidden>
-        无法内嵌显示时
-        <a href="https://eco-sphere.github.io/infer-memory-visualizer/" target="_blank" rel="noopener noreferrer">在新标签打开显存计算</a>
-        ，或 <button type="button" id="btnKvProxy">改用平台内嵌代理</button>
-      </p>
+      <iframe id="frame-kv" title="显存计算" src="about:blank"></iframe>
     </section>
   </div>
 </div>
@@ -106,8 +101,8 @@
 </aside>
 </div>
 
-<script src="/shell/shell.js?v=2"></script>
-<script src="/profiling-ai/js/md.js?v=2"></script>
-<script src="/profiling-ai/dist/agent.bundle.js?v=2" defer></script>
+<script src="/shell/shell.js"></script>
+<script src="/profiling-ai/js/md.js"></script>
+<script src="/profiling-ai/dist/agent.bundle.js" defer></script>
 </body>
 </html>

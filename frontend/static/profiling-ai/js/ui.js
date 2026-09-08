@@ -1770,10 +1770,21 @@ function () {
     }
     try {
       if (window.parent && window.parent !== window) {
+        var rec = vm && vm.rec;
+        var par = g.PA.scanner && g.PA.scanner.summarizeParallel
+          ? g.PA.scanner.summarizeParallel(rec && rec.ranks)
+          : { dp: null, tp: null, pp: null, ep: null };
         window.parent.postMessage({
           type: 'pae-profiling',
           ready: !!(vm && vm.rec),
-          label: sel ? selLabel() : ''
+          label: sel ? selLabel() : '',
+          model: rec && rec.model ? rec.model.id : null,
+          layers: rec ? rec.layers : null,
+          form: rec ? rec.form : null,
+          dp: par.dp,
+          tp: par.tp,
+          pp: par.pp,
+          ep: par.ep
         }, window.location.origin);
       }
     } catch (e) {}

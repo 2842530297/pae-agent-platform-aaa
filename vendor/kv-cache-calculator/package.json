@@ -1,0 +1,10 @@
+{
+  "name": "kv-cache-calculator",
+  "version": "0.0.1",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./calculator-core.js",
+    "./models": "./models.js"
+  }
+}

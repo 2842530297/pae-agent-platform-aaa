@@ -14,3 +14,8 @@ outputs/
 /性能Agent(1).tar
 frontend/static/profiling-ai/agent/node_modules/
 frontend/static/profiling-ai/agent/package-lock.json
+frontend/kv-app/node_modules/
+frontend/kv-app/.tmp-occ/
+vendor/infer-memory-visualizer/node_modules/
+vendor/infer-memory-visualizer/.openai/
+.vscode/

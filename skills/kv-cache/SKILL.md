@@ -1,15 +1,16 @@
 ---
 name: "kv-cache"
-description: "指向平台内嵌的 Memory Planner，估算 KV Cache / 单卡显存。用户问显存、KV Cache 或 memory 时使用。不要编造 GiB 数字。"
+description: "平台同源 Memory Planner：估算 KV Cache / 单卡显存。用户问显存、KV Cache 或 memory 时使用。数字只能来自 estimate_memory，不要编造 GiB。"
 ---
 
 # 显存计算
 
-本 Skill 是内嵌工具入口，没有本地 Profiling 查询。
+工具在浏览器跑，与中间「显存计算」页同一套公式。权重 header 从 ModelScope 拉，不上传 Profiling。
 
 ## tool_call
 
-1. 调用 `skill_detect`（无需 data_path）
-2. 请用户查看中间主区的「显存计算」页；`hint` 是同一工具的地址
+1. `get_memory_context`：看是否已选权重、是否已从 Profiling 联动（Flash / Pro 会带 DP/TP）
+2. `estimate_memory`：取分项 GiB。可覆盖 tokens / sequences / 精度 / batch
+3. 若返回 `error`（未选权重或 ModelScope 失败）：请用户打开中间页手选权重，不要编数字
 
-不要编造显存数字。
+EP 按 TP×DP；Profiling 的 PP/EP 只是提示。

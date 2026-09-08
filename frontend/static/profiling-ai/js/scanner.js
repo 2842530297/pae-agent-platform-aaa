@@ -231,11 +231,44 @@ function () {
     });
   }
 
+  /** 从 ranks 归纳并行度。目录名里的 dpX/tpX 多半是 0-based 下标：
+   *  多卡取不同取值个数；若每张卡都是同一个正数则当并行度本身。 */
+  function summarizeParallel(ranks) {
+    var ok = (ranks || []).filter(function (r) { return r && !r.err; });
+    if (!ok.length) ok = ranks || [];
+    function dim(key) {
+      var vals = [];
+      for (var i = 0; i < ok.length; i++) {
+        var v = ok[i][key];
+        if (typeof v === 'number' && isFinite(v) && v >= 0) vals.push(v);
+      }
+      if (!vals.length) return null;
+      var uniq = {};
+      var min = vals[0];
+      for (var j = 0; j < vals.length; j++) {
+        uniq[vals[j]] = (uniq[vals[j]] || 0) + 1;
+        if (vals[j] < min) min = vals[j];
+      }
+      var keys = Object.keys(uniq);
+      if (min === 0 && keys.length > 1) return keys.length;
+      if (min === 0) return null;
+      var best = +keys[0];
+      var bestN = 0;
+      for (var k = 0; k < keys.length; k++) {
+        var n = uniq[keys[k]];
+        if (n > bestN) { bestN = n; best = +keys[k]; }
+      }
+      return best > 0 ? best : null;
+    }
+    return { dp: dim('dp'), tp: dim('tp'), pp: dim('pp'), ep: dim('ep') };
+  }
+
   return {
     RANK_RE: RANK_RE,
     ASCEND_DIR: ASCEND_DIR,
     ERR_MSG: ERR_MSG,
     parseRankName: parseRankName,
+    summarizeParallel: summarizeParallel,
     classify: classify,
     scanDir: scanDir,
     pickRoot: pickRoot,

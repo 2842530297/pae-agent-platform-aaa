@@ -9,12 +9,17 @@
   --chat-w:360px;
 }
 * { box-sizing:border-box; }
-html, body { height:100%; margin:0; }
+html, body { height:100%; margin:0; overflow:hidden; }
 body {
   background:#070b14; color:var(--fg);
   font:13px/1.5 var(--sans);
+}
+#pae-shell {
   display:flex; gap:18px;
   padding:18px 20px;
+  height:100%;
+  min-height:100vh;
+  min-height:100dvh;
   overflow:hidden;
 }
 #pae-nav {
@@ -28,7 +33,7 @@ body {
   overflow-x:hidden; overflow-y:auto;
   transition: width .22s ease, flex-basis .22s ease, padding .22s ease, opacity .18s ease, border-width .22s ease, margin .22s ease;
 }
-html.nav-collapsed body { gap:10px; }
+html.nav-collapsed #pae-shell { gap:10px; }
 html.nav-collapsed #pae-nav {
   flex-basis:0; width:0; padding:0; margin:0; border-width:0;
   opacity:0; overflow:hidden; pointer-events:none;
@@ -203,3 +208,41 @@ button.primary { background:#1b3a5c; border-color:#2b5c8f; color:#cfe6ff; }
 ::-webkit-scrollbar { width:10px; height:10px; }
 ::-webkit-scrollbar-thumb { background:var(--bd2); border-radius:5px; border:2px solid var(--bg0); }
 ::-webkit-scrollbar-track { background:transparent; }
+
+/* Gradio host: hide chrome, fill viewport */
+html.gradio-container-loaded,
+.gradio-container {
+  max-width:none !important;
+  width:100% !important;
+  height:100% !important;
+  min-height:100vh !important;
+  min-height:100dvh !important;
+  padding:0 !important;
+  margin:0 !important;
+  background:#070b14 !important;
+}
+.gradio-container .contain,
+.gradio-container .main,
+.gradio-container .wrap,
+.gradio-container .column,
+.gradio-container .block,
+.gradio-container .gap,
+.gradio-container .form,
+.gradio-container .prose,
+.gradio-container .fillable,
+#pae-html,
+#pae-html > * {
+  max-width:none !important;
+  width:100% !important;
+  height:100% !important;
+  min-height:0 !important;
+  padding:0 !important;
+  margin:0 !important;
+  border:none !important;
+  box-shadow:none !important;
+  background:transparent !important;
+  overflow:hidden !important;
+}
+.gradio-container footer,
+.gradio-container .footer,
+.built-with { display:none !important; }

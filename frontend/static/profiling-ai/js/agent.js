@@ -7,8 +7,22 @@
   root.PA.agentRuntime = api;
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
   if (typeof document !== 'undefined') {
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', api.mount);
-    else api.mount();
+    function start() {
+      if (document.documentElement.classList.contains('pae-embed')) return;
+      if (document.getElementById('chatMount')) {
+        api.mount();
+        return;
+      }
+      var ob = new MutationObserver(function () {
+        if (document.getElementById('chatMount')) {
+          ob.disconnect();
+          api.mount();
+        }
+      });
+      ob.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
   }
 })(typeof globalThis !== 'undefined' ? globalThis
   : typeof window !== 'undefined' ? window

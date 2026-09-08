@@ -5,7 +5,7 @@
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：主区内嵌 Memory Planner
 
-整站一个壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。
+前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。
 
 后端只做一件事：藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关。Skill 目录和解析都在前端。
 
@@ -21,7 +21,7 @@ pip install -r backend/requirements.txt -r frontend/requirements.txt
 # 终端 1 — 对话代理（密钥只放这里）
 PYTHONPATH=. uvicorn backend.main:app --host 0.0.0.0 --port 8000
 
-# 终端 2 — 静态壳
+# 终端 2 — Gradio 壳（页面与原先相同）
 PYTHONPATH=. API_BASE_URL=http://127.0.0.1:8000 python frontend/app.py
 ```
 
@@ -54,4 +54,4 @@ docker compose up -d --build
 
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
 - 负载分析：`frontend/static/profiling-ai/`
-- 平台壳：`frontend/static/shell/`
+- 平台壳：`frontend/static/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）

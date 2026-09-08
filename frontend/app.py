@@ -1,7 +1,12 @@
-"""Static platform shell + same-origin proxies. No Gradio."""
+"""Gradio host around the existing three-column shell.
+
+Blocks only mount the current page (nav + stage + chat). Static assets,
+kv-cache proxy, and the LLM chat proxy stay on the FastAPI parent.
+"""
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -9,10 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import gradio as gr
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
-from starlette.responses import FileResponse
 
 from frontend.chat_proxy import router as chat_router
 
@@ -30,18 +35,116 @@ _STRIP = {
     "content-security-policy",
 }
 
+HEAD = """
+<link rel="stylesheet" href="/shell/shell.css">
+<style>html,body{background:#070b14!important;}</style>
+<script>
+(function () {
+  try {
+    if (localStorage.getItem('paeNavCollapsed') === '1') document.documentElement.classList.add('nav-collapsed');
+    if (localStorage.getItem('paeChatCollapsed') === '1') document.documentElement.classList.add('chat-collapsed');
+    var cw = parseInt(localStorage.getItem('paeChatW'), 10);
+    if (cw >= 240 && cw <= 900) document.documentElement.style.setProperty('--chat-w', cw + 'px');
+  } catch (e) {}
+})();
+</script>
+<script src="/shell/shell.js" defer></script>
+<script src="/profiling-ai/js/md.js" defer></script>
+<script src="/profiling-ai/js/agent.js" defer></script>
+"""
+
+GRADIO_CSS = """
+footer, .footer, .built-with { display: none !important; }
+.gradio-container {
+  max-width: none !important;
+  width: 100% !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: #070b14 !important;
+}
+.gradio-container .contain,
+.gradio-container .main,
+.gradio-container .wrap,
+.gradio-container .column,
+.gradio-container .block,
+.gradio-container .gap,
+.gradio-container .form,
+.gradio-container .prose,
+.gradio-container .fillable,
+#pae-html,
+#pae-html > * {
+  max-width: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  overflow: hidden !important;
+}
+"""
+
+
+def _shell_inner() -> str:
+    text = (SHELL / "index.html").read_text(encoding="utf-8")
+    match = re.search(r"<body[^>]*>([\s\S]*)</body>", text, re.I)
+    if not match:
+        raise RuntimeError("frontend/static/shell/index.html missing <body>")
+    return re.sub(r"<script\b[\s\S]*?</script>", "", match.group(1), flags=re.I).strip()
+
+
+def _html_component(markup: str):
+    kwargs = {"value": markup, "elem_id": "pae-html"}
+    for extra in ({"container": False, "padding": False}, {"container": False}, {}):
+        try:
+            return gr.HTML(**kwargs, **extra)
+        except TypeError:
+            continue
+    return gr.HTML(markup)
+
+
+def build_blocks() -> gr.Blocks:
+    with gr.Blocks(
+        title="昇启AI agent平台",
+        css=GRADIO_CSS,
+        head=HEAD,
+        fill_height=True,
+        analytics_enabled=False,
+    ) as demo:
+        _html_component(_shell_inner())
+    return demo
+
+
+def _mount_gradio(parent: FastAPI, demo: gr.Blocks) -> FastAPI:
+    kwargs = {
+        "show_api": False,
+        "app_kwargs": {"redirect_slashes": False},
+    }
+    try:
+        return gr.mount_gradio_app(parent, demo, path="/", ssr_mode=False, **kwargs)
+    except TypeError:
+        try:
+            return gr.mount_gradio_app(parent, demo, path="/", ssr_mode=False)
+        except TypeError:
+            return gr.mount_gradio_app(parent, demo, path="/")
+
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="昇启AI agent平台", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="昇启AI agent平台",
+        docs_url=None,
+        redoc_url=None,
+        redirect_slashes=False,
+    )
     app.include_router(chat_router)
 
     @app.get("/health")
     def health():
         return {"ok": True, "service": "pae-frontend"}
-
-    @app.get("/")
-    def index():
-        return FileResponse(SHELL / "index.html")
 
     @app.api_route("/kv-app", methods=["GET", "HEAD"])
     @app.api_route("/kv-app/{path:path}", methods=["GET", "HEAD"])
@@ -71,7 +174,12 @@ def create_app() -> FastAPI:
                 gt = body.find(b">", idx)
                 if gt > 0:
                     body = body[: gt + 1] + inject + body[gt + 1 :]
-        return Response(content=body, status_code=resp.status_code, media_type=resp.headers.get("content-type"), headers=headers)
+        return Response(
+            content=body,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type"),
+            headers=headers,
+        )
 
     if PROF.is_dir():
         app.mount("/profiling-ai", StaticFiles(directory=str(PROF), html=True), name="profiling-ai")
@@ -79,7 +187,15 @@ def create_app() -> FastAPI:
         app.mount("/shell", StaticFiles(directory=str(SHELL)), name="shell")
     if SKILLS.is_dir():
         app.mount("/skills", StaticFiles(directory=str(SKILLS)), name="skills")
-    return app
+
+    @app.middleware("http")
+    async def gradio_root(request: Request, call_next):
+        # Gradio mounted at "/" only matches "//"; keep the browser URL at "/".
+        if request.scope.get("path") == "/":
+            request.scope["path"] = "//"
+        return await call_next(request)
+
+    return _mount_gradio(app, build_blocks())
 
 
 app = create_app()

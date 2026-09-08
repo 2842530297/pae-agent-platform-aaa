@@ -13,7 +13,7 @@ const SYSTEM =
   '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
   '若已导入 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
-  '显存 / KV Cache：activate_skill("kv-cache") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib 字段，不要手编 GiB。权重未加载或 ModelScope 失败时据实说明，请用户在中间「显存计算」页选择权重。' +
+  '显存 / KV Cache：activate_skill("kv-cache") 再 skill_detect，请用户看中间「显存计算」页；不要编造显存数字。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
 
 let catalog = [];
@@ -35,29 +35,6 @@ function queryApi() {
     if (w && w.PA && w.PA.query) return w.PA.query;
   } catch (e) { /* not ready */ }
   return window.PA && window.PA.query;
-}
-
-function memoryApi() {
-  if (typeof window.paeEnsureKv === 'function') window.paeEnsureKv();
-  const frame = document.getElementById('frame-kv');
-  try {
-    const w = frame && frame.contentWindow;
-    if (w && w.PA && w.PA.memory) return w.PA.memory;
-  } catch (e) { /* not ready */ }
-  return null;
-}
-
-function waitMemory(ms) {
-  return new Promise((resolve) => {
-    const t0 = Date.now();
-    const tick = () => {
-      const api = memoryApi();
-      if (api) return resolve(api);
-      if (Date.now() - t0 > (ms || 10000)) return resolve(null);
-      setTimeout(tick, 200);
-    };
-    tick();
-  });
 }
 
 function j(fn, args) {
@@ -209,7 +186,7 @@ function systemWithSnap(snap) {
   let extra = '';
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
-  if (page === 'kv-cache') extra += '用户正在看显存计算。先 activate_skill("kv-cache")，再用 estimate_memory 取数字；不要手编 GiB。';
+  if (page === 'kv-cache') extra += '用户正在看显存计算。先 activate_skill("kv-cache") 再 skill_detect，不要编造 GiB 数字。';
   if (page === 'profiling-ai') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
   if (page === 'home') extra += '用户在工作台。可介绍两项能力，或请用户打开对应页。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
@@ -307,52 +284,16 @@ function makeTools() {
       isEnabled: () => Object.keys(activeSkills).length > 0,
     }),
   ];
-  const mem = [
-    tool({
-      name: 'get_memory_context',
-      description: '读取显存页当前状态：是否已选权重、是否从 Profiling 联动、当前并行与 KV 旋钮。不算 GiB。',
-      parameters: z.object({}),
-      execute: async () => {
-        const api = await waitMemory();
-        if (!api) return JSON.stringify({ error: '显存页未加载' });
-        return JSON.stringify(api.get_context());
-      },
-      isEnabled: () => skillDeclares('get_memory_context'),
-    }),
-    tool({
-      name: 'estimate_memory',
-      description: '用页面同一套公式估算单卡显存分项（GiB）。可覆盖 KV tokens/sequences/精度或 batch。权重未就绪则返回 error，不要编造数字。',
-      parameters: z.object({
-        kvCacheTokens: z.number().int().positive().optional().nullable(),
-        kvCacheSequences: z.number().int().positive().optional().nullable(),
-        kvPrecision: z.enum(['bf16_fp16', 'fp8_int8', 'fp4_int4']).optional().nullable(),
-        indexCachePrecision: z.enum(['bf16_fp16', 'fp8_int8', 'fp4_int4']).optional().nullable(),
-        maxBatchedTokens: z.number().int().positive().optional().nullable(),
-      }),
-      execute: async (args) => {
-        const api = await waitMemory();
-        if (!api) return JSON.stringify({ error: '显存页未加载' });
-        const o = {};
-        if (args.kvCacheTokens) o.kvCacheTokens = args.kvCacheTokens;
-        if (args.kvCacheSequences) o.kvCacheSequences = args.kvCacheSequences;
-        if (args.kvPrecision) o.kvPrecision = args.kvPrecision;
-        if (args.indexCachePrecision) o.indexCachePrecision = args.indexCachePrecision;
-        if (args.maxBatchedTokens) o.maxBatchedTokens = args.maxBatchedTokens;
-        return JSON.stringify(api.estimate(o));
-      },
-      isEnabled: () => skillDeclares('estimate_memory'),
-    }),
-  ];
   const link = [
     tool({
       name: 'skill_detect',
-      description: '读取 Skill 入口。显存计算返回平台页 hash。',
+      description: '读取 Skill 入口。显存计算（kv-cache）返回内嵌工具链接 hint，不访问服务器。',
       parameters: z.object({ skill_id: z.string().describe('如 kv-cache') }),
       execute: async ({ skill_id }) => detectSkill({ skill_id }),
       isEnabled: () => skillDeclares('skill_detect'),
     }),
   ];
-  return local.concat(meta, mem, link);
+  return local.concat(meta, link);
 }
 
 function apiBase() {

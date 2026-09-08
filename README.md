@@ -38,26 +38,24 @@ docker compose up -d --build
 
 1. 工作台点卡片，或侧栏切换 **AI负载分析** / **显存计算**
 2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
-3. 显存计算：同源 Memory Planner。导入 Profiling（Flash / Pro）后会预填模型与 DP/TP。权重 header 仍从 ModelScope 拉取
-4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-cache")` 再用 `estimate_memory`（不要手编 GiB）
+3. 显存计算：主区内嵌工具；若无法嵌套，点「改用平台内嵌代理」
+4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-cache")` + `skill_detect`
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 
 ## Skill（静态，`/skills/`）
 
-启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。整体逻辑见 **[docs/architecture.md](docs/architecture.md)**；新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
+启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
 
 | Skill | 能力 |
 |-------|------|
 | `profiling-query` | 浏览器本地：热算子 / 模块 / chunk 对比 |
-| `kv-cache` | 同源页 + `estimate_memory` 返回单卡分项 GiB |
+| `kv-cache` | `skill_detect` 返回 Memory Planner 入口 |
 
-## 文档与目录
+## 数据
 
-- 架构：`docs/architecture.md`（浏览器 Agent 工作台：提问如何落到页面、能力如何插入、静态文件如何交付）
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
 - 负载分析：`frontend/static/profiling-ai/`
 - 分析助手 SDK 包：`frontend/static/profiling-ai/agent/` → `npm run build` → `dist/agent.bundle.js`
-- 显存页：`frontend/kv-app/` → `npm run build` → `frontend/static/kv-app/`（上游钉在 `vendor/`，commit 见 `vendor/UPSTREAM.md`）
 - 平台壳：`frontend/static/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）

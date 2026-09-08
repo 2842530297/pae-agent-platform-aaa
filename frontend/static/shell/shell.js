@@ -6,10 +6,10 @@
     'profiling-ai': { title: 'AI负载分析' },
     'kv-cache': { title: '显存计算' }
   };
-  var KV_LOCAL = '/kv-app/';
+  var KV_EXT = 'https://eco-sphere.github.io/infer-memory-visualizer/';
+  var KV_PROXY = '/kv-app/';
   var current = 'home';
-  var loaded = { profiling: false, kv: false };
-  var profilingCtx = null;
+  var loaded = { profiling: false, kv: false, kvProxy: false };
 
   var KEY = 'paeSid';
   var RE = /^[a-f0-9]{32}$/;
@@ -46,12 +46,10 @@
     if (document.body) document.body.classList.toggle('dark', dark);
     try { localStorage.setItem('paeTheme', dark ? 'dark' : 'light'); } catch (e) {}
     try {
-      ['frame-profiling', 'frame-kv'].forEach(function (id) {
-        var frame = document.getElementById(id);
-        if (frame && frame.contentWindow) {
-          frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
-        }
-      });
+      var frame = document.getElementById('frame-profiling');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
+      }
     } catch (e) {}
   }
 
@@ -120,7 +118,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = '/profiling-ai/?embed=1&theme=' + currentTheme();
+      frame.src = '/profiling-ai/?embed=1&theme=' + currentTheme() + '&v=2';
       loaded.profiling = true;
       return;
     }
@@ -129,38 +127,23 @@
     } catch (e) {}
   }
 
-  function sendKvInit() {
-    var frame = document.getElementById('frame-kv');
-    if (!frame || !frame.contentWindow || !profilingCtx) return;
-    var msg = { type: 'pae-memory-init' };
-    Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
-    try { frame.contentWindow.postMessage(msg, window.location.origin); } catch (e) {}
-  }
-
-  function ensureKv() {
+  function setKvSrc(url) {
     var frame = document.getElementById('frame-kv');
     if (!frame) return;
-    if (!loaded.kv) {
-      frame.addEventListener('load', function () {
-        try {
-          frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
-        } catch (e) {}
-        sendKvInit();
-      });
-      frame.src = KV_LOCAL + '?embed=1&theme=' + currentTheme();
-      loaded.kv = true;
-      return;
-    }
-    try {
-      frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
-    } catch (e) {}
-    sendKvInit();
+    frame.src = url;
+    loaded.kv = true;
   }
 
-  window.paeEnsureKv = function () {
-    ensureKv();
-    return document.getElementById('frame-kv');
-  };
+  function ensureKv(useProxy) {
+    var fallback = document.getElementById('kvFallback');
+    if (fallback) fallback.hidden = false;
+    if (useProxy) {
+      loaded.kvProxy = true;
+      setKvSrc(KV_PROXY);
+      return;
+    }
+    if (!loaded.kv) setKvSrc(KV_EXT);
+  }
 
   function go(page, push) {
     if (!PAGES[page]) page = 'home';
@@ -168,7 +151,7 @@
     markNav(page);
     showView(page);
     if (page === 'profiling-ai') ensureProfiling();
-    if (page === 'kv-cache') ensureKv();
+    if (page === 'kv-cache') ensureKv(loaded.kvProxy);
     if (push !== false && location.hash.replace(/^#/, '') !== page) {
       history.replaceState(null, '', '#' + page);
     }
@@ -183,17 +166,6 @@
     if (e.origin !== location.origin) return;
     var d = e.data;
     if (!d || d.type !== 'pae-profiling') return;
-    profilingCtx = {
-      modelId: d.model || null,
-      layers: d.layers,
-      form: d.form || null,
-      dp: d.dp,
-      tp: d.tp,
-      pp: d.pp,
-      ep: d.ep,
-      source: d.label || 'profiling'
-    };
-    sendKvInit();
     var agent = window.PA && window.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!d.ready);
     if (agent && agent.setScope) agent.setScope(d.label || '');
@@ -207,6 +179,13 @@
     e.preventDefault();
     go(page, true);
   });
+
+  function bindKvProxy() {
+    var btnKv = document.getElementById('btnKvProxy');
+    if (!btnKv || btnKv.getAttribute('data-pae-bound')) return;
+    btnKv.setAttribute('data-pae-bound', '1');
+    btnKv.addEventListener('click', function () { ensureKv(true); });
+  }
 
   function navToggle() {
     var root = document.documentElement;
@@ -317,6 +296,7 @@
     if (window.__paeShellBooted) return true;
     if (!document.getElementById('pae-shell')) return false;
     window.__paeShellBooted = true;
+    bindKvProxy();
     navToggle();
     themeToggle();
     chatResize();

@@ -16,7 +16,6 @@ npm run build
 
 - OpenAI 兼容网关：`/api/v1/profiling-openai`（密钥只在 backend）
 - Profiling 查询：`window.PA.query` 或 `#frame-profiling` 内同源 `PA.query`
-- 显存估算：`#frame-kv` 内 `PA.memory`（`get_context` / `estimate`）
 - Skill 目录：`/skills/catalog.json`
 
 Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profiling 不上传）：
@@ -27,4 +26,4 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 
 解析只在浏览器本地完成（白名单 `tool()` → `PA.query`）。无 `skill_run`。
 
-架构见 [docs/architecture.md](../../../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../../../docs/extending.md)。
+新增 Skill、工具或页面的步骤见仓库根目录 [docs/extending.md](../../../../docs/extending.md)。

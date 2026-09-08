@@ -1,11 +1,10 @@
 """Gradio host around the existing three-column shell.
 
-Blocks only mount the current page (nav + stage + chat). Static assets
-and the LLM chat proxy stay on the FastAPI parent.
+Blocks only mount the current page (nav + stage + chat). Static assets,
+kv-cache proxy, and the LLM chat proxy stay on the FastAPI parent.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import sys
@@ -16,7 +15,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gradio as gr
-from fastapi import FastAPI, Request
+import httpx
+from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
@@ -24,68 +24,31 @@ from frontend.chat_proxy import router as chat_router
 FRONT = Path(__file__).resolve().parent
 SHELL = FRONT / "static" / "shell"
 PROF = FRONT / "static" / "profiling-ai"
-KVAPP = FRONT / "static" / "kv-app"
 SKILLS = ROOT / "skills"
-
-IMMUTABLE = "public, max-age=31536000, immutable"
-NO_CACHE = "no-cache"
-_VITE_HASHED = re.compile(r"^/kv-app/assets/[^/]+-[A-Za-z0-9_-]{8,}\.(js|css)$")
-_ENTRY_PATHS = {
-    "/",
-    "//",
-    "/kv-app",
-    "/kv-app/",
-    "/kv-app/index.html",
-    "/profiling-ai",
-    "/profiling-ai/",
-    "/profiling-ai/index.html",
+KV_UPSTREAM = "https://eco-sphere.github.io/infer-memory-visualizer"
+_KV_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+_STRIP = {
+    "content-encoding",
+    "content-length",
+    "transfer-encoding",
+    "x-frame-options",
+    "content-security-policy",
 }
 
-
-def _file_hash(path: Path) -> str:
-    if not path.is_file():
-        return "0"
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
-
-
-ASSET_HASHES = {
-    "/shell/shell.css": _file_hash(SHELL / "shell.css"),
-    "/shell/shell.js": _file_hash(SHELL / "shell.js"),
-    "/profiling-ai/js/md.js": _file_hash(PROF / "js" / "md.js"),
-    "/profiling-ai/dist/agent.bundle.js": _file_hash(PROF / "dist" / "agent.bundle.js"),
-}
-
-
-def _asset_url(path: str) -> str:
-    return f"{path}?h={ASSET_HASHES.get(path, '0')}"
-
-
-def cache_control_for(path: str, h: str | None) -> str | None:
-    """Return Cache-Control for our static trees, or None to leave the response alone."""
-    if _VITE_HASHED.match(path):
-        return IMMUTABLE
-    expected = ASSET_HASHES.get(path)
-    if expected and h == expected:
-        return IMMUTABLE
-    if path in _ENTRY_PATHS or path.startswith("/profiling-ai/") or path.startswith("/shell/") or path.startswith("/kv-app/"):
-        return NO_CACHE
-    return None
-
-
-HEAD = f"""
-<link rel="stylesheet" href="{_asset_url('/shell/shell.css')}">
+HEAD = """
+<link rel="stylesheet" href="/shell/shell.css">
 <style>
-html, body {{
+html, body {
   background:var(--page-bg)!important;
   color:var(--fg)!important;
-}}
-.gradio-container, .gradio-container .prose {{
+}
+.gradio-container, .gradio-container .prose {
   color:var(--fg)!important;
-}}
+}
 </style>
 <script>
-(function () {{
-  try {{
+(function () {
+  try {
     var t = localStorage.getItem('paeTheme');
     var dark = t === 'dark';
     document.documentElement.classList.add(dark ? 'pae-theme-dark' : 'pae-theme-light');
@@ -94,14 +57,14 @@ html, body {{
     if (localStorage.getItem('paeChatCollapsed') === '1') document.documentElement.classList.add('chat-collapsed');
     var cw = parseInt(localStorage.getItem('paeChatW'), 10);
     if (cw >= 240 && cw <= 900) document.documentElement.style.setProperty('--chat-w', cw + 'px');
-  }} catch (e) {{
+  } catch (e) {
     document.documentElement.classList.add('pae-theme-light');
-  }}
-}})();
+  }
+})();
 </script>
-<script src="{_asset_url('/shell/shell.js')}" defer></script>
-<script src="{_asset_url('/profiling-ai/js/md.js')}" defer></script>
-<script src="{_asset_url('/profiling-ai/dist/agent.bundle.js')}" defer></script>
+<script src="/shell/shell.js?v=2" defer></script>
+<script src="/profiling-ai/js/md.js?v=2" defer></script>
+<script src="/profiling-ai/dist/agent.bundle.js?v=2" defer></script>
 """
 
 GRADIO_CSS = """
@@ -229,10 +192,43 @@ def create_app() -> FastAPI:
     def health():
         return {"ok": True, "service": "pae-frontend"}
 
+    @app.api_route("/kv-app", methods=["GET", "HEAD"])
+    @app.api_route("/kv-app/{path:path}", methods=["GET", "HEAD"])
+    async def kv_proxy(request: Request, path: str = ""):
+        suffix = "/" + path if path else "/"
+        url = KV_UPSTREAM + suffix
+        qs = str(request.query_params)
+        if qs:
+            url += "?" + qs
+        try:
+            async with httpx.AsyncClient(timeout=_KV_TIMEOUT, follow_redirects=True) as client:
+                resp = await client.request(
+                    request.method,
+                    url,
+                    headers={"User-Agent": request.headers.get("user-agent") or "pae-shell"},
+                )
+        except httpx.HTTPError:
+            return Response(content=b"kv-cache upstream unavailable", status_code=502)
+        headers = {k: v for k, v in resp.headers.items() if k.lower() not in _STRIP}
+        body = resp.content
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if "text/html" in ctype and b"<head" in body[:4096].lower():
+            inject = b'<base href="/kv-app/">'
+            lower = body.lower()
+            idx = lower.find(b"<head")
+            if idx >= 0:
+                gt = body.find(b">", idx)
+                if gt > 0:
+                    body = body[: gt + 1] + inject + body[gt + 1 :]
+        return Response(
+            content=body,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type"),
+            headers=headers,
+        )
+
     if PROF.is_dir():
         app.mount("/profiling-ai", StaticFiles(directory=str(PROF), html=True), name="profiling-ai")
-    if KVAPP.is_dir():
-        app.mount("/kv-app", StaticFiles(directory=str(KVAPP), html=True), name="kv-app")
     if SHELL.is_dir():
         app.mount("/shell", StaticFiles(directory=str(SHELL)), name="shell")
     if SKILLS.is_dir():
@@ -246,16 +242,11 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.middleware("http")
-    async def static_cache(request: Request, call_next):
+    async def no_cache_assets(request: Request, call_next):
         response = await call_next(request)
         path = request.scope.get("path") or ""
-        cc = cache_control_for(path, request.query_params.get("h"))
-        if cc == IMMUTABLE:
-            response.headers["Cache-Control"] = IMMUTABLE
-            if "pragma" in response.headers:
-                del response.headers["pragma"]
-        elif cc == NO_CACHE:
-            response.headers["Cache-Control"] = NO_CACHE
+        if path.startswith("/profiling-ai/") or path.startswith("/shell/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response
 

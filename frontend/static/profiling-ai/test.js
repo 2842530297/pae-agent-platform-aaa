@@ -664,17 +664,6 @@ sec('scanner: rank 命名解析与形态判定', function () {
   eq(none.wholeTarget, null, '无 target');
   eq(SC.ERR_MSG.notParsed, '此份Profiling未解析，请解析后导入', '错误文案逐字');
   eq(SC.ERR_MSG.noKernelCsv, '该目录缺少 kernel_details.csv，无法解析', '缺 CSV 文案逐字');
-  eq(SC.summarizeParallel(null), { dp: null, tp: null, pp: null, ep: null }, '无 ranks');
-  eq(SC.summarizeParallel([{ dp: 0, tp: 0, pp: 0, ep: 0 }]), { dp: null, tp: null, pp: null, ep: null }, '单卡下标 0 不冒充并行度');
-  var eight = [];
-  for (var d = 0; d < 8; d++) {
-    for (var t = 0; t < 4; t++) eight.push({ dp: d, tp: t, pp: 0, ep: t, err: null });
-  }
-  eq(SC.summarizeParallel(eight), { dp: 8, tp: 4, pp: null, ep: 4 }, '8×4 下标 → 并行度');
-  eq(SC.summarizeParallel([{ dp: 8, tp: 4, pp: 2, ep: 32 }, { dp: 8, tp: 4, pp: 2, ep: 32 }]),
-    { dp: 8, tp: 4, pp: 2, ep: 32 }, '每卡同一正数当并行度');
-  eq(SC.summarizeParallel([{ dp: 8, tp: 4, pp: 1, ep: 32, err: 'x' }, { dp: 2, tp: 1, pp: 1, ep: 2 }]),
-    { dp: 2, tp: 1, pp: 1, ep: 2 }, '跳过失败卡');
 });
 
 secA('scanner: HTTP 回退虚拟目录句柄可定位 kernel_details.csv', async function () {

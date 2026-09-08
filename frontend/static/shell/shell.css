@@ -81,7 +81,7 @@ html.nav-collapsed #pae-nav {
   padding:8px 14px; background:var(--bg1);
   border-bottom:1px solid var(--bd); flex:none;
 }
-.logo { display:flex; align-items:center; gap:8px; font-weight:600; font-size:14px; }
+.logo { display:flex; align-items:center; gap:8px; font-weight:600; font-size:14px; color:var(--fg); }
 .logo .ic {
   width:22px; height:22px; border-radius:6px;
   background:linear-gradient(135deg,#0e5fb8,#16c7a6);
@@ -108,7 +108,7 @@ html.chat-collapsed #btnChatToggle { color:var(--acc2); border-color:var(--acc);
 
 .home-hero { padding:36px 40px 8px; }
 .home-hero .kicker { font-size:11px; letter-spacing:.12em; color:var(--fg3); }
-.home-hero h1 { margin:6px 0 8px; font-size:28px; }
+.home-hero h1 { margin:6px 0 8px; font-size:28px; color:#f3f8ff; }
 .home-hero p { margin:0; color:var(--fg2); max-width:560px; }
 .home-grid {
   display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));
@@ -160,29 +160,38 @@ html.chat-collapsed #chatResize { display:none; }
 .chat-head {
   display:flex; align-items:center; gap:8px;
   padding:10px 12px; border-bottom:1px solid var(--bd);
-  font-weight:700; flex:none;
+  font-weight:700; flex:none; color:var(--fg);
 }
-.chat-scope { margin-left:auto; font-weight:400; font-size:11px; color:var(--fg3); }
-#chatMount { flex:1; min-height:0; display:flex; flex-direction:column; }
-.pae-chat { flex:1; min-height:0; display:flex; flex-direction:column; }
+.chat-scope { margin-left:auto; font-weight:400; font-size:11px; color:#9fb2c3; }
+#chatMount { flex:1; min-height:0; display:flex; flex-direction:column; color:var(--fg); }
+.pae-chat { flex:1; min-height:0; display:flex; flex-direction:column; color:var(--fg); }
 .pae-chat-log { flex:1; overflow:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
-.pae-chat-msg { border:1px solid var(--bd); background:var(--bg2); border-radius:10px; padding:8px 10px; font-size:12.5px; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
-.pae-chat-msg.user { border-color:#2b5c8f; background:#12304e; }
-.pae-chat-msg.tool { color:var(--fg3); font-size:11.5px; }
+.pae-chat-msg {
+  border:1px solid var(--bd); background:var(--bg2); border-radius:10px;
+  padding:8px 10px; font-size:12.5px; line-height:1.55;
+  white-space:pre-wrap; word-break:break-word; color:var(--fg);
+}
+.pae-chat-msg.user { border-color:#2b5c8f; background:#12304e; color:#e8f2ff; }
+.pae-chat-msg.tool { color:#a8bccf; font-size:11.5px; background:var(--bg1); border-color:var(--bd2); }
 .pae-chat-msg.err { border-color:var(--bad); color:#ff9ba0; }
-.pae-chat-msg.stream { white-space:pre-wrap; }
-.pae-chat-msg.md { white-space:normal; }
-.pae-chat-msg.md h1, .pae-chat-msg.md h2, .pae-chat-msg.md h3 { margin:0.35em 0 0.3em; line-height:1.3; }
+.pae-chat-msg.stream { white-space:pre-wrap; color:var(--fg); }
+.pae-chat-msg.md { white-space:normal; color:var(--fg); }
+.pae-chat-msg.md h1, .pae-chat-msg.md h2, .pae-chat-msg.md h3 {
+  margin:0.35em 0 0.3em; line-height:1.3; color:#eef4fb;
+}
 .pae-chat-msg.md h1 { font-size:15px; } .pae-chat-msg.md h2 { font-size:14px; } .pae-chat-msg.md h3 { font-size:13px; }
+.pae-chat-msg.md p, .pae-chat-msg.md li, .pae-chat-msg.md td { color:var(--fg); }
+.pae-chat-msg.md strong { color:#eef4fb; }
+.pae-chat-msg.md em { color:#c5d6e8; }
 .pae-chat-msg.md p { margin:0 0 0.45em; }
 .pae-chat-msg.md p:last-child, .pae-chat-msg.md ul:last-child, .pae-chat-msg.md ol:last-child, .pae-chat-msg.md table:last-child { margin-bottom:0; }
 .pae-chat-msg.md ul, .pae-chat-msg.md ol { margin:0.3em 0 0.45em; padding-left:1.25em; }
 .pae-chat-msg.md li { margin:0.15em 0; }
 .pae-chat-msg.md table { border-collapse:collapse; width:100%; font-size:12px; margin:0.4em 0; }
 .pae-chat-msg.md th, .pae-chat-msg.md td { border:1px solid var(--bd); padding:4px 7px; text-align:left; }
-.pae-chat-msg.md th { background:var(--bg3); color:var(--fg2); font-weight:600; }
-.pae-chat-msg.md pre { background:var(--bg0); border:1px solid var(--bd); border-radius:8px; padding:8px 10px; overflow:auto; margin:0.4em 0; }
-.pae-chat-msg.md code { font-family:var(--mono); font-size:11.5px; background:var(--bg0); padding:1px 4px; border-radius:4px; }
+.pae-chat-msg.md th { background:var(--bg3); color:#c5d6e8; font-weight:600; }
+.pae-chat-msg.md pre { background:var(--bg0); border:1px solid var(--bd); border-radius:8px; padding:8px 10px; overflow:auto; margin:0.4em 0; color:#dce8f4; }
+.pae-chat-msg.md code { font-family:var(--mono); font-size:11.5px; background:var(--bg0); padding:1px 4px; border-radius:4px; color:#b8d4ff; }
 .pae-chat-msg.md pre code { padding:0; background:none; }
 .pae-chat-msg.md a { color:var(--acc2); }
 .pae-chat-msg.md blockquote { margin:0.3em 0; padding:2px 0 2px 10px; border-left:3px solid var(--bd2); color:var(--fg2); }
@@ -190,11 +199,37 @@ html.chat-collapsed #chatResize { display:none; }
 .pae-chat-form { flex:none; display:flex; gap:8px; padding:10px 12px; border-top:1px solid var(--bd); }
 .pae-chat-form textarea {
   flex:1; min-height:44px; max-height:120px; resize:vertical;
-  font:inherit; color:var(--fg); background:var(--bg0);
+  font:inherit; background:var(--bg0);
   border:1px solid var(--bd2); border-radius:8px; padding:8px 10px;
 }
+.pae-chat-form textarea:placeholder-shown {
+  color:#8fa4b8 !important;
+  -webkit-text-fill-color:#8fa4b8 !important;
+}
+.pae-chat-form textarea:not(:placeholder-shown) {
+  color:#e8f2ff !important;
+  -webkit-text-fill-color:#e8f2ff !important;
+}
+.pae-chat-form textarea::placeholder,
+.pae-chat-form textarea::-webkit-input-placeholder {
+  color:#8fa4b8 !important;
+  opacity:1 !important;
+  -webkit-text-fill-color:#8fa4b8 !important;
+}
+.pae-chat-form textarea:disabled:placeholder-shown {
+  cursor:not-allowed;
+  opacity:1 !important;
+}
 .pae-chat-form button { align-self:flex-end; }
-.pae-chat-hint { padding:8px 12px; color:var(--fg3); font-size:12px; }
+.pae-chat-hint { padding:8px 12px; color:#9fb2c3; font-size:12px; }
+
+/* Gradio 默认 body 文字色会盖掉深色主题，壳内强制可读 */
+#pae-shell,
+#pae-shell #chat,
+#pae-shell .pae-chat,
+#pae-shell .pae-chat-msg {
+  color: var(--fg);
+}
 
 button {
   font:inherit; color:var(--fg); background:var(--bg3);
@@ -246,3 +281,64 @@ html.gradio-container-loaded,
 .gradio-container footer,
 .gradio-container .footer,
 .built-with { display:none !important; }
+
+/* Gradio .prose 会把 #pae-html 内所有文字设成灰色 body-text-color，这里强制深色主题可读色 */
+.gradio-container .prose #pae-html,
+.gradio-container .prose #pae-html #pae-shell {
+  --body-text-color: #d7e2ec !important;
+  color: #d7e2ec !important;
+}
+.gradio-container .prose #pae-html #pae-shell #topbar,
+.gradio-container .prose #pae-html #pae-shell #topTitle,
+.gradio-container .prose #pae-html #pae-shell .logo,
+.gradio-container .prose #pae-html #pae-shell .chat-head,
+.gradio-container .prose #pae-html #pae-shell .home-hero h1,
+.gradio-container .prose #pae-html #pae-shell .home-name,
+.gradio-container .prose #pae-html #pae-shell .pae-chat,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-hint,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md p,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md li,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md td,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md span {
+  color: #d7e2ec !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
+  color: #8fa4b8 !important;
+  -webkit-text-fill-color: #8fa4b8 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:not(:placeholder-shown),
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:focus:not(:placeholder-shown) {
+  color: #e8f2ff !important;
+  -webkit-text-fill-color: #e8f2ff !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::placeholder,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::-webkit-input-placeholder {
+  color: #8fa4b8 !important;
+  opacity: 1 !important;
+  -webkit-text-fill-color: #8fa4b8 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-hero h1,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h1,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h2,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h3,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md strong {
+  color: #f3f8ff !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.user {
+  color: #e8f2ff !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.tool {
+  color: #b8ccdf !important;
+}
+.gradio-container .prose #pae-html #pae-shell .nav-logo-title {
+  color: #6ee7b7 !important;
+}
+.gradio-container .prose #pae-html #pae-shell #pae-nav a.nav-btn.is-active {
+  color: #34d399 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-open,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md a {
+  color: #7cc4ff !important;
+}

@@ -5,7 +5,7 @@
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：主区内嵌 Memory Planner
 
-前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。
+前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手默认加载 `@openai/agents` 打出的 `agent.bundle.js`；未构建时回退 `js/agent.js`。
 
 后端只做一件事：藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关。Skill 目录和解析都在前端。
 
@@ -54,4 +54,5 @@ docker compose up -d --build
 
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
 - 负载分析：`frontend/static/profiling-ai/`
+- 分析助手 SDK 包：`frontend/static/profiling-ai/agent/` → `npm run build` → `dist/agent.bundle.js`
 - 平台壳：`frontend/static/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）

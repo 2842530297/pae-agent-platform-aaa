@@ -37,7 +37,15 @@ _STRIP = {
 
 HEAD = """
 <link rel="stylesheet" href="/shell/shell.css">
-<style>html,body{background:#070b14!important;}</style>
+<style>
+html, body {
+  background:#070b14!important;
+  color:#d7e2ec!important;
+}
+.gradio-container, .gradio-container .prose {
+  color:#d7e2ec!important;
+}
+</style>
 <script>
 (function () {
   try {
@@ -50,7 +58,7 @@ HEAD = """
 </script>
 <script src="/shell/shell.js" defer></script>
 <script src="/profiling-ai/js/md.js" defer></script>
-<script src="/profiling-ai/js/agent.js" defer></script>
+<script src="/profiling-ai/dist/agent.bundle.js" defer onerror="this.onerror=null;this.src='/profiling-ai/js/agent.js'"></script>
 """
 
 GRADIO_CSS = """
@@ -63,6 +71,38 @@ footer, .footer, .built-with { display: none !important; }
   padding: 0 !important;
   margin: 0 !important;
   background: #070b14 !important;
+  --body-text-color: #d7e2ec !important;
+  color: #d7e2ec !important;
+}
+.gradio-container .prose #pae-html,
+.gradio-container .prose #pae-html #pae-shell,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md * {
+  color: #d7e2ec !important;
+}
+.gradio-container .prose #pae-html #pae-shell #topTitle,
+.gradio-container .prose #pae-html #pae-shell .chat-head,
+.gradio-container .prose #pae-html #pae-shell .home-hero h1,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h1,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h2,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h3 {
+  color: #f3f8ff !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
+  color: #8fa4b8 !important;
+  -webkit-text-fill-color: #8fa4b8 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:not(:placeholder-shown),
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:focus:not(:placeholder-shown) {
+  color: #e8f2ff !important;
+  -webkit-text-fill-color: #e8f2ff !important;
+}
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::placeholder,
+.gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::-webkit-input-placeholder {
+  color: #8fa4b8 !important;
+  opacity: 1 !important;
+  -webkit-text-fill-color: #8fa4b8 !important;
 }
 .gradio-container .contain,
 .gradio-container .main,

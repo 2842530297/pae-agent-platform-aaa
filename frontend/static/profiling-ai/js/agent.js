@@ -561,11 +561,31 @@ function (root) {
     return n;
   }
 
+  function ensureChatInputStyle() {
+    if (document.getElementById('pae-chat-input-style')) return;
+    var st = document.createElement('style');
+    st.id = 'pae-chat-input-style';
+    st.textContent = [
+      '#chatMount .pae-chat-form textarea:placeholder-shown {',
+      '  color:#8fa4b8!important;-webkit-text-fill-color:#8fa4b8!important;',
+      '}',
+      '#chatMount .pae-chat-form textarea:not(:placeholder-shown) {',
+      '  color:#e8f2ff!important;-webkit-text-fill-color:#e8f2ff!important;',
+      '}',
+      '#chatMount .pae-chat-form textarea::placeholder,',
+      '#chatMount .pae-chat-form textarea::-webkit-input-placeholder {',
+      '  color:#8fa4b8!important;opacity:1!important;-webkit-text-fill-color:#8fa4b8!important;',
+      '}'
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+
   function mount() {
     if (typeof document === 'undefined') return;
     if (document.documentElement.classList.contains('pae-embed')) return;
     var host = document.getElementById('chatMount');
     if (!host || host.getAttribute('data-pae-chat')) return;
+    ensureChatInputStyle();
     host.setAttribute('data-pae-chat', '1');
 
     var wrap = el('div', 'pae-chat');

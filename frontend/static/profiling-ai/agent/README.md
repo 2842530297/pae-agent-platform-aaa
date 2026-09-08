@@ -27,4 +27,4 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 
 解析只在浏览器本地完成（白名单 `tool()` → `PA.query`）。无 `skill_run`。
 
-新增 Skill、工具或页面的步骤见仓库根目录 [docs/extending.md](../../../../docs/extending.md)。
+架构见 [docs/architecture.md](../../../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../../../docs/extending.md)。

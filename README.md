@@ -45,15 +45,16 @@ docker compose up -d --build
 
 ## Skill（静态，`/skills/`）
 
-启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
+启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。整体逻辑见 **[docs/architecture.md](docs/architecture.md)**；新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
 
 | Skill | 能力 |
 |-------|------|
 | `profiling-query` | 浏览器本地：热算子 / 模块 / chunk 对比 |
 | `kv-cache` | 同源页 + `estimate_memory` 返回单卡分项 GiB |
 
-## 数据
+## 文档与目录
 
+- 架构：`docs/architecture.md`（浏览器 Agent 工作台：提问如何落到页面、能力如何插入、静态文件如何交付）
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
 - 负载分析：`frontend/static/profiling-ai/`

@@ -1,5 +1,7 @@
 # 扩展开发：Skill、工具、页面
 
+助手如何跑、能力如何接到页面上，见 **[architecture.md](architecture.md)**。本文只写「怎么加」。
+
 助手按 Agent Skills 三级加载：**Discovery**（目录里的名称与描述）→ **Activation**（`activate_skill` 读 `SKILL.md`）→ **Execution**（该 Skill 声明的 tools，以及 `references/`）。
 
 约束不变：不换框架、不执行任意脚本、Profiling 数据不上传。新能力只能走白名单 `tool()`，查询仍在浏览器本地完成。

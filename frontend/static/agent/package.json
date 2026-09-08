@@ -1,0 +1,17 @@
+{
+  "name": "pae-agent",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@openai/agents": "^0.3.7",
+    "openai": "^6.16.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "vite": "^5.4.19"
+  }
+}

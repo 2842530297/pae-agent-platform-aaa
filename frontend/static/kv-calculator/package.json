@@ -1,0 +1,11 @@
+{
+  "name": "kv-calculator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KV Cache 容量计算器(昇腾 NPU)—— kv-cache-analyse 计算引擎的纯静态 JS 移植,离线可用",
+  "scripts": {
+    "test": "node ../../../test/kv-calculator/unit.mjs",
+    "test:golden": "node ../../../test/kv-calculator/golden.mjs",
+    "build": "python tools/build_presets.py"
+  }
+}

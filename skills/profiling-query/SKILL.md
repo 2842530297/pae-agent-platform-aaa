@@ -19,4 +19,4 @@ description: "查询浏览器本地已导入的昇腾 Profiling：热算子、�
 
 ## 其它 Skill
 
-用户若问显存 / KV Cache：`activate_skill` id = `kv-cache`，再 `skill_detect`。不要编造显存数字。
+用户若问显存 / KV Cache：`activate_skill` id = `kv-calculator`，再用 `estimate_memory`。不要编造显存数字。

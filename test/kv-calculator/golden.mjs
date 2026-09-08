@@ -1,0 +1,200 @@
+/* golden.mjs — JS 引擎 vs Python 引擎 golden 对拍。
+   运行: node test/kv-calculator/golden.mjs [--src D:\work\auto_tune\kv-cache-analyse] [--filter 关键字] [--tolerant] [-v]
+
+   覆盖: ① profiles fixture(buildModelProfile 中间层)
+         ② golden 11 case(evaluateFromConfig 端到端,expected 取源仓库快照)
+         ③ synthetic 7 例(边界 case,含预期 ValueError 文案比对)
+   比对策略: 整棵 JSON 树零跳过;strict 模式数值差 ≠0 即败;
+             --tolerant 时 |Δ| ≤ 1e-9×max(1,|e|)(仅排查用)。 */
+import { createRequire } from "node:module";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, "..", "..", "frontend", "static", "kv-calculator");
+const fixtureRoot = here;
+const load = (rel) => require(path.join(root, rel));
+
+// 引擎依赖序加载
+load("js/engine/util.js");
+load("js/engine/data.js");
+load("js/engine/common.js");
+load("js/engine/device.js");
+load("js/engine/profile.js");
+load("js/engine/layout.js");
+load("js/engine/layout_v4.js");
+load("js/engine/layout_glm.js");
+load("js/engine/analysis.js");
+load("js/engine/evaluate.js");
+load("js/presets.js");
+const KVC = globalThis.KVC;
+
+// ---------- args ----------
+const argv = process.argv.slice(2);
+const getArg = (name) => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+const SRC = getArg("src") || "D:/work/auto_tune/kv-cache-analyse";
+const FILTER = (getArg("filter") || "").toLowerCase();
+const TOLERANT = argv.includes("--tolerant");
+const VERBOSE = argv.includes("-v");
+
+// ---------- deep diff ----------
+const SKIP_PATHS = new Set(); // 逃生口:仅当源仓库口径变更且暂无法对齐时使用,须注明理由
+function diff(expected, got, pathStr, out) {
+  if (SKIP_PATHS.has(pathStr)) return;
+  if (typeof expected === "number" && typeof got === "number") {
+    if (Object.is(expected, got)) return;
+    if (TOLERANT && Math.abs(expected - got) <= 1e-9 * Math.max(1, Math.abs(expected))) return;
+    out.push({ path: pathStr, expected, got, delta: Math.abs(expected - got) });
+    return;
+  }
+  if (Array.isArray(expected) && Array.isArray(got)) {
+    if (expected.length !== got.length) {
+      out.push({ path: pathStr, expected: `array[${expected.length}]`, got: `array[${got.length}]` });
+    }
+    const n = Math.min(expected.length, got.length);
+    for (let i = 0; i < n; i++) diff(expected[i], got[i], `${pathStr}[${i}]`, out);
+    return;
+  }
+  if (expected !== null && got !== null && typeof expected === "object" && typeof got === "object") {
+    const ek = Object.keys(expected), gk = Object.keys(got);
+    for (const k of ek) if (!Object.prototype.hasOwnProperty.call(got, k)) {
+      out.push({ path: `${pathStr}.${k}`, expected: expected[k], got: "<缺失>" });
+    }
+    for (const k of gk) if (!Object.prototype.hasOwnProperty.call(expected, k)) {
+      out.push({ path: `${pathStr}.${k}`, expected: "<多余>", got: got[k] });
+    }
+    for (const k of ek) if (Object.prototype.hasOwnProperty.call(got, k)) {
+      diff(expected[k], got[k], `${pathStr}.${k}`, out);
+    }
+    return;
+  }
+  if (expected === got) return;
+  if (Number.isNaN(expected) && Number.isNaN(got)) return;
+  out.push({ path: pathStr, expected, got });
+}
+
+// ---------- content hash ----------
+function contentHash() {
+  const inputsDir = path.join(SRC, "tests/golden/inputs");
+  const h = crypto.createHash("sha256");
+  for (const name of readdirSync(inputsDir).sort()) {
+    const d = path.join(inputsDir, name);
+    if (!existsSync(path.join(d, "deploy-config.md"))) continue;
+    h.update(readFileSync(path.join(d, "deploy-config.md")));
+    h.update(readFileSync(path.join(d, "model_config.json")));
+  }
+  h.update(readFileSync(path.join(SRC, "references/memory_defaults.json")));
+  h.update(readFileSync(path.join(SRC, "references/model_params_b.json")));
+  return h.digest("hex");
+}
+
+let passed = 0, failed = 0, skipped = 0;
+function report(name, diffs) {
+  if (diffs.length === 0) { passed++; if (VERBOSE) console.log(`  PASS ${name}`); return; }
+  failed++;
+  console.log(`  FAIL ${name}: ${diffs.length} 处差异`);
+  for (const d of diffs.slice(0, 20)) {
+    console.log(`    ${d.path}\n      expected: ${JSON.stringify(d.expected)}\n      got:      ${JSON.stringify(d.got)}`);
+  }
+  if (diffs.length > 20) console.log(`    …另有 ${diffs.length - 20} 处`);
+}
+
+// ---------- ① profiles fixture ----------
+console.log("== profiles 中间层对拍 ==");
+{
+  const dir = path.join(fixtureRoot, "fixtures/profiles");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  for (const f of files) {
+    const name = f.replace(/\.json$/, "");
+    if (FILTER && !name.toLowerCase().includes(FILTER)) continue;
+    const rec = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+    try {
+      const got = KVC.profile.buildModelProfile(
+        rec.input.model, rec.input.quantization,
+        rec.input.model_config, rec.input.runtime_spec_tokens);
+      const diffs = [];
+      diff(rec.expected, got, name, diffs);
+      report(name, diffs);
+    } catch (e) {
+      failed++;
+      console.log(`  FAIL ${name}: 抛出异常 ${e.message}`);
+    }
+  }
+}
+
+// ---------- ② golden 11 case ----------
+console.log("== golden 端到端对拍 ==");
+const EVAL_READY = typeof KVC.evaluate.evaluateFromConfig === "function";
+if (!EVAL_READY) {
+  skipped++;
+  console.log("  [跳过] evaluate.js 未实现");
+} else {
+  const hash = contentHash();
+  if (hash !== KVC.PRESETS.contentHash) {
+    console.error(`  [中止] 源 golden 已更新(contentHash 不一致)。`);
+    console.error(`  请重跑: D:/anaconda3/python tools/build_presets.py`);
+    console.error(`  presets=${KVC.PRESETS.contentHash.slice(0, 12)}… src=${hash.slice(0, 12)}…`);
+    process.exit(1);
+  }
+  for (const preset of KVC.PRESETS.cases) {
+    if (FILTER && !preset.id.toLowerCase().includes(FILTER)) continue;
+    const expPath = path.join(SRC, "tests/golden/expected", preset.id, "kv-capacity.json");
+    try {
+      const expected = JSON.parse(readFileSync(expPath, "utf8"));
+      const got = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(preset.input)));
+      const diffs = [];
+      diff(expected, got, preset.id, diffs);
+      report(preset.id, diffs);
+    } catch (e) {
+      failed++;
+      console.log(`  FAIL ${preset.id}: 抛出异常 ${e.message}`);
+    }
+  }
+}
+
+// ---------- ③ synthetic ----------
+console.log("== synthetic 边界对拍 ==");
+if (!EVAL_READY) {
+  skipped++;
+  console.log("  [跳过] evaluate.js 未实现");
+} else {
+  const dir = path.join(fixtureRoot, "fixtures/synthetic");
+  for (const name of readdirSync(dir).sort()) {
+    if (FILTER && !name.toLowerCase().includes(FILTER)) continue;
+    const input = JSON.parse(readFileSync(path.join(dir, name, "input.json"), "utf8"));
+    const expected = JSON.parse(readFileSync(path.join(dir, name, "expected.json"), "utf8"));
+    try {
+      if (expected.error !== undefined) {
+        // 预期错误:比对异常文案
+        try {
+          KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)));
+          failed++;
+          console.log(`  FAIL ${name}: 预期报错但未抛出`);
+        } catch (e) {
+          const diffs = [];
+          diff(expected.error, String(e.message), `${name}.error`, diffs);
+          report(name + "(预期错误)", diffs);
+        }
+      } else {
+        const got = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)));
+        const diffs = [];
+        diff(expected, got, name, diffs);
+        report(name, diffs);
+      }
+    } catch (e) {
+      if (expected.error === undefined) {
+        failed++;
+        console.log(`  FAIL ${name}: 意外异常 ${e.message}`);
+      }
+    }
+  }
+}
+
+console.log(`\ngolden: ${passed} passed, ${failed} failed` + (skipped ? `, ${skipped} skipped` : ""));
+process.exit(failed ? 1 : 0);

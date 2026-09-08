@@ -12,16 +12,17 @@
         "get_hot_ops",
         "search_ops",
         "compare_chunks"
-      ]
+      ],
+      "hint": "#workload-analysis"
     },
     {
-      "id": "kv-cache",
+      "id": "kv-calculator",
       "name": "显存计算",
-      "description": "指向平台内嵌的 Memory Planner，估算 KV Cache / 单卡显存。用户问显存、KV Cache 或 memory 时使用。不要编造 GiB 数字。",
-      "handler": "link",
+      "description": "本地 KV Cache 计算器：估算每 rank 可用 KV / 权重 / 并发。用户问显存、KV Cache 或 memory 时使用。数字只能来自 estimate_memory，不要编造 GiB。",
+      "handler": "local",
       "status": "ready",
-      "tools": ["skill_detect"],
-      "hint": "https://eco-sphere.github.io/infer-memory-visualizer/"
+      "tools": ["get_memory_context", "estimate_memory", "skill_detect"],
+      "hint": "#kv-calculator"
     }
   ]
 }

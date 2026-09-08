@@ -1,0 +1,30 @@
+# 平台分析助手（@openai/agents）
+
+平台级浏览器 IIFE 包，由 Vite 打出 `dist/agent.bundle.js`，挂在三列壳右侧，不从属于负载分析页。
+
+## 构建
+
+```bash
+cd frontend/static/agent
+npm install
+npm run build
+```
+
+产物：`frontend/static/agent/dist/agent.bundle.js`。对话 Markdown 渲染为同目录 `md.js`。
+
+## 运行时
+
+- OpenAI 兼容网关：`/api/v1/profiling-openai`（密钥只在 backend）
+- Profiling 查询：`#frame-workload` 内同源 `PA.query`
+- 显存估算：`#frame-kv` 内 `PA.memory`（`get_context` / `estimate`）
+- Skill 目录：`/skills/catalog.json`
+
+Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profiling 不上传）：
+
+1. **Discovery**：启动只把 catalog 的 `id` / `name` / `description` 写入系统提示。常驻工具仅 `list_skills` / `activate_skill`。不自动激活任何 Skill。
+2. **Activation**：任务匹配后 `activate_skill(id)` 读取 `SKILL.md`（同一轮工具结果里带回正文，下一轮写入系统提示）。
+3. **Execution**：该 Skill 在 catalog 里声明的 tools 用 `isEnabled` 挂上；`read_skill_file` 只读已激活 Skill 的 `references/`。`skill_detect` 仅在激活声明了它的 Skill（如 `kv-calculator`）后出现。
+
+解析只在浏览器本地完成（白名单 `tool()` → `PA.query` / `PA.memory`）。无 `skill_run`。
+
+架构见 [docs/architecture.md](../../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../../docs/extending.md)。

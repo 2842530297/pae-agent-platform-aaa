@@ -1,0 +1,252 @@
+{
+ "model": "Qwen3.5-27B-w8a8-mtp",
+ "quantization": "w8a8",
+ "device_type": "a2",
+ "npu_hbm_gb": 64,
+ "input_len": 16384,
+ "output_len": 1024,
+ "max_model_len": 133000,
+ "max_num_seqs": 32,
+ "num_speculative_tokens": 3,
+ "num_speculative_tokens_source": "cli_arg(--speculative-config)",
+ "mtp_runtime_enabled": true,
+ "enable_prefix_caching": true,
+ "prefix_caching_source": "vllm_default(True)",
+ "weight_breakdown": {
+  "base_params_b": 27.0,
+  "quant_bytes": 1.0,
+  "unquant_bytes": 2.0,
+  "embedding_lm_head_params_b": 2.5428,
+  "mtp_params_b": 0.4247,
+  "vision_params_b": 0.412,
+  "weight_gb_marketed_only": 25.1457,
+  "mtp_draft_embed_params_b": 1.2714,
+  "mtp_runtime_enabled": true,
+  "linear_attn_params_b": 5.562,
+  "routed_experts_params_b": 0.0,
+  "shared_expert_params_b": 0.0,
+  "dense_mlp_params_b": 17.1128,
+  "full_attn_params_b": 1.6777,
+  "router_gate_params_b": 0.0,
+  "router_gate_gb": 0.0,
+  "quant_ffn_gb": 15.9375,
+  "full_attn_gb": 1.5625,
+  "linear_attn_gb": 10.3601,
+  "embedding_lm_head_gb": 4.7363,
+  "mtp_gb": 2.8125,
+  "vision_gb": 0.7673,
+  "weight_gb": 36.1763
+ },
+ "kv_bytes_per_token": 69632.0,
+ "kv_bytes_source": "mha_formula_full_attn+mtp(raw,page_align_per_combo)",
+ "num_kv_layers": 16,
+ "num_kv_layers_source": "layer_types",
+ "head_dim": 256,
+ "head_dim_source": "explicit",
+ "num_key_value_heads": 4,
+ "mtp_num_layers": 1,
+ "num_linear_attn_layers": 48,
+ "has_linear_attention": true,
+ "num_linear_groups": 3,
+ "kv_group_size": 17,
+ "kv_padding_waste": 0.0625,
+ "compress_ratios": null,
+ "index_head_dim": null,
+ "kv_lora_rank": null,
+ "qk_rope_head_dim": null,
+ "qk_nope_head_dim": null,
+ "v_head_dim": null,
+ "sliding_window": null,
+ "index_topk": null,
+ "index_n_heads": null,
+ "indexer_types": null,
+ "v4_structural": null,
+ "glm_dsa_structural": null,
+ "block_size": 128,
+ "overhead_blocks": 15,
+ "overhead_blocks_runtime": 12,
+ "overhead_source": "formula:num_linear_groups(3)×(5 sizing/4 runtime) [mamba_cache_mode=align]",
+ "mamba_cache_mode": "align",
+ "kv_page_alignment_factor": 1.01953125,
+ "memory_defaults": {
+  "npu_hbm_gb": 64,
+  "os_reserved_gb": 3.5,
+  "gpu_memory_utilization": 0.9,
+  "peak_activation_gb": 1.8,
+  "peak_activation_gb_v4": 1.14,
+  "non_torch_gb": 0.1,
+  "npu_graph_gb": null,
+  "kv_block_size": 128,
+  "mtp_num_speculative_tokens": 3,
+  "kv_page_alignment_factor": 1.0,
+  "kv_page_alignment_factor_hybrid": 1.023,
+  "v4_unify_pad_factor": 1.0
+ },
+ "combinations": [
+  {
+   "dp": 1,
+   "tp": 2,
+   "ep": null,
+   "label": "DP1TP2",
+   "context_len": 17408,
+   "weight_per_npu_gb": 18.0881,
+   "weight_per_rank_split": {
+    "routed experts + scale": [
+     0.0,
+     "÷EP2"
+    ],
+    "shared/dense_mlp + attn + linear + gate": [
+     13.93006847743988,
+     "÷TP2"
+    ],
+    "embedding + lm_head": [
+     2.36815,
+     "÷TP2"
+    ],
+    "vision tower": [
+     0.38365,
+     "÷TP2"
+    ],
+    "MTP 头": [
+     1.40625,
+     "÷TP2"
+    ]
+   },
+   "os_reserved_gb": 3.5,
+   "gpu_memory_utilization": 0.9,
+   "free_hbm_gb": 60.5,
+   "vllm_budget_gb": 54.45,
+   "peak_activation_gb": 1.75,
+   "non_torch_gb": 0.5,
+   "budget_per_npu_gb": 34.1119,
+   "available_kv_gb": 34.1119,
+   "kv_bytes_per_token": 69632.0,
+   "per_request_kv_gb": 0.564453,
+   "max_concurrency_memory_linear": 60,
+   "block_size": 1536,
+   "bytes_per_block": 54521856,
+   "kv_page_alignment_factor": 1.01953125,
+   "num_blocks": 671,
+   "overhead_blocks": 15,
+   "per_request_blocks": 24,
+   "kv_pool_tokens": 1030656,
+   "kv_cache_size": 874927,
+   "kv_cache_size_source": "qwen35_admission",
+   "per_request_blocks_at_max_model_len": 102,
+   "max_concurrency_vllm": 6.5784,
+   "effective_concurrency": {
+    "kv_cache_size": 874927,
+    "kv_cache_size_source": "qwen35_admission",
+    "max_num_seqs": 32,
+    "max_num_seqs_source": "cli_arg",
+    "input_len": 16384,
+    "output_len": 1024,
+    "hit_rates": [
+     0.0,
+     0.1,
+     0.2,
+     0.3,
+     0.4,
+     0.5,
+     0.6,
+     0.7,
+     0.8,
+     0.9,
+     1.0
+    ],
+    "sweep": [
+     {
+      "hit_rate": 0.0,
+      "shared_prefix_blocks": 0,
+      "private_len": 17408,
+      "steady_blocks": 24,
+      "raw_concurrency": 27.9583,
+      "effective_concurrency": 27
+     },
+     {
+      "hit_rate": 0.1,
+      "shared_prefix_blocks": 2,
+      "private_len": 15769,
+      "steady_blocks": 23,
+      "raw_concurrency": 29.087,
+      "effective_concurrency": 29
+     },
+     {
+      "hit_rate": 0.2,
+      "shared_prefix_blocks": 3,
+      "private_len": 14131,
+      "steady_blocks": 22,
+      "raw_concurrency": 30.3636,
+      "effective_concurrency": 30
+     },
+     {
+      "hit_rate": 0.3,
+      "shared_prefix_blocks": 4,
+      "private_len": 12492,
+      "steady_blocks": 21,
+      "raw_concurrency": 31.7619,
+      "effective_concurrency": 31
+     },
+     {
+      "hit_rate": 0.4,
+      "shared_prefix_blocks": 5,
+      "private_len": 10854,
+      "steady_blocks": 20,
+      "raw_concurrency": 33.3,
+      "effective_concurrency": 33
+     },
+     {
+      "hit_rate": 0.5,
+      "shared_prefix_blocks": 6,
+      "private_len": 9216,
+      "steady_blocks": 18,
+      "raw_concurrency": 36.9444,
+      "effective_concurrency": 36
+     },
+     {
+      "hit_rate": 0.6,
+      "shared_prefix_blocks": 7,
+      "private_len": 7577,
+      "steady_blocks": 17,
+      "raw_concurrency": 39.0588,
+      "effective_concurrency": 39
+     },
+     {
+      "hit_rate": 0.7,
+      "shared_prefix_blocks": 8,
+      "private_len": 5939,
+      "steady_blocks": 16,
+      "raw_concurrency": 41.4375,
+      "effective_concurrency": 41
+     },
+     {
+      "hit_rate": 0.8,
+      "shared_prefix_blocks": 9,
+      "private_len": 4300,
+      "steady_blocks": 15,
+      "raw_concurrency": 44.1333,
+      "effective_concurrency": 44
+     },
+     {
+      "hit_rate": 0.9,
+      "shared_prefix_blocks": 10,
+      "private_len": 2662,
+      "steady_blocks": 14,
+      "raw_concurrency": 47.2143,
+      "effective_concurrency": 47
+     },
+     {
+      "hit_rate": 1.0,
+      "shared_prefix_blocks": 11,
+      "private_len": 1024,
+      "steady_blocks": 13,
+      "raw_concurrency": 50.7692,
+      "effective_concurrency": 50
+     }
+    ],
+    "formula": "qwen35_workload: (nb−shared(p))/(cdiv(L',blk)+overhead_runtime)"
+   },
+   "max_concurrency_memory": 27
+  }
+ ]
+}

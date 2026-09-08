@@ -3,7 +3,7 @@
 平台只保留两项能力：
 
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
-- **显存计算**：主区内嵌 Memory Planner
+- **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
@@ -38,24 +38,27 @@ docker compose up -d --build
 
 1. 工作台点卡片，或侧栏切换 **AI负载分析** / **显存计算**
 2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
-3. 显存计算：主区内嵌工具；若无法嵌套，点「改用平台内嵌代理」
-4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-cache")` + `skill_detect`
+3. 显存计算：同源本地计算器。导入 Profiling（Flash / Pro）后会预填模型与 DP/TP。不访问外网
+4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 
 ## Skill（静态，`/skills/`）
 
-启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
+启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。整体逻辑见 **[docs/architecture.md](docs/architecture.md)**；新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
 
 | Skill | 能力 |
 |-------|------|
 | `profiling-query` | 浏览器本地：热算子 / 模块 / chunk 对比 |
-| `kv-cache` | `skill_detect` 返回 Memory Planner 入口 |
+| `kv-calculator` | 同源页 + `estimate_memory` 返回每 rank 预算链 GiB |
 
-## 数据
+## 文档与目录
 
+- 架构：`docs/architecture.md`（两项能力都在浏览器本地算，助手只调白名单 tool）
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
-- Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
-- 负载分析：`frontend/static/profiling-ai/`
-- 分析助手 SDK 包：`frontend/static/profiling-ai/agent/` → `npm run build` → `dist/agent.bundle.js`
+- Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/catalog.json`
+- 负载分析：`frontend/static/workload-analysis/`
+- 分析助手：`frontend/static/agent/` → `npm run build` → `dist/agent.bundle.js`
+- 显存页：`frontend/static/kv-calculator/`（挂到 `/kv-calculator/`）
 - 平台壳：`frontend/static/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）
+- 测试：`test/`（`bash test/run.sh` 或见 `test/README.md`）

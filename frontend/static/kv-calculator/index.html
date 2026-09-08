@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV Cache 容量计算器 · 昇腾 NPU</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>
+(function () {
+  try {
+    var q = location.search || "";
+    var embed = /(?:\?|&)embed=1(?:&|$)/.test(q) || window !== window.top;
+    if (embed) document.documentElement.classList.add("pae-embed");
+  } catch (e) {}
+})();
+</script>
+</head>
+<body data-theme="auto">
+<header class="site-header">
+  <div class="header-inner">
+    <div class="title-block">
+      <h1>KV Cache 容量计算器</h1>
+      <p class="subtitle">昇腾 NPU · vLLM-Ascend 结构推导口径 · 离线纯静态</p>
+    </div>
+    <div class="header-controls">
+      <button id="btn-reset" type="button" class="btn-secondary">重置</button>
+      <button id="btn-theme" type="button" class="btn-secondary" title="切换浅色/深色">◐</button>
+    </div>
+  </div>
+  <div id="branch-chips" class="chips" hidden></div>
+</header>
+
+<main class="layout">
+  <!-- §A 输入区 -->
+  <aside class="panel inputs" id="panel-inputs">
+    <section class="panel-section">
+      <h2>选择模型</h2>
+      <div class="form-grid">
+        <div class="field">
+          <label for="family-select">模型家族</label>
+          <select id="family-select" aria-label="选择模型家族"></select>
+        </div>
+        <div class="field span2">
+          <label for="model-select">具体模型</label>
+          <select id="model-select" aria-label="选择具体模型"></select>
+          <span class="derived" id="model-note"></span>
+        </div>
+      </div>
+    </section>
+    <section class="panel-section">
+      <h2>基本参数</h2>
+      <div class="form-grid" id="form-basic"></div>
+    </section>
+    <section class="panel-section">
+      <h2>并行与服务化</h2>
+      <div class="form-grid" id="form-serving"></div>
+    </section>
+    <section class="panel-section">
+      <details id="advanced-details">
+        <summary>高级(defaults 覆盖)</summary>
+        <div class="form-grid" id="form-advanced"></div>
+      </details>
+    </section>
+    <section class="panel-section">
+      <details id="custom-model-details">
+        <summary>自定义模型 config.json</summary>
+        <p class="hint">粘贴或上传 HuggingFace config.json(覆盖预设模型结构)。</p>
+        <textarea id="custom-config" rows="6" spellcheck="false" placeholder='{"architectures": [...], "num_hidden_layers": ...}'></textarea>
+        <div class="custom-actions">
+          <input type="file" id="custom-config-file" accept=".json,application/json">
+          <button id="btn-custom-clear" type="button" class="btn-secondary">清除</button>
+        </div>
+      </details>
+    </section>
+    <div id="error-bar" class="error-bar" hidden></div>
+  </aside>
+
+  <!-- §B + §C 结果区 -->
+  <section class="results">
+    <div class="panel">
+      <h2 class="visually-hidden">计算器结果</h2>
+      <div id="kpi-tiles" class="kpi-tiles"></div>
+      <div id="budget-chain"></div>
+    </div>
+
+    <div class="panel">
+      <h2>显存预算瀑布</h2>
+      <div id="waterfall"></div>
+    </div>
+
+    <div class="panel">
+      <h2>前缀命中率 × 有效并发</h2>
+      <div id="sweep-chart"></div>
+    </div>
+
+    <div class="panel">
+      <h2>并行组合对比</h2>
+      <div id="combos"></div>
+    </div>
+
+    <div class="panel">
+      <h2>结构分解</h2>
+      <div id="structure"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <p id="footer-notes"></p>
+  <p class="disclaimer">口径:vLLM-Ascend 结构推导(HBM 按 GiB=2^30;预算按 die/rank)。结果为容量估算,实际部署以 vLLM 启动日志为准。</p>
+</footer>
+
+<!-- 依赖序:util → data → common → device → profile → layout → layout_v4 → layout_glm → analysis → evaluate → presets → format → views → app -->
+<script src="js/engine/util.js"></script>
+<script src="js/engine/data.js"></script>
+<script src="js/engine/common.js"></script>
+<script src="js/engine/device.js"></script>
+<script src="js/engine/profile.js"></script>
+<script src="js/engine/layout.js"></script>
+<script src="js/engine/layout_v4.js"></script>
+<script src="js/engine/layout_glm.js"></script>
+<script src="js/engine/analysis.js"></script>
+<script src="js/engine/evaluate.js"></script>
+<script src="js/models.js"></script>
+<script src="js/format.js"></script>
+<script src="js/views/kpi.js"></script>
+<script src="js/views/waterfall.js"></script>
+<script src="js/views/sweep_chart.js"></script>
+<script src="js/views/combos.js"></script>
+<script src="js/views/structure.js"></script>
+<script src="js/app.js"></script>
+<script src="js/pae-bridge.js"></script>
+</body>
+</html>

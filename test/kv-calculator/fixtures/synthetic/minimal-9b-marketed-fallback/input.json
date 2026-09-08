@@ -1,0 +1,24 @@
+{
+ "model": "Test-9B",
+ "quantization": "bf16",
+ "device_type": "a2",
+ "num_npus": 1,
+ "input_len": 4096,
+ "output_len": 512,
+ "serving": {
+  "max_model_len": 8192,
+  "max_num_seqs": 16,
+  "gpu_memory_utilization": 0.9,
+  "num_speculative_tokens": 0
+ },
+ "enable_sparse_sfa_c8": false,
+ "enable_sparse_li_c8": false,
+ "enable_prefix_caching": null,
+ "model_config": {
+  "architectures": [
+   "LlamaForCausalLM"
+  ],
+  "num_hidden_layers": 30,
+  "hidden_size": 5120
+ }
+}

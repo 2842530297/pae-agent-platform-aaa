@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Frontend public routes: Gradio 壳 + 静态挂载不得返回 FastAPI {"detail":"Not Found"}."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient
+
+from frontend.app import app
+
+
+def _ok(resp, path: str, *needles: str) -> None:
+    body = resp.text or ""
+    assert resp.status_code == 200, f"{path} -> {resp.status_code} {body[:240]}"
+    assert body.strip() != '{"detail":"Not Found"}', f"{path} 返回 FastAPI 404 JSON"
+    for n in needles:
+        assert n in body, f"{path} 缺少 {n!r}"
+
+
+def main() -> None:
+    with TestClient(app) as client:
+        _ok(client.get("/health"), "/health", '"ok":true', "pae-frontend")
+
+        home = client.get("/")
+        # Gradio 把壳 HTML JSON 转义进页面，href 实际是 href=\"#…\"
+        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis")
+        assert "nav-profiling-ai" not in home.text
+
+        _ok(
+            client.get("/shell/shell.js"),
+            "/shell/shell.js",
+            "'workload-analysis'",
+            "/workload-analysis/",
+            "frame-workload",
+            "frame-kv",
+            "/kv-calculator/",
+        )
+        _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
+
+        _ok(
+            client.get("/workload-analysis/"),
+            "/workload-analysis/",
+            "pae-embed",
+            "AI负载分析",
+        )
+        _ok(
+            client.get("/workload-analysis/?embed=1&theme=light"),
+            "/workload-analysis/?embed=1",
+            "pae-embed",
+        )
+        _ok(client.get("/workload-analysis/js/query.js"), "/workload-analysis/js/query.js", "get_hot_ops")
+
+        _ok(
+            client.get("/kv-calculator/"),
+            "/kv-calculator/",
+            "KV Cache",
+            "pae-embed",
+        )
+        _ok(
+            client.get("/kv-calculator/?embed=1&theme=light"),
+            "/kv-calculator/?embed=1",
+            "pae-embed",
+        )
+
+        _ok(client.get("/agent/md.js"), "/agent/md.js")
+        _ok(
+            client.get("/agent/dist/agent.bundle.js"),
+            "/agent/dist/agent.bundle.js",
+            "frame-workload",
+            "workload-analysis",
+            "kv-calculator",
+        )
+
+        cat = client.get("/skills/catalog.json")
+        _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "#workload-analysis")
+        _ok(client.get("/skills/profiling-query/SKILL.md"), "/skills/profiling-query/SKILL.md", "get_hot_ops")
+        _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory")
+
+        old = client.get("/profiling-ai/?embed=1&theme=light", follow_redirects=False)
+        assert old.status_code == 307, f"/profiling-ai/ -> {old.status_code} {old.text[:200]}"
+        loc = old.headers.get("location") or ""
+        assert loc.startswith("/workload-analysis/"), loc
+        assert "embed=1" in loc
+
+        old_kv = client.get("/kv-app/?embed=1", follow_redirects=False)
+        assert old_kv.status_code == 307, f"/kv-app/ -> {old_kv.status_code}"
+        assert (old_kv.headers.get("location") or "").startswith("/kv-calculator/")
+
+        print("verify frontend ok")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,239 @@
+{
+ "model": "Test-9B",
+ "quantization": "bf16",
+ "device_type": "a2",
+ "npu_hbm_gb": 64,
+ "input_len": 4096,
+ "output_len": 512,
+ "max_model_len": 8192,
+ "max_num_seqs": 16,
+ "num_speculative_tokens": 0,
+ "num_speculative_tokens_source": "cli_arg(--speculative-config)",
+ "mtp_runtime_enabled": false,
+ "enable_prefix_caching": true,
+ "prefix_caching_source": "vllm_default(True)",
+ "weight_breakdown": {
+  "base_params_b": 9.0,
+  "quant_bytes": 2.0,
+  "unquant_bytes": 2.0,
+  "embedding_lm_head_params_b": 0.0,
+  "mtp_params_b": 0.0,
+  "vision_params_b": 0.0,
+  "weight_gb_marketed_only": 16.7638,
+  "mtp_draft_embed_params_b": 0.0,
+  "mtp_runtime_enabled": false,
+  "linear_attn_params_b": 0.0
+ },
+ "kv_bytes_per_token": 131072.0,
+ "kv_bytes_source": "fallback_default_128KiB",
+ "num_kv_layers": 30,
+ "num_kv_layers_source": "all_layers",
+ "head_dim": null,
+ "head_dim_source": "derived",
+ "num_key_value_heads": null,
+ "mtp_num_layers": 0,
+ "num_linear_attn_layers": 0,
+ "has_linear_attention": false,
+ "num_linear_groups": 0,
+ "kv_group_size": null,
+ "kv_padding_waste": 0.0,
+ "compress_ratios": null,
+ "index_head_dim": null,
+ "kv_lora_rank": null,
+ "qk_rope_head_dim": null,
+ "qk_nope_head_dim": null,
+ "v_head_dim": null,
+ "sliding_window": null,
+ "index_topk": null,
+ "index_n_heads": null,
+ "indexer_types": null,
+ "v4_structural": null,
+ "glm_dsa_structural": null,
+ "block_size": 128,
+ "overhead_blocks": 0,
+ "overhead_blocks_runtime": 0,
+ "overhead_source": "none(non-hybrid)",
+ "mamba_cache_mode": null,
+ "kv_page_alignment_factor": 1.0,
+ "memory_defaults": {
+  "npu_hbm_gb": 64,
+  "os_reserved_gb": 3.5,
+  "gpu_memory_utilization": 0.9,
+  "peak_activation_gb": 1.8,
+  "peak_activation_gb_v4": 1.14,
+  "non_torch_gb": 0.1,
+  "npu_graph_gb": null,
+  "kv_block_size": 128,
+  "mtp_num_speculative_tokens": 3,
+  "kv_page_alignment_factor": 1.0,
+  "kv_page_alignment_factor_hybrid": 1.023,
+  "v4_unify_pad_factor": 1.0
+ },
+ "combinations": [
+  {
+   "dp": 1,
+   "tp": 1,
+   "ep": null,
+   "label": "DP1TP1",
+   "context_len": 4608,
+   "weight_per_npu_gb": 0.0,
+   "weight_per_rank_split": {
+    "routed experts + scale": [
+     0.0,
+     "÷EP1"
+    ],
+    "shared/dense_mlp + attn + linear + gate": [
+     0.0,
+     "÷TP1"
+    ],
+    "embedding + lm_head": [
+     0.0,
+     "÷TP1"
+    ],
+    "vision tower": [
+     0.0,
+     "÷TP1"
+    ],
+    "MTP 头": [
+     0.0,
+     "÷TP1"
+    ]
+   },
+   "os_reserved_gb": 3.5,
+   "gpu_memory_utilization": 0.9,
+   "free_hbm_gb": 60.5,
+   "vllm_budget_gb": 54.45,
+   "peak_activation_gb": 1.8,
+   "non_torch_gb": 0.5,
+   "budget_per_npu_gb": 52.15,
+   "available_kv_gb": 52.15,
+   "kv_bytes_per_token": 131072.0,
+   "per_request_kv_gb": 0.5625,
+   "max_concurrency_memory_linear": 92,
+   "block_size": 128,
+   "bytes_per_block": 16777216,
+   "kv_page_alignment_factor": null,
+   "num_blocks": 3337,
+   "overhead_blocks": 0,
+   "per_request_blocks": 36,
+   "kv_pool_tokens": 427136,
+   "kv_cache_size": 427135,
+   "kv_cache_size_source": "qwen35_admission",
+   "per_request_blocks_at_max_model_len": 64,
+   "max_concurrency_vllm": 52.1406,
+   "effective_concurrency": {
+    "kv_cache_size": 427135,
+    "kv_cache_size_source": "qwen35_admission",
+    "max_num_seqs": 16,
+    "max_num_seqs_source": "cli_arg",
+    "input_len": 4096,
+    "output_len": 512,
+    "hit_rates": [
+     0.0,
+     0.1,
+     0.2,
+     0.3,
+     0.4,
+     0.5,
+     0.6,
+     0.7,
+     0.8,
+     0.9,
+     1.0
+    ],
+    "sweep": [
+     {
+      "hit_rate": 0.0,
+      "shared_prefix_blocks": 0,
+      "private_len": 4608,
+      "steady_blocks": 36,
+      "raw_concurrency": 92.6944,
+      "effective_concurrency": 92
+     },
+     {
+      "hit_rate": 0.1,
+      "shared_prefix_blocks": 4,
+      "private_len": 4198,
+      "steady_blocks": 33,
+      "raw_concurrency": 101.0,
+      "effective_concurrency": 101
+     },
+     {
+      "hit_rate": 0.2,
+      "shared_prefix_blocks": 7,
+      "private_len": 3788,
+      "steady_blocks": 30,
+      "raw_concurrency": 111.0,
+      "effective_concurrency": 111
+     },
+     {
+      "hit_rate": 0.3,
+      "shared_prefix_blocks": 10,
+      "private_len": 3379,
+      "steady_blocks": 27,
+      "raw_concurrency": 123.2222,
+      "effective_concurrency": 123
+     },
+     {
+      "hit_rate": 0.4,
+      "shared_prefix_blocks": 13,
+      "private_len": 2969,
+      "steady_blocks": 24,
+      "raw_concurrency": 138.5,
+      "effective_concurrency": 138
+     },
+     {
+      "hit_rate": 0.5,
+      "shared_prefix_blocks": 16,
+      "private_len": 2560,
+      "steady_blocks": 20,
+      "raw_concurrency": 166.05,
+      "effective_concurrency": 166
+     },
+     {
+      "hit_rate": 0.6,
+      "shared_prefix_blocks": 20,
+      "private_len": 2150,
+      "steady_blocks": 17,
+      "raw_concurrency": 195.1176,
+      "effective_concurrency": 195
+     },
+     {
+      "hit_rate": 0.7,
+      "shared_prefix_blocks": 23,
+      "private_len": 1740,
+      "steady_blocks": 14,
+      "raw_concurrency": 236.7143,
+      "effective_concurrency": 236
+     },
+     {
+      "hit_rate": 0.8,
+      "shared_prefix_blocks": 26,
+      "private_len": 1331,
+      "steady_blocks": 11,
+      "raw_concurrency": 301.0,
+      "effective_concurrency": 301
+     },
+     {
+      "hit_rate": 0.9,
+      "shared_prefix_blocks": 29,
+      "private_len": 921,
+      "steady_blocks": 8,
+      "raw_concurrency": 413.5,
+      "effective_concurrency": 413
+     },
+     {
+      "hit_rate": 1.0,
+      "shared_prefix_blocks": 32,
+      "private_len": 512,
+      "steady_blocks": 4,
+      "raw_concurrency": 826.25,
+      "effective_concurrency": 826
+     }
+    ],
+    "formula": "qwen35_workload: (nb−shared(p))/(cdiv(L',blk)+overhead_runtime)"
+   },
+   "max_concurrency_memory": 92
+  }
+ ]
+}

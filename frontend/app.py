@@ -1,7 +1,7 @@
 """Gradio host around the existing three-column shell.
 
-Blocks only mount the current page (nav + stage + chat). Static assets,
-kv-cache proxy, and the LLM chat proxy stay on the FastAPI parent.
+Blocks only mount the current page (nav + stage + chat). Static assets
+and the LLM chat proxy stay on the FastAPI parent.
 """
 from __future__ import annotations
 
@@ -15,25 +15,24 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gradio as gr
-import httpx
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
 
 FRONT = Path(__file__).resolve().parent
 SHELL = FRONT / "static" / "shell"
-PROF = FRONT / "static" / "profiling-ai"
+WORKLOAD = FRONT / "static" / "workload-analysis"
+KVAPP = FRONT / "static" / "kv-calculator"
+AGENT = FRONT / "static" / "agent"
 SKILLS = ROOT / "skills"
-KV_UPSTREAM = "https://eco-sphere.github.io/infer-memory-visualizer"
-_KV_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
-_STRIP = {
-    "content-encoding",
-    "content-length",
-    "transfer-encoding",
-    "x-frame-options",
-    "content-security-policy",
-}
+
+# Cached iframe src from older shells.
+_LEGACY_PREFIX = (
+    ("/profiling-ai", "/workload-analysis"),
+    ("/kv-app", "/kv-calculator"),
+)
 
 HEAD = """
 <link rel="stylesheet" href="/shell/shell.css">
@@ -63,8 +62,8 @@ html, body {
 })();
 </script>
 <script src="/shell/shell.js?v=2" defer></script>
-<script src="/profiling-ai/js/md.js?v=2" defer></script>
-<script src="/profiling-ai/dist/agent.bundle.js?v=2" defer></script>
+<script src="/agent/md.js?v=2" defer></script>
+<script src="/agent/dist/agent.bundle.js?v=2" defer></script>
 """
 
 GRADIO_CSS = """
@@ -192,43 +191,26 @@ def create_app() -> FastAPI:
     def health():
         return {"ok": True, "service": "pae-frontend"}
 
-    @app.api_route("/kv-app", methods=["GET", "HEAD"])
-    @app.api_route("/kv-app/{path:path}", methods=["GET", "HEAD"])
-    async def kv_proxy(request: Request, path: str = ""):
-        suffix = "/" + path if path else "/"
-        url = KV_UPSTREAM + suffix
-        qs = str(request.query_params)
-        if qs:
-            url += "?" + qs
-        try:
-            async with httpx.AsyncClient(timeout=_KV_TIMEOUT, follow_redirects=True) as client:
-                resp = await client.request(
-                    request.method,
-                    url,
-                    headers={"User-Agent": request.headers.get("user-agent") or "pae-shell"},
-                )
-        except httpx.HTTPError:
-            return Response(content=b"kv-cache upstream unavailable", status_code=502)
-        headers = {k: v for k, v in resp.headers.items() if k.lower() not in _STRIP}
-        body = resp.content
-        ctype = (resp.headers.get("content-type") or "").lower()
-        if "text/html" in ctype and b"<head" in body[:4096].lower():
-            inject = b'<base href="/kv-app/">'
-            lower = body.lower()
-            idx = lower.find(b"<head")
-            if idx >= 0:
-                gt = body.find(b">", idx)
-                if gt > 0:
-                    body = body[: gt + 1] + inject + body[gt + 1 :]
-        return Response(
-            content=body,
-            status_code=resp.status_code,
-            media_type=resp.headers.get("content-type"),
-            headers=headers,
-        )
+    @app.middleware("http")
+    async def legacy_static(request: Request, call_next):
+        path = request.scope.get("path") or ""
+        for old, new in _LEGACY_PREFIX:
+            if path == old or path.startswith(old + "/"):
+                dest = new + path[len(old):]
+                if dest == new:
+                    dest += "/"
+                qs = request.scope.get("query_string") or b""
+                if qs:
+                    dest = dest + "?" + qs.decode("latin-1")
+                return RedirectResponse(dest, status_code=307)
+        return await call_next(request)
 
-    if PROF.is_dir():
-        app.mount("/profiling-ai", StaticFiles(directory=str(PROF), html=True), name="profiling-ai")
+    if WORKLOAD.is_dir():
+        app.mount("/workload-analysis", StaticFiles(directory=str(WORKLOAD), html=True), name="workload-analysis")
+    if KVAPP.is_dir():
+        app.mount("/kv-calculator", StaticFiles(directory=str(KVAPP), html=True), name="kv-calculator")
+    if AGENT.is_dir():
+        app.mount("/agent", StaticFiles(directory=str(AGENT)), name="agent")
     if SHELL.is_dir():
         app.mount("/shell", StaticFiles(directory=str(SHELL)), name="shell")
     if SKILLS.is_dir():
@@ -245,7 +227,7 @@ def create_app() -> FastAPI:
     async def no_cache_assets(request: Request, call_next):
         response = await call_next(request)
         path = request.scope.get("path") or ""
-        if path.startswith("/profiling-ai/") or path.startswith("/shell/"):
+        if path.startswith("/workload-analysis/") or path.startswith("/shell/") or path.startswith("/kv-calculator/") or path.startswith("/agent/"):
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response

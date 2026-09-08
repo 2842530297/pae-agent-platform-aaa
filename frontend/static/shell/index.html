@@ -40,8 +40,8 @@
   </div>
   <a class="nav-btn is-active" id="nav-home" href="#home">工作台</a>
   <div class="nav-section" aria-hidden="true"></div>
-  <a class="nav-btn" id="nav-profiling-ai" href="#profiling-ai">AI负载分析</a>
-  <a class="nav-btn" id="nav-kv-cache" href="#kv-cache">显存计算</a>
+  <a class="nav-btn" id="nav-workload-analysis" href="#workload-analysis">AI负载分析</a>
+  <a class="nav-btn" id="nav-kv-calculator" href="#kv-calculator">显存计算</a>
   <p class="nav-note">数据在浏览器本地解析，不上传。右侧助手跨页面常驻。</p>
 </aside>
 
@@ -63,7 +63,7 @@
         <p>只保留两项能力。Profiling 在浏览器本地解析；显存计算嵌在本页右侧助手旁。切换页面不会关掉助手。</p>
       </div>
       <div class="home-grid">
-        <a class="home-card" href="#profiling-ai" data-page="profiling-ai">
+        <a class="home-card" href="#workload-analysis" data-page="workload-analysis">
           <div class="home-card-top">
             <span class="home-icon">负载</span>
             <span class="home-badge">本地解析</span>
@@ -72,27 +72,22 @@
           <p>导入昇腾 Profiling 目录，看模型分层与算子耗时。CSV 留在本机。</p>
           <p class="home-open">打开页面 →</p>
         </a>
-        <a class="home-card" href="#kv-cache" data-page="kv-cache">
+        <a class="home-card" href="#kv-calculator" data-page="kv-calculator">
           <div class="home-card-top">
             <span class="home-icon mem">显存</span>
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">显存计算</div>
-          <p>按模型与并行策略估算单卡 KV Cache 和显存构成。计算在内嵌工具中完成。</p>
+          <p>本地估算每 rank 可用 KV、权重与并发。导入 Profiling 后可预填模型与 DP/TP。公式离线，不访问外网。</p>
           <p class="home-open">打开页面 →</p>
         </a>
       </div>
     </section>
-    <section id="view-profiling-ai" class="view" data-page="profiling-ai" hidden>
-      <iframe id="frame-profiling" title="AI负载分析" src="about:blank"></iframe>
+    <section id="view-workload-analysis" class="view" data-page="workload-analysis" hidden>
+      <iframe id="frame-workload" title="AI负载分析" src="about:blank"></iframe>
     </section>
-    <section id="view-kv-cache" class="view" data-page="kv-cache" hidden>
-      <iframe id="frame-kv" title="显存计算" src="about:blank" referrerpolicy="no-referrer-when-downgrade"></iframe>
-      <p id="kvFallback" class="kv-fallback" hidden>
-        无法内嵌显示时
-        <a href="https://eco-sphere.github.io/infer-memory-visualizer/" target="_blank" rel="noopener noreferrer">在新标签打开显存计算</a>
-        ，或 <button type="button" id="btnKvProxy">改用平台内嵌代理</button>
-      </p>
+    <section id="view-kv-calculator" class="view" data-page="kv-calculator" hidden>
+      <iframe id="frame-kv" title="显存计算" src="about:blank"></iframe>
     </section>
   </div>
 </div>
@@ -107,7 +102,7 @@
 </div>
 
 <script src="/shell/shell.js?v=2"></script>
-<script src="/profiling-ai/js/md.js?v=2"></script>
-<script src="/profiling-ai/dist/agent.bundle.js?v=2" defer></script>
+<script src="/agent/md.js?v=2"></script>
+<script src="/agent/dist/agent.bundle.js?v=2" defer></script>
 </body>
 </html>

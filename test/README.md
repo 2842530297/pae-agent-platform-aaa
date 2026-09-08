@@ -1,0 +1,44 @@
+# 测试
+
+仓库全部自动化测试集中在本目录。应用源码仍在 `frontend/static/`，本目录只放 runner 与 fixture。
+
+```
+test/
+  README.md
+  verify_api.py                 FastAPI 代理契约（TestClient）
+  verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /skills）
+  workload-analysis/
+    test.js                     负载分析引擎无头回归
+    accept-smoke.js             Chrome CDP 浏览器冒烟
+  kv-calculator/
+    unit.mjs                    显存公式纯函数单测（离线 gate）
+    golden.mjs                  与 Python 源仓库对拍（需 --src）
+    fixtures/                   profiles + synthetic
+```
+
+## 日常回归（仓库根）
+
+```bash
+node test/workload-analysis/test.js
+node test/kv-calculator/unit.mjs
+PYTHONPATH=. python3 test/verify_api.py
+PYTHONPATH=. python3 test/verify_frontend.py
+```
+
+或一次性：
+
+```bash
+bash test/run.sh
+```
+
+## 可选
+
+```bash
+# 浏览器冒烟（需本机 Chrome / Chromium；可用 CHROME= 指定）
+node test/workload-analysis/accept-smoke.js
+
+# 显存 golden（需要 kv-cache-analyse 源仓库）
+node test/kv-calculator/golden.mjs --src /path/to/kv-cache-analyse
+```
+
+`frontend/static/kv-calculator` 的 `npm test` 会转发到 `test/kv-calculator/unit.mjs`。

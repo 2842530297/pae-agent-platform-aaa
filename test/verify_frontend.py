@@ -40,6 +40,8 @@ def main() -> None:
             "/kv-calculator/",
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
+        _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
+        assert "/query/core.js" in home.text
 
         _ok(
             client.get("/workload-analysis/"),
@@ -73,6 +75,7 @@ def main() -> None:
             "frame-workload",
             "workload-analysis",
             "kv-calculator",
+            "profiling",
         )
 
         cat = client.get("/skills/catalog.json")

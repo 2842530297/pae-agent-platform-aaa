@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+'use strict';
+
+var path = require('path');
+var bus = require(path.join(__dirname, '..', '..', 'frontend', 'query', 'core.js'));
+
+var pass = 0, fail = 0;
+function ok(cond, msg) {
+  if (cond) pass++;
+  else { fail++; console.error('  ✗ ' + msg); }
+}
+
+function fresh() {
+  bus.list().slice().forEach(function (id) { bus.unregister(id); });
+}
+
+fresh();
+ok(typeof bus.register === 'function', 'register exists');
+ok(bus.list().length === 0, 'starts empty');
+
+var profiling = { get_overview: function () { return { name: 'x' }; } };
+ok(bus.register('profiling', profiling) === true, 'register profiling');
+ok(bus.has('profiling'), 'has profiling');
+ok(bus.get('profiling') === profiling, 'get returns same object');
+ok(bus.profiling === profiling, 'id also on bus.profiling');
+ok(bus.get('profiling').get_overview().name === 'x', 'call through get');
+ok(bus.register('register', {}) === false, 'reserved id rejected');
+ok(bus.register('', {}) === false, 'empty id rejected');
+ok(bus.register('profiling', { v: 2 }) === true, 'replace allowed');
+ok(bus.get('profiling').v === 2, 'replace updates');
+
+var memory = { estimate: function () { return { gib: 1 }; } };
+ok(bus.register('memory', memory), 'register memory');
+ok(bus.list().sort().join(',') === 'memory,profiling', 'list both');
+ok(bus.unregister('profiling') === true, 'unregister');
+ok(!bus.has('profiling'), 'gone after unregister');
+ok(bus.profiling === undefined, 'property removed');
+ok(bus.has('memory'), 'memory remains');
+
+ok(typeof globalThis.PA.query.register === 'function', 'dual-mount on PA.query');
+ok(globalThis.PA.query === bus, 'PA.query is the bus');
+
+console.log(fail ? ('FAIL ' + fail + '  pass ' + pass) : ('ok  ' + pass + ' pass'));
+process.exit(fail ? 1 : 0);

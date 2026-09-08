@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient
 
 from frontend.static_cache import HASH_LEN, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
-from frontend.app import AGENT, KVAPP, SHELL, WORKLOAD, app
+from frontend.app import AGENT, KVAPP, QUERY, SHELL, WORKLOAD, app
 
 
 def _cc(resp) -> str:
@@ -24,12 +24,14 @@ def main() -> None:
         [
             ("/shell", SHELL),
             ("/agent", AGENT),
+            ("/query", QUERY),
             ("/workload-analysis", WORKLOAD),
             ("/kv-calculator", KVAPP),
         ]
     )
     assert cache.digest_for("/shell/shell.js")
     assert cache.digest_for("/agent/dist/agent.bundle.js")
+    assert cache.digest_for("/query/core.js")
     assert cache.digest_for("/workload-analysis/js/query.js")
     assert cache.digest_for("/kv-calculator/js/app.js")
     assert cache.digest_for("/agent/src/main.js") is None
@@ -56,6 +58,7 @@ def main() -> None:
         home = client.get("/")
         assert home.status_code == 200
         assert f"/shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"/query/core.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
 
         page = client.get("/workload-analysis/")

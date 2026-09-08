@@ -28,17 +28,31 @@ function currentPage() {
   return 'workload-analysis';
 }
 
+function querySource(id) {
+  const bus = window.PA && window.PA.query;
+  if (bus && typeof bus.get === 'function') {
+    const api = bus.get(id);
+    if (api) return api;
+  }
+  return null;
+}
+
 function queryApi() {
+  const api = querySource('profiling');
+  if (api) return api;
   const frame = document.getElementById('frame-workload');
   try {
     const w = frame && frame.contentWindow;
-    if (w && w.PA && w.PA.query) return w.PA.query;
+    const q = w && w.PA && (w.PA.profiling || w.PA.query);
+    if (q && typeof q.get_overview === 'function') return q;
   } catch (e) { /* not ready */ }
-  return window.PA && window.PA.query;
+  return null;
 }
 
 function memoryApi() {
   if (typeof window.paeEnsureKv === 'function') window.paeEnsureKv();
+  const api = querySource('memory');
+  if (api) return api;
   const frame = document.getElementById('frame-kv');
   try {
     const w = frame && frame.contentWindow;

@@ -181,7 +181,7 @@ js/
   parse.worker.js  classic worker 入口（主线程回退亦可用）
   store.js         IndexedDB（kv / 数据集级 / gzip blob / 精简 seg）
   importer.js      导入编排（逐 rank 解析 → 记录 → 缓存），Node 可测
-  query.js         本地查询层（热算子 / 模块拆分 / chunk 对比），给对话 tools 用
+  query.js         Profiling 查询源（热算子 / 模块拆分 / chunk 对比）；iframe 内 PA.query，嵌壳时 register('profiling')
   md.js            Markdown → HTML（测试与独立页仍可引用；壳加载 `/agent/md.js`）
   ui.js            渲染层：树(含层→注意力/MoE 阶段子行)/架构示意条带/模块汇总条/
                    条带(canvas)/统计表(排序+筛选)/抽屉/对话框

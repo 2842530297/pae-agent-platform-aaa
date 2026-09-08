@@ -15,8 +15,8 @@ npm run build
 ## 运行时
 
 - OpenAI 兼容网关：`/api/v1/profiling-openai`（密钥只在 backend）
-- Profiling 查询：`#frame-workload` 内同源 `PA.query`
-- 显存估算：`#frame-kv` 内 `PA.memory`（`get_context` / `estimate`）
+- Profiling 查询：壳上 `PA.query.get('profiling')`（iframe 内仍是 `PA.query` / `PA.profiling`）
+- 显存估算：`PA.query.get('memory')`（iframe 内仍是 `PA.memory`）
 - Skill 目录：`/skills/catalog.json`
 
 Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profiling 不上传）：
@@ -25,6 +25,6 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 2. **Activation**：任务匹配后 `activate_skill(id)` 读取 `SKILL.md`（同一轮工具结果里带回正文，下一轮写入系统提示）。
 3. **Execution**：该 Skill 在 catalog 里声明的 tools 用 `isEnabled` 挂上；`read_skill_file` 只读已激活 Skill 的 `references/`。`skill_detect` 仅在激活声明了它的 Skill（如 `kv-calculator`）后出现。
 
-解析只在浏览器本地完成（白名单 `tool()` → `PA.query` / `PA.memory`）。无 `skill_run`。
+解析只在浏览器本地完成（白名单 `tool()` → `PA.query.get('profiling'|'memory')`）。无 `skill_run`。
 
 架构见 [docs/architecture.md](../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../docs/extending.md)。

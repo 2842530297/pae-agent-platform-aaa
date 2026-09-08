@@ -1,11 +1,20 @@
-/* query.js — 本地 Profiling 查询（给对话 Agent 的 tools）
+/* query.js — Profiling 查询源（热算子 / 模块拆分 / chunk 对比）。
+ * 本页 window.PA.query / PA.profiling 仍指向这份 API（file:// 与单测）。
+ * 嵌在壳里时向父页 PA.query.register('profiling', api) 挂到全平台总线。
  * 不读磁盘、不上传。bind() 注入当前 vm/sel；也可对 withState(st) 直接调用。
  */
 (function (root, factory) {
   var api = factory();
   root.PA = root.PA || {};
   root.PA.query = api;
+  root.PA.profiling = api;
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
+  try {
+    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+      var bus = window.parent.PA && window.parent.PA.query;
+      if (bus && typeof bus.register === 'function') bus.register('profiling', api);
+    }
+  } catch (e) { /* 独立打开或宿主尚未加载 */ }
 })(typeof globalThis !== 'undefined' ? globalThis
   : typeof window !== 'undefined' ? window
   : typeof self !== 'undefined' ? self

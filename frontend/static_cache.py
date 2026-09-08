@@ -33,7 +33,7 @@ _HTML_PREFIXES = (
     "/kv-calculator",
     "/shell",
 )
-_STATIC_PREFIXES = _HTML_PREFIXES + ("/agent",)
+_STATIC_PREFIXES = _HTML_PREFIXES + ("/agent", "/query")
 
 
 def file_digest(path: Path) -> str:

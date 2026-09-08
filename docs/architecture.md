@@ -35,11 +35,11 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 
 Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload`）才赋值。
 
-| 侧栏 hash | 页面目录 | iframe | 页内 API | Skill |
-|-----------|----------|--------|----------|-------|
+| 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
+|-----------|----------|--------|-----------|-------|
 | `#home` | （工作台卡片） | — | — | — |
-| `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `PA.query` | `profiling-query` |
-| `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `PA.memory` | `kv-calculator` |
+| `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
+| `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
@@ -60,7 +60,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
        （messages + 当前可见 tools 的 JSON Schema）
        → backend :8000 → 网关
   → 模型返回文本，或 tool_call
-       → execute() 只在浏览器：读 PA.query / PA.memory，或读 /skills/
+       → execute() 只在浏览器：读 PA.query.get(...) ，或读 /skills/
        → tool 结果作为下一条消息再发给模型
   → 最终 Markdown 写进右侧对话
 ```
@@ -69,12 +69,27 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 | 能力 | Skill | 模型可见的 tool | 数字从哪来 |
 |------|-------|-----------------|------------|
-| 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `#frame-workload` 里 `PA.query` 对已导入 CSV 聚合 |
-| 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `#frame-kv` 里 `PA.memory` → `KVC.evaluate`（与屏幕同一套公式） |
+| 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `PA.query.get('profiling')` 对已导入 CSV 聚合 |
+| 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `PA.query.get('memory')` → `KVC.evaluate`（与屏幕同一套公式） |
 
 问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`。
 
 `catalog.json` 的 `hint`（如 `#workload-analysis`）给 `skill_detect` 指路，不算数。
+
+## 查询总线
+
+壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD，各能力页把本页 API 挂上来：
+
+```
+iframe 算完 / 暴露 API
+  → parent.PA.query.register('profiling' | 'memory' | '<新id>', api)
+助手 / 其它页
+  → PA.query.get(id).…          同源函数，仍在来源 iframe 的闭包里跑
+```
+
+数据仍在各自 iframe 里，总线只保存引用。新能力不要再让助手探 `#frame-*`；注册一个 id 即可。模型可见的仍是各 Skill 的白名单 `tool()`，不要做全局 `query` tool。
+
+负载分析 iframe 内 `window.PA.query` / `PA.profiling` 仍是那份 Profiling API（`file://` 独立打开、单测 `require` 都靠它）。和壳上的总线同名、不同窗口。
 
 ## 工具怎么调用
 
@@ -83,7 +98,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 | 层 | 谁调用 | 做什么 |
 |----|--------|--------|
 | 模型可见 `tool()` | 网关返回的 `tool_call` | 校验参数、`isEnabled`、把结果序列化成 JSON 字符串 |
-| 页内 `window.PA` | `execute()` 同步/异步去读 | 真正聚合 CSV 或跑显存公式 |
+| 页内 API（经总线） | `execute()` 同步/异步 `PA.query.get(id)` | 真正聚合 CSV 或跑显存公式 |
 
 `makeTools()` **每次提问都重新建一份**。名字始终注册全套；本轮是否出现在发给模型的 tools 列表，看 `isEnabled`：
 
@@ -92,9 +107,9 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 | `list_skills` | 始终 | 返回 catalog 的 id / name / description，以及已激活 id |
 | `activate_skill` | 始终 | `GET /skills/<id>/SKILL.md`，写入 `activeSkills`，按 catalog `tools` 打开开关 |
 | `read_skill_file` | 已激活任一 Skill | 只读该 Skill 下 `references/`，禁止 `..` |
-| `get_overview` 等查询 | 已激活 `profiling-query` 且 catalog 声明了该名 | `frame-workload.contentWindow.PA.query.<name>(args)` |
-| `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.memory.get_context()`，不算 GiB |
-| `estimate_memory` | 已激活 `kv-calculator` | `PA.memory.estimate(overrides)`，可覆盖 tp / 卡数 / 长度 / 量化 |
+| `get_overview` 等查询 | 已激活 `profiling-query` 且 catalog 声明了该名 | `PA.query.get('profiling').<name>(args)` |
+| `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.query.get('memory').get_context()`，不算 GiB |
+| `estimate_memory` | 已激活 `kv-calculator` | `PA.query.get('memory').estimate(overrides)`，可覆盖 tp / 卡数 / 长度 / 量化 |
 | `skill_detect` | 已激活且 catalog 声明了它的 Skill | 返回该 Skill 的 `hint` / `handler` / `description` |
 
 catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。
@@ -129,6 +144,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/workload-analysis/` | 负载分析 |
 | `/kv-calculator/` | 显存计算 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
+| `/query/` | 查询总线 `core.js` |
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
@@ -153,9 +169,10 @@ frontend/app.py                      :3000 Gradio 壳 + 静态挂载 + 对话代
 frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
 frontend/shell/                      三列壳与 postMessage 总线
+frontend/query/core.js               全平台查询总线（壳 PA.query）
 frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
-frontend/workload-analysis/          PA.query（运行时无 Node）
-frontend/kv-calculator/              PA.memory（运行时无 Node，config 已内置）
+frontend/workload-analysis/          profiling 源（iframe 内 PA.query / PA.profiling）
+frontend/kv-calculator/              memory 源（iframe 内 PA.memory）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

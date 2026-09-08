@@ -91,15 +91,15 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 **负载查询（`profiling-query`）**
 
 1. catalog：`handler: "local"`，`tools` 列出查询名，`hint` 为 `#workload-analysis`
-2. 函数写在 `frontend/workload-analysis/js/query.js`，挂到 `PA.query`
-3. `makeTools()` 同名 `tool()`，`isEnabled: skillDeclares("该名字")`
+2. 函数写在 `frontend/workload-analysis/js/query.js`；iframe 内挂 `PA.query` / `PA.profiling`，并 `parent.PA.query.register('profiling', api)`
+3. `makeTools()` 同名 `tool()`，`isEnabled: skillDeclares("该名字")`，`execute` 走 `PA.query.get('profiling')`
 4. `SKILL.md` 写明快照不够时才调 tool
 
 **显存计算（`kv-calculator`）**
 
 1. catalog：`tools` 含 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`），`hint` 为 `#kv-calculator`
 2. 页在 `frontend/kv-calculator/`，公式与模型 config 离线内置
-3. 页内 `PA.memory`（`get_context` / `estimate`）。助手读 `#frame-kv`，先 `paeEnsureKv()`
+3. 页内 `PA.memory`（`get_context` / `estimate`），并 `register('memory', …)`。助手读 `PA.query.get('memory')`，先 `paeEnsureKv()`
 4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编
 5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-profiling` → `pae-memory-init`
 
@@ -116,36 +116,59 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 ## 2. 新增工具
 
-工具分两层。模型只能调助手里注册过的 `tool()`；真正算数的函数在对应 iframe 的 `window.PA` 上。
+工具分两层。模型只能调助手里注册过的 `tool()`；真正算数的函数在对应 iframe 里，经壳上的查询总线读取。
 
 ```
 模型 tool_call
   → frontend/agent/src/main.js   白名单 tool()
-       → PA.query.*     #frame-workload，本地 CSV 聚合
-       → PA.memory.*    #frame-kv，页内 KVC.evaluate
+       → PA.query.get('profiling').*     负载分析源，本地 CSV 聚合
+       → PA.query.get('memory').*        显存源，页内 KVC.evaluate
        → 或 skill_detect / read_skill_file
 ```
 
-禁止：`eval`、动态 `import` 用户文本、`skill_run`、把 CSV / 未聚合算子表 POST 到 `/api`。后端只转发对话。
+禁止：`eval`、动态 `import` 用户文本、`skill_run`、把 CSV / 未聚合算子表 POST 到 `/api`。后端只转发对话。不要新增全局 `query` tool。
 
-### 查询函数（Profiling 一类）
+### 查询总线（新能力取数都走这里）
 
-文件：`frontend/workload-analysis/js/query.js`。
+文件：`frontend/query/core.js`（壳 HEAD 加载，挂 `window.PA.query`）。
+
+| 方法 | 作用 |
+|------|------|
+| `register(id, api)` | 能力页把自己的查询对象挂上来 |
+| `get(id)` / `has(id)` / `list()` | 助手与其它页按 id 取数 |
+| `unregister(id)` | 卸载 |
+
+`id` 不能是 `register` / `get` / `has` / `list` / `unregister`。注册后也可 `PA.query.profiling` 这种属性访问。
+
+新页面在暴露 API 之后：
+
+```js
+try {
+  var bus = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.query;
+  if (bus && typeof bus.register === 'function') bus.register('my-source', api);
+} catch (e) {}
+```
+
+助手：
+
+```js
+PA.query.get('my-source')
+```
+
+不要再为每个 iframe 写一套 `queryApi()` 探 `contentWindow`。实现仍留在该能力自己的目录，总线不算数。
+
+### Profiling 查询函数
+
+文件：`frontend/workload-analysis/js/query.js`（源 id：`profiling`）。
 
 1. 纯函数，入参小，返回可 JSON 序列化的聚合结果（控制体积，参考现有 `clip` / 上限）
 2. 挂到导出对象，并在 `withState(st)` 里同样暴露，便于单测
 3. 需要当前导入数据时走 `stateOf` / `needRec`，缺数据返回 `{ error: "..." }`
 4. 在 `test/workload-analysis/test.js` 加断言：`node test/workload-analysis/test.js`
 
-助手读取：
+iframe 内仍是 `window.PA.query`（`file://` / 单测）；嵌在壳里会 `register('profiling', api)`。
 
-```js
-document.getElementById('frame-workload').contentWindow.PA.query
-```
-
-新查询页若不用这个 iframe，在助手里增加对应读取（类似 `queryApi()` / `memoryApi()`），不要把数据发到 backend。
-
-显存公式改在 `frontend/kv-calculator/js/engine/`，改完跑 `node test/kv-calculator/unit.mjs`。
+显存公式改在 `frontend/kv-calculator/js/engine/`，改完跑 `node test/kv-calculator/unit.mjs`。总线测试：`node test/query/core.js`。
 
 ### 模型可见的 tool
 
@@ -178,7 +201,7 @@ tool({
 
 ### 只给已有 Skill 加一个 tool
 
-1. `query.js` 或 `PA.memory`（若需要数据）→ 对应测试
+1. 页内 API + `parent.PA.query.register('<id>', api)` + 对应测试
 2. `makeTools()` + `skillDeclares`
 3. catalog `tools` 追加名字
 4. 更新 `SKILL.md` / `references/`
@@ -226,7 +249,7 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 3. 壳 iframe：`src = '/<app>/?embed=1'`（需要主题则 `postMessage` `pae-theme`）
 4. `html=True` 的目录 URL 要带尾斜杠
 5. 若用 `showDirectoryPicker`：只在 HTTPS / localhost 可用；`http://IP` 需像负载分析一样回退 `<input webkitdirectory>`
-6. 助手要读页内数据：约定 `iframe.contentWindow.PA.*`，在 `main.js` 读取并 build
+6. 助手要读页内数据：`parent.PA.query.register('<id>', api)`，在 `makeTools()` 里 `PA.query.get('<id>')`
 
 显存页额外约定：本地公式、离线 config；`PA.memory.estimate` 与屏幕同一套 `evaluateFromConfig`；预填只走壳，不传 CSV。
 
@@ -244,7 +267,8 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 
 | 改动 | 至少跑 |
 |------|--------|
-| `query.js` / 导入解析 | `node test/workload-analysis/test.js` |
+| 查询总线 | `node test/query/core.js` |
+| Profiling `query.js` / 导入解析 | `node test/workload-analysis/test.js` |
 | 显存公式 | `node test/kv-calculator/unit.mjs` |
 | 新静态挂载 / 新 hash | `PYTHONPATH=. python3 test/verify_frontend.py` 与 `test/verify_static_cache.py` |
 

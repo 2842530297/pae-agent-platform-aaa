@@ -465,6 +465,7 @@ sec('query: overview / hot_ops / compare_chunks', function () {
   eq(ov.form, 'run', 'overview form');
   eq(ov.model, 'DeepSeek-V4-Flash', 'overview model');
   eq(ov.chunks, 3, 'overview chunks');
+  ok(globalThis.PA && globalThis.PA.profiling === query, 'PA.profiling 别名');
   ok(!!ov.currentScope, 'overview scope label');
   var none = query.get_overview({}, {});
   ok(!!none.error, '无数据集应报错');

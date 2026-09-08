@@ -111,6 +111,10 @@
         }
       },
     };
+    try {
+      const bus = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.query;
+      if (bus && typeof bus.register === "function") bus.register("memory", global.PA.memory);
+    } catch (e) { /* 独立打开或宿主尚未加载 */ }
     return true;
   }
 

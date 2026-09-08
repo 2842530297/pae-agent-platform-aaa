@@ -6,6 +6,7 @@ cd "$ROOT"
 PYTHON="${ROOT}/.venv/bin/python"
 if [[ ! -x "$PYTHON" ]]; then PYTHON=python3; fi
 
+node test/query/core.js
 node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_api.py

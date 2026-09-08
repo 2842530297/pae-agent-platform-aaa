@@ -33,6 +33,7 @@ SHELL = FRONT / "shell"
 WORKLOAD = FRONT / "workload-analysis"
 KVAPP = FRONT / "kv-calculator"
 AGENT = FRONT / "agent"
+QUERY = FRONT / "query"
 SKILLS = ROOT / "skills"
 
 # Cached iframe src from older shells.
@@ -68,6 +69,7 @@ html, body {
   }
 })();
 </script>
+<script src="__QUERY_JS__"></script>
 <script src="__SHELL_JS__" defer></script>
 <script src="__AGENT_MD__" defer></script>
 <script src="__AGENT_JS__" defer></script>
@@ -152,6 +154,7 @@ def _shell_inner() -> str:
 def _render_head(cache: StaticCache) -> str:
     return (
         HEAD_TEMPLATE.replace("__SHELL_CSS__", cache.url("/shell/shell.css"))
+        .replace("__QUERY_JS__", cache.url("/query/core.js"))
         .replace("__SHELL_JS__", cache.url("/shell/shell.js"))
         .replace("__AGENT_MD__", cache.url("/agent/md.js"))
         .replace("__AGENT_JS__", cache.url("/agent/dist/agent.bundle.js"))
@@ -199,6 +202,7 @@ def create_app() -> FastAPI:
         [
             ("/shell", SHELL),
             ("/agent", AGENT),
+            ("/query", QUERY),
             ("/workload-analysis", WORKLOAD),
             ("/kv-calculator", KVAPP),
         ]
@@ -237,6 +241,8 @@ def create_app() -> FastAPI:
         app.mount("/agent", StaticFiles(directory=str(AGENT)), name="agent")
     if SHELL.is_dir():
         app.mount("/shell", StaticFiles(directory=str(SHELL)), name="shell")
+    if QUERY.is_dir():
+        app.mount("/query", StaticFiles(directory=str(QUERY)), name="query")
     if SKILLS.is_dir():
         app.mount("/skills", StaticFiles(directory=str(SKILLS)), name="skills")
 

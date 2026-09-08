@@ -1,21 +1,21 @@
 ---
 name: "profiling-query"
-description: "AI负载分析页的本地查询 Skill：热算子、模块拆分、chunk 对比。数据留在浏览器，不上传 CSV。"
+description: "查询浏览器本地已导入的昇腾 Profiling：热算子、模块拆分、chunk 对比。用户问算子耗时、层、MoE、chunk 或整体 Profiling 时使用。数据留在浏览器，不上传 CSV。"
 ---
 
 # Profiling 本地查询
 
-本 Skill 始终启用。工具在浏览器执行，只读当前已导入的 Profiling。
+按需激活。工具在浏览器执行，只读当前已导入的 Profiling。
 
-## 何时用哪些 tool_call
+详细用法见 `references/query.md`（用 `read_skill_file`，id=`profiling-query`，path=`references/query.md`）。
 
-- 当前范围 / 整份文件热算子 → `get_hot_ops`（整体传 `scope=file`）
-- 模块耗时 → `get_module_breakdown`；指定 chunk 时传 `chunkK`
-- 按算子名或 shape 搜索 → `search_ops`
-- 两个 chunk 模块差 → `compare_chunks`
+## 工具
+
+- 热算子 → `get_hot_ops`（整体传 `scope=file`）
+- 模块耗时 → `get_module_breakdown`（指定 chunk 时传 `chunkK`）
+- 按名 / shape 搜 → `search_ops`
+- chunk 对比 → `compare_chunks`
 - 概览已在快照里，不要调用 `get_overview`
-
-问「整体 Profiling」时用快照里的 `hotOpsFile`、`chunkModules`、`overview`。
 
 ## 其它 Skill
 

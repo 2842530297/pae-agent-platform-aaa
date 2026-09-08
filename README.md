@@ -5,7 +5,7 @@
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：主区内嵌 Memory Planner
 
-前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手默认加载 `@openai/agents` 打出的 `agent.bundle.js`；未构建时回退 `js/agent.js`。
+前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
 后端只做一件事：藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关。Skill 目录和解析都在前端。
 
@@ -39,11 +39,13 @@ docker compose up -d --build
 1. 工作台点卡片，或侧栏切换 **AI负载分析** / **显存计算**
 2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器
 3. 显存计算：主区内嵌工具；若无法嵌套，点「改用平台内嵌代理」
-4. 右侧助手跨页面常驻。问热算子读本地查询；问显存则 `activate_skill` + `skill_detect`
+4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-cache")` + `skill_detect`
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 
 ## Skill（静态，`/skills/`）
+
+启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。
 
 | Skill | 能力 |
 |-------|------|

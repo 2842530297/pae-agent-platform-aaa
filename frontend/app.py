@@ -64,7 +64,7 @@ html, body {
 </script>
 <script src="/shell/shell.js" defer></script>
 <script src="/profiling-ai/js/md.js" defer></script>
-<script src="/profiling-ai/dist/agent.bundle.js" defer onerror="this.onerror=null;this.src='/profiling-ai/js/agent.js'"></script>
+<script src="/profiling-ai/dist/agent.bundle.js" defer></script>
 """
 
 GRADIO_CSS = """

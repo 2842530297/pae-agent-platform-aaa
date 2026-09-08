@@ -2,19 +2,18 @@ import { Agent, OpenAIChatCompletionsModel, run, tool } from '@openai/agents';
 import OpenAI from 'openai';
 import { z } from 'zod';
 
-const MAX_TURNS = 4;
+const MAX_TURNS = 6;
 const SNAP_HOT = 8;
 const SNAP_BYTES = 12 * 1024;
+const SKILL_BODY_CAP = 4000;
 
 const SYSTEM =
   '你是昇启AI平台助手。用中文回答。平台只有两项能力：AI负载分析（浏览器本地解析 Profiling）和显存计算（内嵌 Memory Planner）。' +
-  '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。' +
-  '每轮提问都会附上「当前快照」（若已导入）：数据集概览、当前树选中范围的模块/热算子、整份文件热算子、以及各 chunk 模块合计。' +
-  '用户问整体 / 全文件 / 整份 Profiling 时，用 overview、modules（未指定 chunk 的合计）、hotOpsFile、chunkModules，不要只用当前层或当前 chunk。' +
-  '能直接根据快照回答就不要调用工具。' +
-  '仅在快照不够时用工具：更多热算子 get_hot_ops（整体传 scope=file）；按名/shape 搜 search_ops（整体同样传 scope=file）；其它 chunk/层 get_module_breakdown 或 get_hot_ops；chunk 对比 compare_chunks。' +
-  '其它能力：list_skills → activate_skill(id)。显存计算用 activate_skill("kv-cache") 再 skill_detect，请用户看中间「显存计算」页；不要编造显存数字。' +
-  '不要调用 get_overview。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
+  'Skill 按三级加载：系统只给出目录中的名称与描述；任务匹配后先 activate_skill(id) 读 SKILL.md，再用该 Skill 声明的 tools。' +
+  '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
+  '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
+  '若已导入 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
+  '显存 / KV Cache：activate_skill("kv-cache") 再 skill_detect，请用户看中间「显存计算」页；不要编造显存数字。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
 
 let catalog = [];
@@ -124,6 +123,7 @@ async function activateSkill(skillId) {
     return JSON.stringify({
       ok: true, id, name: skill.name || id, handler: skill.handler,
       tools: skill.tools || [], status: skill.status,
+      body: String(skill.body || '').slice(0, SKILL_BODY_CAP),
     });
   }
   try {
@@ -147,21 +147,57 @@ function detectSkill(args) {
   });
 }
 
+function skillDeclares(toolName) {
+  return Object.keys(activeSkills).some((id) => {
+    const names = activeSkills[id] && activeSkills[id].tools;
+    return Array.isArray(names) && names.indexOf(toolName) >= 0;
+  });
+}
+
+function safeSkillFileUrl(id, rel) {
+  const sid = String(id || '').trim();
+  const p = String(rel || '').trim().replace(/^\/+/, '');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(sid)) return null;
+  if (!activeSkills[sid]) return null;
+  if (!p.startsWith('references/') || p.includes('..') || p.includes('\\')) return null;
+  if (!/^[a-zA-Z0-9._/-]+$/.test(p)) return null;
+  return '/skills/' + encodeURIComponent(sid) + '/' + p.split('/').map(encodeURIComponent).join('/');
+}
+
+async function readSkillFile(id, path) {
+  const url = safeSkillFileUrl(id, path);
+  if (!url) return JSON.stringify({ error: '只能读取已激活 Skill 下的 references/ 文件' });
+  try {
+    const r = await fetch(url);
+    const text = await r.text();
+    if (!r.ok) return JSON.stringify({ error: '未找到 ' + path });
+    return JSON.stringify({ ok: true, id, path, body: String(text || '').slice(0, SKILL_BODY_CAP) });
+  } catch (e) {
+    return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+  }
+}
+
+function catalogDiscovery() {
+  if (!catalog.length) return '（尚未加载）';
+  return catalog.map((c) => '- ' + c.id + '：' + (c.name || c.id) + '。' + (c.description || '')).join('\n');
+}
+
 function systemWithSnap(snap) {
   let extra = '';
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
-  if (page === 'kv-cache') extra += '用户正在看显存计算。用 activate_skill("kv-cache") 与 skill_detect，不要编造 GiB 数字。';
+  if (page === 'kv-cache') extra += '用户正在看显存计算。先 activate_skill("kv-cache") 再 skill_detect，不要编造 GiB 数字。';
+  if (page === 'profiling-ai') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
   if (page === 'home') extra += '用户在工作台。可介绍两项能力，或请用户打开对应页。';
+  extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
+  extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
   if (ids.length) extra += '\n已激活 Skill：' + ids.join(', ') + '。';
-  extra += '\n目录中的 Skill：' + (catalog.length ? catalog.map((c) => c.id).join(', ') : '（尚未加载）') + '。';
-  extra += '\n扩展能力：list_skills → activate_skill(id) → 只用该 Skill 返回的 tools。解析只在浏览器本地完成。';
   let budget = 6000;
   for (const id of ids) {
     const sk = activeSkills[id];
     if (!sk || !sk.body) continue;
-    const chunk = String(sk.body).slice(0, Math.min(4000, budget));
+    const chunk = String(sk.body).slice(0, Math.min(SKILL_BODY_CAP, budget));
     extra += '\n\n## Skill ' + (sk.name || id) + '\n' + chunk;
     budget -= chunk.length;
     if (budget <= 0) break;
@@ -171,12 +207,21 @@ function systemWithSnap(snap) {
 
 function makeTools() {
   const q = () => queryApi();
-  const list = [
+  const enabled = (name) => () => skillDeclares(name);
+  const local = [
+    tool({
+      name: 'get_overview',
+      description: '当前数据集概览。提问时已附快照，一般不必再调。',
+      parameters: z.object({}),
+      execute: async () => j(q().get_overview, {}),
+      isEnabled: enabled('get_overview'),
+    }),
     tool({
       name: 'get_module_breakdown',
       description: '模块耗时拆分。当前范围已在快照中；传入 chunkK 可看快照未覆盖的 chunk。',
       parameters: z.object({ chunkK: z.number().int().positive().optional().nullable() }),
       execute: async ({ chunkK }) => j(q().get_module_breakdown, { chunkK }),
+      isEnabled: enabled('get_module_breakdown'),
     }),
     tool({
       name: 'get_hot_ops',
@@ -186,6 +231,7 @@ function makeTools() {
         scope: z.enum(['current', 'file']).optional().nullable(),
       }),
       execute: async ({ topN, scope }) => j(q().get_hot_ops, { topN: topN || 20, scope: scope || 'current' }),
+      isEnabled: enabled('get_hot_ops'),
     }),
     tool({
       name: 'search_ops',
@@ -196,6 +242,7 @@ function makeTools() {
         scope: z.enum(['current', 'file']).optional().nullable(),
       }),
       execute: async ({ q: needle, topN, scope }) => j(q().search_ops, { q: needle, topN: topN || 20, scope: scope || 'current' }),
+      isEnabled: enabled('search_ops'),
     }),
     tool({
       name: 'compare_chunks',
@@ -205,33 +252,48 @@ function makeTools() {
         b: z.number().int().positive().optional().nullable(),
       }),
       execute: async ({ a, b }) => j(q().compare_chunks, { a: a || 1, b: b || 2 }),
+      isEnabled: enabled('compare_chunks'),
     }),
+  ];
+  const meta = [
     tool({
       name: 'list_skills',
-      description: '列出平台 skills/ 中可激活的 Skill 及各自 tool 名称。',
+      description: 'Discovery：列出 Skill 的 id、名称与描述。需要全文时用 activate_skill。',
       parameters: z.object({}),
       execute: async () => JSON.stringify({
         items: catalog.map((c) => ({
-          id: c.id, name: c.name, description: c.description,
-          handler: c.handler, status: c.status, tools: c.tools,
+          id: c.id, name: c.name, description: c.description, status: c.status,
         })),
         active: Object.keys(activeSkills),
       }),
     }),
     tool({
       name: 'activate_skill',
-      description: '按 id 激活 Skill：把 SKILL.md 读进上下文，并启用该 Skill 声明的 tool_call。',
-      parameters: z.object({ id: z.string() }),
+      description: 'Activation：按 id 读取 SKILL.md，并启用该 Skill 声明的 tools。',
+      parameters: z.object({ id: z.string().describe('Skill 目录名，如 kv-cache 或 profiling-query') }),
       execute: async ({ id }) => activateSkill(id),
     }),
     tool({
-      name: 'skill_detect',
-      description: '读取 Skill 入口。显存计算（kv-cache）返回内嵌工具链接 hint，不访问服务器。',
-      parameters: z.object({ skill_id: z.string() }),
-      execute: async ({ skill_id }) => detectSkill({ skill_id }),
+      name: 'read_skill_file',
+      description: 'Execution：读取已激活 Skill 的 references/ 补充材料。',
+      parameters: z.object({
+        id: z.string().describe('已激活的 Skill id'),
+        path: z.string().describe('相对路径，必须以 references/ 开头'),
+      }),
+      execute: async ({ id, path }) => readSkillFile(id, path),
+      isEnabled: () => Object.keys(activeSkills).length > 0,
     }),
   ];
-  return list;
+  const link = [
+    tool({
+      name: 'skill_detect',
+      description: '读取 Skill 入口。显存计算（kv-cache）返回内嵌工具链接 hint，不访问服务器。',
+      parameters: z.object({ skill_id: z.string().describe('如 kv-cache') }),
+      execute: async ({ skill_id }) => detectSkill({ skill_id }),
+      isEnabled: () => skillDeclares('skill_detect'),
+    }),
+  ];
+  return local.concat(meta, link);
 }
 
 function apiBase() {
@@ -269,8 +331,6 @@ async function loadCatalog() {
     const d = await r.json();
     if (!r.ok || !d.items) return;
     catalog = d.items;
-    const hasLocal = catalog.some((c) => c.id === 'profiling-query');
-    if (hasLocal) await activateSkill('profiling-query');
   } catch (e) { /* catalog optional */ }
 }
 
@@ -365,18 +425,40 @@ function mount() {
     const pending = add('tool', '正在分析…');
     try {
       const agent = makeAgent();
-      const result = await run(agent, text, { maxTurns: MAX_TURNS });
-      const out = String(result.finalOutput || '').trim() || '（没有生成回答）';
+      const stream = await run(agent, text, { maxTurns: MAX_TURNS, stream: true });
+      let acc = '';
+      for await (const ev of stream) {
+        if (ev.type === 'raw_model_stream_event') {
+          const data = ev.data;
+          if (data && data.type === 'output_text_delta' && data.delta) {
+            acc += data.delta;
+            pending.className = 'pae-chat-msg stream';
+            pending.textContent = acc;
+            log.scrollTop = log.scrollHeight;
+          } else if (!acc && data && data.type === 'model') {
+            const delta = data.event && data.event.choices && data.event.choices[0] && data.event.choices[0].delta;
+            if (delta && (delta.reasoning_content || delta.reasoning)) {
+              pending.className = 'pae-chat-msg tool';
+              pending.textContent = '思考中…';
+            }
+          }
+        } else if (ev.type === 'run_item_stream_event' && ev.name === 'tool_called') {
+          const raw = ev.item && ev.item.rawItem;
+          const name = (raw && raw.name) || (ev.item && ev.item.name) || '数据';
+          log.insertBefore(el('div', 'pae-chat-msg tool', '已查询 ' + name), pending);
+          pending.className = 'pae-chat-msg tool';
+          pending.textContent = '正在分析…';
+          acc = '';
+          log.scrollTop = log.scrollHeight;
+        }
+      }
+      await stream.completed;
+      if (stream.error) throw stream.error;
+      const out = String(stream.finalOutput || acc || '').trim() || '（没有生成回答）';
       pending.className = 'pae-chat-msg md';
       const md = window.PA && window.PA.md;
       if (md && md.render) pending.innerHTML = md.render(out);
       else pending.textContent = out;
-      (result.newItems || []).forEach((item) => {
-        const raw = item && item.rawItem;
-        if (raw && raw.type === 'function_call') {
-          log.insertBefore(el('div', 'pae-chat-msg tool', '已查询 ' + (raw.name || '数据')), pending);
-        }
-      });
     } catch (err) {
       pending.className = 'pae-chat-msg err';
       pending.textContent = String(err && err.message ? err.message : err);

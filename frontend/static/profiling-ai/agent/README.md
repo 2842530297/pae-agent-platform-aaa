@@ -1,6 +1,6 @@
 # Profiling 分析助手（@openai/agents）
 
-浏览器 IIFE 包，由 Vite 打出 `../dist/agent.bundle.js`，供平台壳右侧助手加载。
+浏览器 IIFE 包，由 Vite 打出 `../dist/agent.bundle.js`，供平台壳与负载分析页加载。
 
 ## 构建
 
@@ -12,10 +12,16 @@ npm run build
 
 产物：`frontend/static/profiling-ai/dist/agent.bundle.js`
 
-未构建时壳会回退到 `../js/agent.js`（零依赖 Completions 循环）。
-
 ## 运行时
 
 - OpenAI 兼容网关：`/api/v1/profiling-openai`（密钥只在 backend）
 - Profiling 查询：`window.PA.query` 或 `#frame-profiling` 内同源 `PA.query`
 - Skill 目录：`/skills/catalog.json`
+
+Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profiling 不上传）：
+
+1. **Discovery**：启动只把 catalog 的 `id` / `name` / `description` 写入系统提示。常驻工具仅 `list_skills` / `activate_skill`。不自动激活任何 Skill。
+2. **Activation**：任务匹配后 `activate_skill(id)` 读取 `SKILL.md`（同一轮工具结果里带回正文，下一轮写入系统提示）。
+3. **Execution**：该 Skill 在 catalog 里声明的 tools 用 `isEnabled` 挂上；`read_skill_file` 只读已激活 Skill 的 `references/`。`skill_detect` 仅在激活声明了它的 Skill（如 `kv-cache`）后出现。
+
+解析只在浏览器本地完成（白名单 `tool()` → `PA.query`）。无 `skill_run`。

@@ -182,12 +182,13 @@ js/
   importer.js      导入编排（逐 rank 解析 → 记录 → 缓存），Node 可测
   query.js         本地查询层（热算子 / 模块拆分 / chunk 对比），给对话 tools 用
   md.js            对话回复 Markdown → HTML
-  agent.js         右侧对话：同源 Completions 循环，工具在浏览器跑，不上传 CSV
   ui.js            渲染层：树(含层→注意力/MoE 阶段子行)/架构示意条带/模块汇总条/
                    条带(canvas)/统计表(排序+筛选)/抽屉/对话框
   main.js          应用编排 + 浏览器自启动
+agent/             分析助手（@openai/agents）源码，Vite 打出 dist/agent.bundle.js
+dist/agent.bundle.js  助手运行时（平台壳与本页加载）
 accept-smoke.js    浏览器无头验收驱动
-test.js            Node 回归（274 断言）
+test.js            Node 回归（查询/解析，不含旧 Completions 循环）
 probe.js / probe-report.*   阶段 0 样本校准
 ```
 

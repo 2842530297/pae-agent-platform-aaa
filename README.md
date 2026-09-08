@@ -45,7 +45,7 @@ docker compose up -d --build
 
 ## Skill（静态，`/skills/`）
 
-启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。
+启动只注入名称与描述；匹配后再读 `SKILL.md`，工具随激活出现。新增 Skill、工具或页面见 **[docs/extending.md](docs/extending.md)**。
 
 | Skill | 能力 |
 |-------|------|
@@ -54,6 +54,7 @@ docker compose up -d --build
 
 ## 数据
 
+- 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-cache/`、`skills/catalog.json`
 - 负载分析：`frontend/static/profiling-ai/`
 - 分析助手 SDK 包：`frontend/static/profiling-ai/agent/` → `npm run build` → `dist/agent.bundle.js`

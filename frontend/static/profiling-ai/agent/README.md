@@ -25,3 +25,5 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 3. **Execution**：该 Skill 在 catalog 里声明的 tools 用 `isEnabled` 挂上；`read_skill_file` 只读已激活 Skill 的 `references/`。`skill_detect` 仅在激活声明了它的 Skill（如 `kv-cache`）后出现。
 
 解析只在浏览器本地完成（白名单 `tool()` → `PA.query`）。无 `skill_run`。
+
+新增 Skill、工具或页面的步骤见仓库根目录 [docs/extending.md](../../../../docs/extending.md)。

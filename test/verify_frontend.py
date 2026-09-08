@@ -38,29 +38,38 @@ def main() -> None:
             "frame-workload",
             "frame-kv",
             "/kv-calculator/",
+            "pae-query",
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
+        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query")
+        _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan")
         assert "/query/core.js" in home.text
+        assert "/query/host.js" in home.text
+        assert "挂载目录" in home.text
 
         _ok(
             client.get("/workload-analysis/"),
             "/workload-analysis/",
             "pae-embed",
             "AI负载分析",
+            "请先在工作台挂载",
+            "../query/profiling.js",
         )
         _ok(
             client.get("/workload-analysis/?embed=1&theme=light"),
             "/workload-analysis/?embed=1",
             "pae-embed",
         )
-        _ok(client.get("/workload-analysis/js/query.js"), "/workload-analysis/js/query.js", "get_hot_ops")
+        _ok(client.get("/query/profiling.js"), "/query/profiling.js", "get_hot_ops")
+        _ok(client.get("/query/memory.js"), "/query/memory.js", "get_context", "estimate")
 
         _ok(
             client.get("/kv-calculator/"),
             "/kv-calculator/",
             "KV Cache",
             "pae-embed",
+            "../query/memory.js",
         )
         _ok(
             client.get("/kv-calculator/?embed=1&theme=light"),

@@ -36,9 +36,9 @@ docker compose up -d --build
 
 ## 使用
 
-1. 工作台点卡片，或侧栏切换 **AI负载分析** / **显存计算**
-2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
-3. 显存计算：同源本地计算器。导入 Profiling（Flash / Pro）后会预填模型与 DP/TP。不访问外网
+1. 工作台挂载本机 Profiling 目录，或侧栏切换 **AI负载分析** / **显存计算**
+2. 负载分析页（嵌在平台里）只看已挂载数据；单独打开 `index.html` 时仍可在页内导入。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
+3. 显存计算：同源本地计算器。挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。不访问外网
 4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
@@ -60,5 +60,6 @@ docker compose up -d --build
 - 负载分析：`frontend/workload-analysis/`
 - 分析助手：`frontend/agent/` → `npm run build` → `dist/agent.bundle.js`
 - 显存页：`frontend/kv-calculator/`（挂到 `/kv-calculator/`）
+- 查询层：`frontend/query/`（总线、挂载、`profiling.js` / `memory.js` 读数）
 - 平台壳：`frontend/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）
 - 测试：`test/`（`bash test/run.sh` 或见 `test/README.md`）

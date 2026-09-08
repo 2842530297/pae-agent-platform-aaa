@@ -1,16 +1,13 @@
 # 昇腾 Profiling 模型结构耗时可视化
 
-平台侧栏「AI负载分析」打开本页（`/workload-analysis/`）。纯静态浏览器工具：导入 **ASCEND Profiling 输出目录**，把 `kernel_details.csv` 解析成
-**模型结构分层 + 逐算子耗时 + 利用率统计**。数据留在本机浏览器，不上传。
-
-也可单独用 Chrome / Edge 打开 `index.html`。通过 `http://IP` 部署时没有 File System Access API（只在 HTTPS / localhost 提供），页面会回退到系统文件夹选择器。
+平台工作台挂载 Profiling 目录；本页在平台里只做可视化（`?embed=1` 隐藏导入）。也可单独用 Chrome / Edge 打开 `index.html` 在页内导入。通过 `http://IP` 部署时没有 File System Access API（只在 HTTPS / localhost 提供），页面会回退到系统文件夹选择器。
 
 ---
 
 ## 1. 使用
 
-1. 在平台「AI负载分析」页导入，或用 **Chrome / Edge** 打开本页。服务器部署请用 HTTPS（或接受 HTTP 下的文件夹选择器回退）。
-2. 首次为空态 → 点「选择文件夹导入」授权读取：
+1. 在平台**工作台**挂载目录；或用 **Chrome / Edge** 单独打开本页导入。服务器部署请用 HTTPS（或接受 HTTP 下的文件夹选择器回退）。
+2. 平台内嵌时为空态 → 「请先在工作台挂载」。单独打开时点「选择文件夹导入」授权读取：
    - 选择**整模型输出目录**（目录本身或子目录含 `ASCEND_PROFILER_OUTPUT`），或
    - 选择 **PP 分卡 run 根目录**（≥2 个 `dpX_ppX_tpX_dcpX_epX_rankX_<后缀>_ascend_pt` 子目录）。
 3. 确认导入清单后开始导入（模态进度 + 滚动日志实时回显）：
@@ -181,7 +178,6 @@ js/
   parse.worker.js  classic worker 入口（主线程回退亦可用）
   store.js         IndexedDB（kv / 数据集级 / gzip blob / 精简 seg）
   importer.js      导入编排（逐 rank 解析 → 记录 → 缓存），Node 可测
-  query.js         Profiling 查询源（热算子 / 模块拆分 / chunk 对比）；iframe 内 PA.query，嵌壳时 register('profiling')
   md.js            Markdown → HTML（测试与独立页仍可引用；壳加载 `/agent/md.js`）
   ui.js            渲染层：树(含层→注意力/MoE 阶段子行)/架构示意条带/模块汇总条/
                    条带(canvas)/统计表(排序+筛选)/抽屉/对话框

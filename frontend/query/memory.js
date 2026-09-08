@@ -1,14 +1,13 @@
-/* 平台桥：同源 PA.memory + 壳主题 / Profiling 预填。计算仍走 KVC.evaluate。 */
-;(function (global) {
+/* memory.js — 显存查询源（get_context / estimate）。
+ * 查询层文件。计算仍走页内 KVC.evaluate；本文件只暴露给 PA.query.register('memory')。
+ * 页内 KVC.evaluate 算数；主题与 Profiling 预填在 kv-calculator/js/app.js。
+ */
+(function (global) {
   "use strict";
-
-  function applyTheme(theme) {
-    document.body.dataset.theme = theme === "dark" ? "dark" : "light";
-  }
 
   function mergeOverrides(input, args) {
     if (!args || typeof args !== "object") return input;
-    const serving = Object.assign({}, input.serving || {});
+    var serving = Object.assign({}, input.serving || {});
     if (args.tp) serving.tp = Math.trunc(args.tp);
     if (args.max_model_len) serving.max_model_len = Math.trunc(args.max_model_len);
     if (args.max_num_seqs) serving.max_num_seqs = Math.trunc(args.max_num_seqs);
@@ -30,9 +29,9 @@
   function slim(result, input, error) {
     if (error) return { error: String(error), phase: "evaluate" };
     if (!result) return { error: "尚未完成计算", phase: "empty" };
-    const c = result.combinations && result.combinations[0];
+    var c = result.combinations && result.combinations[0];
     if (!c) return { error: "计算结果为空", phase: "empty" };
-    const serving = (input && input.serving) || {};
+    var serving = (input && input.serving) || {};
     return {
       ok: true,
       assumptions: {
@@ -74,16 +73,16 @@
   }
 
   function expose() {
-    const app = global.KVC && global.KVC.app;
-    const evaluate = global.KVC && global.KVC.evaluate;
+    var app = global.KVC && global.KVC.app;
+    var evaluate = global.KVC && global.KVC.evaluate;
     if (!app || !evaluate) return false;
     global.PA = global.PA || {};
-    global.PA.memory = {
-      get_context() {
-        const st = app.state || {};
-        let input = null;
+    var api = {
+      get_context: function () {
+        var st = app.state || {};
+        var input = null;
         try { input = app.buildEffInput(); } catch (e) { input = null; }
-        const serving = (input && input.serving) || {};
+        var serving = (input && input.serving) || {};
         return {
           model: (st.currentModel && st.currentModel.name) || (input && input.model) || null,
           quantization: input && input.quantization,
@@ -97,41 +96,39 @@
           profiling: st.profiling || null,
         };
       },
-      estimate(args) {
-        const st = app.state || {};
-        let input;
+      estimate: function (args) {
+        var st = app.state || {};
+        var input;
         try { input = JSON.parse(JSON.stringify(app.buildEffInput())); }
         catch (e) { return { error: "表单未就绪", phase: "form" }; }
         input = mergeOverrides(input, args);
         try {
-          const result = evaluate.evaluateFromConfig(input, {});
+          var result = evaluate.evaluateFromConfig(input, {});
           return slim(result, input, null);
         } catch (e) {
           return slim(null, input, st.error || (e && e.message) || e);
         }
       },
     };
+    global.PA.memory = api;
+    var bus = global.PA.query;
+    if (bus && typeof bus.register === "function") bus.register("memory", api);
     try {
-      const bus = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.query;
-      if (bus && typeof bus.register === "function") bus.register("memory", global.PA.memory);
+      var pbus = typeof window !== "undefined" && window.parent && window.parent !== window
+        && window.parent.PA && window.parent.PA.query;
+      if (pbus && typeof pbus.register === "function") pbus.register("memory", api);
     } catch (e) { /* 独立打开或宿主尚未加载 */ }
     return true;
   }
 
-  function onMsg(e) {
-    if (e.origin !== location.origin) return;
-    const d = e.data;
-    if (!d || typeof d !== "object") return;
-    const app = global.KVC && global.KVC.app;
-    if (d.type === "pae-theme" && d.theme) applyTheme(d.theme);
-    if (d.type === "pae-memory-init" && app && app.applyProfiling) app.applyProfiling(d);
-  }
-
   function start() {
     expose();
-    window.addEventListener("message", onMsg);
   }
-
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
-  else start();
-})(globalThis);
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+    else start();
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { expose: expose, mergeOverrides: mergeOverrides, slim: slim };
+  }
+})(typeof globalThis !== "undefined" ? globalThis : window);

@@ -32,17 +32,21 @@ def main() -> None:
     assert cache.digest_for("/shell/shell.js")
     assert cache.digest_for("/agent/dist/agent.bundle.js")
     assert cache.digest_for("/query/core.js")
-    assert cache.digest_for("/workload-analysis/js/query.js")
+    assert cache.digest_for("/query/host.js")
+    assert cache.digest_for("/query/pipeline.js")
+    assert cache.digest_for("/query/profiling.js")
+    assert cache.digest_for("/query/memory.js")
+    assert cache.digest_for("/workload-analysis/js/main.js")
     assert cache.digest_for("/kv-calculator/js/app.js")
     assert cache.digest_for("/agent/src/main.js") is None
 
     html = cache.rewrite_html(
-        '<script src="js/query.js?v=2"></script><script src="/agent/md.js?v=2"></script>',
+        '<script src="js/main.js?v=2"></script><script src="/agent/md.js?v=2"></script>',
         "/workload-analysis/",
     )
-    qh = cache.digest_for("/workload-analysis/js/query.js")
+    qh = cache.digest_for("/workload-analysis/js/main.js")
     mh = cache.digest_for("/agent/md.js")
-    assert f"js/query.js?{QUERY_KEY}={qh}" in html, html
+    assert f"js/main.js?{QUERY_KEY}={qh}" in html, html
     assert f"/agent/md.js?{QUERY_KEY}={mh}" in html, html
     assert "v=2" not in html
 
@@ -59,17 +63,21 @@ def main() -> None:
         assert home.status_code == 200
         assert f"/shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/query/core.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"/query/host.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
 
         page = client.get("/workload-analysis/")
         assert page.status_code == 200
         assert "no-cache" in _cc(page)
-        assert f"js/query.js?{QUERY_KEY}=" in page.text
-        assert "js/query.js?v=2" not in page.text
+        assert f"js/main.js?{QUERY_KEY}=" in page.text
+        assert f"../query/profiling.js?{QUERY_KEY}=" in page.text
+        assert "js/query.js" not in page.text
+        assert "js/main.js?v=2" not in page.text
 
         kv = client.get("/kv-calculator/")
         assert kv.status_code == 200
         assert f"js/app.js?{QUERY_KEY}=" in kv.text
+        assert f"../query/memory.js?{QUERY_KEY}=" in kv.text
 
         hashed = cache.url("/shell/shell.js")
         hit = client.get(hashed)

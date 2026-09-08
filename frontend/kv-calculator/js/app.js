@@ -1,4 +1,4 @@
-/* app.js — UI 编排:模型家族→模型级联选择、表单构建/绑定、重算、错误条、chips、主题。 */
+/* app.js — UI 编排:模型家族→模型级联选择、表单构建/绑定、重算、错误条、chips、主题、壳 postMessage。 */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
@@ -379,6 +379,15 @@
       localStorage.setItem("kvc-theme", next);
     });
     el("btn-reset").addEventListener("click", () => { fillFormFromModel(); scheduleRecompute(); });
+    window.addEventListener("message", (e) => {
+      if (e.origin !== location.origin) return;
+      const d = e.data;
+      if (!d || typeof d !== "object") return;
+      if (d.type === "pae-theme" && d.theme) {
+        document.body.dataset.theme = d.theme === "dark" ? "dark" : "light";
+      }
+      if (d.type === "pae-memory-init") applyProfiling(d);
+    });
     // footer
     const notes = dget(KVC.DATA.memoryDefaults, "_notes", null);
     const notesTxt = typeof notes === "string" ? notes : (notes ? JSON.stringify(notes).slice(0, 400) : "");

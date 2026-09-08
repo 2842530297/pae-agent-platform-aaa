@@ -40,5 +40,11 @@ ok(bus.has('memory'), 'memory remains');
 ok(typeof globalThis.PA.query.register === 'function', 'dual-mount on PA.query');
 ok(globalThis.PA.query === bus, 'PA.query is the bus');
 
+require(path.join(__dirname, '..', '..', 'frontend', 'query', 'profiling.js'));
+ok(typeof globalThis.PA.query.register === 'function', 'profiling.js does not clobber bus');
+ok(typeof globalThis.PA.profiling.get_hot_ops === 'function', 'PA.profiling set');
+ok(globalThis.PA.query.has('profiling'), 'profiling registered on bus');
+ok(globalThis.PA.query.get('profiling').get_overview().error, 'unbound overview returns error');
+
 console.log(fail ? ('FAIL ' + fail + '  pass ' + pass) : ('ok  ' + pass + ' pass'));
 process.exit(fail ? 1 : 0);

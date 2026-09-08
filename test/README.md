@@ -9,7 +9,7 @@ test/
   verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /query /skills）
   verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
   query/
-    core.js                     查询总线 register / get / list
+    core.js                     查询总线 register / get / list（含 profiling.js 不得覆盖总线）
   workload-analysis/
     test.js                     负载分析引擎无头回归
     accept-smoke.js             Chrome CDP 浏览器冒烟

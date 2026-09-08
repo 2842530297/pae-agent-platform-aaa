@@ -1751,10 +1751,17 @@ function () {
     sb.classList.add('show');
   }
 
+  function queryApi() {
+    if (g.PA && g.PA.profiling && g.PA.profiling.bind) return g.PA.profiling;
+    if (g.PA && g.PA.query && g.PA.query.bind) return g.PA.query;
+    return null;
+  }
+
   /* ---------------- 选择刷新 ---------------- */
   function publishQuery() {
-    if (g.PA && g.PA.query && g.PA.query.bind) {
-      g.PA.query.bind(function () {
+    var api = queryApi();
+    if (api) {
+      api.bind(function () {
         return {
           rec: vm && vm.rec,
           segs: vm && vm.segs,

@@ -26,8 +26,10 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
+         ├─ HEAD  /query/core.js + /query/host.js + shell.js + agent
          ├─ 侧栏  #home / #workload-analysis / #kv-calculator
          ├─ 主区  按 hash 显示一个 .view
+         │         ├─ 工作台  挂载 Profiling（query/host.js）
          │         ├─ #frame-workload  → /workload-analysis/?embed=1
          │         └─ #frame-kv        → /kv-calculator/?embed=1
          └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
@@ -37,7 +39,7 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
-| `#home` | （工作台卡片） | — | — | — |
+| `#home` | 工作台（挂载入口） | — | `profiling`（壳绑定） | — |
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
 
@@ -78,18 +80,18 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 ## 查询总线
 
-壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD，各能力页把本页 API 挂上来：
+壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD。
+
+Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。负载分析页只负责可视化：embed 不再提供导入；打开时用当前选中再 bind 一次。显存页加载 [`memory.js`](../frontend/query/memory.js) 后 `register('memory')`。
 
 ```
-iframe 算完 / 暴露 API
-  → parent.PA.query.register('profiling' | 'memory' | '<新id>', api)
+工作台选目录 → query/pipeline.js 写入 IndexedDB（pa-prof-agent）
+  → 壳 PA.query.register('profiling', api)
 助手 / 其它页
-  → PA.query.get(id).…          同源函数，仍在来源 iframe 的闭包里跑
+  → PA.query.get('profiling').…
 ```
 
-数据仍在各自 iframe 里，总线只保存引用。新能力不要再让助手探 `#frame-*`；注册一个 id 即可。模型可见的仍是各 Skill 的白名单 `tool()`，不要做全局 `query` tool。
-
-负载分析 iframe 内 `window.PA.query` / `PA.profiling` 仍是那份 Profiling API（`file://` 独立打开、单测 `require` 都靠它）。和壳上的总线同名、不同窗口。
+不要把 `profiling.js` 直接当 `PA.query` 塞进壳：若本窗已有 `register`，只设 `PA.profiling` 并挂到总线。模型可见的仍是各 Skill 的白名单 `tool()`，不要做全局 `query` tool。
 
 ## 工具怎么调用
 
@@ -126,7 +128,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 
 ## 页间只走壳，不走后端
 
-两页之间不传 CSV。负载分析导入成功后，向父页 `postMessage({ type: "pae-profiling", model, dp, tp, … })`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
+两页之间不传 CSV。工作台挂载成功后发 `pae-query`；可视化页选中范围仍可发 `pae-profiling`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
 
 - Flash / Pro 映射为计算器里的同名模型
 - DP / TP 来自 rank 目录索引个数
@@ -144,7 +146,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/workload-analysis/` | 负载分析 |
 | `/kv-calculator/` | 显存计算 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
-| `/query/` | 查询总线 `core.js` |
+| `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
@@ -170,9 +172,13 @@ frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
 frontend/shell/                      三列壳与 postMessage 总线
 frontend/query/core.js               全平台查询总线（壳 PA.query）
+frontend/query/host.js               工作台挂载 / 恢复 / register
+frontend/query/pipeline.js           读目录写入 IndexedDB（无 UI）
+frontend/query/profiling.js          profiling 源（get_hot_ops 等）
+frontend/query/memory.js             memory 源（get_context / estimate）
 frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
-frontend/workload-analysis/          profiling 源（iframe 内 PA.query / PA.profiling）
-frontend/kv-calculator/              memory 源（iframe 内 PA.memory）
+frontend/workload-analysis/          可视化（embed 不导入）
+frontend/kv-calculator/              显存计算界面（公式在页内 engine）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

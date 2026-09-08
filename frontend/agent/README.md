@@ -15,8 +15,8 @@ npm run build
 ## 运行时
 
 - OpenAI 兼容网关：`/api/v1/profiling-openai`（密钥只在 backend）
-- Profiling 查询：壳上 `PA.query.get('profiling')`（iframe 内仍是 `PA.query` / `PA.profiling`）
-- 显存估算：`PA.query.get('memory')`（iframe 内仍是 `PA.memory`）
+- Profiling 查询：`frontend/query/profiling.js`，助手 `PA.query.get('profiling')`
+- 显存估算：`frontend/query/memory.js`，助手 `PA.query.get('memory')`
 - Skill 目录：`/skills/catalog.json`
 
 Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profiling 不上传）：

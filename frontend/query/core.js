@@ -1,6 +1,6 @@
 /* core.js — 全平台查询总线（壳窗口持有）。
  * 各能力页把本页 API register(id, api)；助手只读 PA.query.get(id)。
- * 不算数、不读 CSV。保留名不可当作数据源 id。
+ * 不算数、不读 CSV。挂载与恢复见 host.js。保留名不可当作数据源 id。
  */
 (function (root, factory) {
   var bus = factory();

@@ -60,7 +60,20 @@
       <div class="home-hero">
         <div class="kicker">WORKSPACE</div>
         <h1>工作台</h1>
-        <p>只保留两项能力。Profiling 在浏览器本地解析；显存计算嵌在本页右侧助手旁。切换页面不会关掉助手。</p>
+        <p>只保留两项能力。Profiling 在本页挂载，浏览器本地解析；显存计算嵌在右侧助手旁。切换页面不会关掉助手。</p>
+      </div>
+      <div class="home-mount" id="homeMount">
+        <div class="home-mount-head">
+          <h2>Profiling 数据</h2>
+          <button type="button" class="primary" id="btnMountProfiling">挂载目录</button>
+        </div>
+        <p id="mountStatus" class="home-mount-status"></p>
+        <div id="mountProg" class="home-mount-prog" hidden>
+          <div class="home-mount-bar"><i id="mountBar"></i></div>
+          <span id="mountProgMsg"></span>
+        </div>
+        <pre id="mountLog" class="home-mount-log"></pre>
+        <div id="mountList" class="home-mount-list"></div>
       </div>
       <div class="home-grid">
         <a class="home-card" href="#workload-analysis" data-page="workload-analysis">
@@ -69,7 +82,7 @@
             <span class="home-badge">本地解析</span>
           </div>
           <div class="home-name">AI负载分析</div>
-          <p>导入昇腾 Profiling 目录，看模型分层与算子耗时。CSV 留在本机。</p>
+          <p>查看已挂载的 Profiling：模型分层与算子耗时。CSV 留在本机。</p>
           <p class="home-open">打开页面 →</p>
         </a>
         <a class="home-card" href="#kv-calculator" data-page="kv-calculator">

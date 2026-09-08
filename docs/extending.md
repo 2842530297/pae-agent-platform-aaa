@@ -91,17 +91,18 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 **负载查询（`profiling-query`）**
 
 1. catalog：`handler: "local"`，`tools` 列出查询名，`hint` 为 `#workload-analysis`
-2. 函数写在 `frontend/workload-analysis/js/query.js`；iframe 内挂 `PA.query` / `PA.profiling`，并 `parent.PA.query.register('profiling', api)`
-3. `makeTools()` 同名 `tool()`，`isEnabled: skillDeclares("该名字")`，`execute` 走 `PA.query.get('profiling')`
-4. `SKILL.md` 写明快照不够时才调 tool
+2. 函数写在 `frontend/query/profiling.js`；可视化页只 `bind` 当前选中。平台挂载走 `frontend/query/host.js`，助手只 `PA.query.get('profiling')`
+3. 壳上已有总线时 `profiling.js` 不得覆盖 `PA.query`
+4. `makeTools()` 同名 `tool()`，`execute` 走 `PA.query.get('profiling')`
+5. `SKILL.md` 写明快照不够时才调 tool
 
 **显存计算（`kv-calculator`）**
 
 1. catalog：`tools` 含 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`），`hint` 为 `#kv-calculator`
 2. 页在 `frontend/kv-calculator/`，公式与模型 config 离线内置
-3. 页内 `PA.memory`（`get_context` / `estimate`），并 `register('memory', …)`。助手读 `PA.query.get('memory')`，先 `paeEnsureKv()`
+3. `frontend/query/memory.js` 暴露 `PA.memory`（`get_context` / `estimate`）并 `register('memory')`。主题与预填在显存页 `app.js`。助手读 `PA.query.get('memory')`，先 `paeEnsureKv()`
 4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编
-5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-profiling` → `pae-memory-init`
+5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-query` / `pae-profiling` → `pae-memory-init`
 
 ### 助手文案
 
@@ -155,18 +156,20 @@ try {
 PA.query.get('my-source')
 ```
 
-不要再为每个 iframe 写一套 `queryApi()` 探 `contentWindow`。实现仍留在该能力自己的目录，总线不算数。
+不要再为每个 iframe 写一套 `queryApi()` 探 `contentWindow`。文件类数据接到工作台 `PA.host`（`frontend/query/`），不要在能力页再做一份选文件夹。总线不算数。
+
+`app.py` 的 HEAD 顺序：`/query/core.js`、`/query/host.js`（同步）→ `shell.js` / `md.js` / `agent.bundle.js`（defer）。
 
 ### Profiling 查询函数
 
-文件：`frontend/workload-analysis/js/query.js`（源 id：`profiling`）。
+文件：`frontend/query/profiling.js`（源 id：`profiling`）。平台挂载：`frontend/query/host.js` + `pipeline.js`。可视化页只 `PA.profiling.bind`。
 
 1. 纯函数，入参小，返回可 JSON 序列化的聚合结果（控制体积，参考现有 `clip` / 上限）
 2. 挂到导出对象，并在 `withState(st)` 里同样暴露，便于单测
 3. 需要当前导入数据时走 `stateOf` / `needRec`，缺数据返回 `{ error: "..." }`
 4. 在 `test/workload-analysis/test.js` 加断言：`node test/workload-analysis/test.js`
 
-iframe 内仍是 `window.PA.query`（`file://` / 单测）；嵌在壳里会 `register('profiling', api)`。
+无总线时本窗 `PA.query` 仍是这份 API（`file://` / 单测）；壳上只 `register('profiling')`。不要把读数实现写进能力页。
 
 显存公式改在 `frontend/kv-calculator/js/engine/`，改完跑 `node test/kv-calculator/unit.mjs`。总线测试：`node test/query/core.js`。
 
@@ -201,7 +204,7 @@ tool({
 
 ### 只给已有 Skill 加一个 tool
 
-1. 页内 API + `parent.PA.query.register('<id>', api)` + 对应测试
+1. 查询源 API 写在 `frontend/query/` 并 `PA.query.register('<id>', api)` + 对应测试
 2. `makeTools()` + `skillDeclares`
 3. catalog `tools` 追加名字
 4. 更新 `SKILL.md` / `references/`
@@ -213,7 +216,7 @@ tool({
 
 三列壳：左导航、中间 hash 主区、右侧助手。页面 id 即 hash（`#my-page`），并等于 `window.paePage()`。
 
-Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<script>`**。结构写在 `index.html`，行为写在 `shell.js`。不要把导航或懒加载塞进 `index.html` 的 script。`app.py` 的 `HEAD` 加载 `shell.js`、`md.js`、`agent.bundle.js`（带内容 hash）。
+Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<script>`**。结构写在 `index.html`，行为写在 `shell.js`。不要把导航或懒加载塞进 `index.html` 的 script。`app.py` 的 `HEAD` 加载 `core.js`、`host.js`、`shell.js`、`md.js`、`agent.bundle.js`（带内容 hash）。
 
 `shell.js` 只认 `PAGES` 里的 id；未知 hash 回到 `home`。新页这几处必须一致：`PAGES` 键、`data-page`、`id="nav-<id>"`、`id="view-<id>"`、侧栏 `href="#<id>"`。
 
@@ -249,7 +252,7 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 3. 壳 iframe：`src = '/<app>/?embed=1'`（需要主题则 `postMessage` `pae-theme`）
 4. `html=True` 的目录 URL 要带尾斜杠
 5. 若用 `showDirectoryPicker`：只在 HTTPS / localhost 可用；`http://IP` 需像负载分析一样回退 `<input webkitdirectory>`
-6. 助手要读页内数据：`parent.PA.query.register('<id>', api)`，在 `makeTools()` 里 `PA.query.get('<id>')`
+6. 助手要读的数据：挂到 `PA.query.register('<id>', api)`；文件目录优先工作台 `PA.host`，不要在各页再做选文件夹
 
 显存页额外约定：本地公式、离线 config；`PA.memory.estimate` 与屏幕同一套 `evaluateFromConfig`；预填只走壳，不传 CSV。
 
@@ -268,7 +271,7 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 | 改动 | 至少跑 |
 |------|--------|
 | 查询总线 | `node test/query/core.js` |
-| Profiling `query.js` / 导入解析 | `node test/workload-analysis/test.js` |
+| Profiling 读数 / 导入解析 | `node test/workload-analysis/test.js` |
 | 显存公式 | `node test/kv-calculator/unit.mjs` |
 | 新静态挂载 / 新 hash | `PYTHONPATH=. python3 test/verify_frontend.py` 与 `test/verify_static_cache.py` |
 
@@ -299,6 +302,7 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 - [ ] `markNav` 已包含新 id
 - [ ] 新静态目录已 `mount`，并加入 `StaticCache`
 - [ ] 改了 `app.py` 后已重启前端进程
+- [ ] 文件目录挂载写在 `frontend/query/`，未把导入管线塞进能力页
 - [ ] 助手 `systemWithSnap` 认识该页
 - [ ] 根 README 已更新
 

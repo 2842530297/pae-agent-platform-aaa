@@ -566,6 +566,14 @@
     boot: boot, open: open, add: add,
     _internal: { open: open, updateList: updateList }
   };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin) return;
+      var d = e.data;
+      if (!d || d.type !== 'pae-query' || d.action !== 'activated' || !d.id) return;
+      updateList().then(function () { open(d.id); });
+    });
+  }
   if (typeof module !== 'undefined' && module.exports) { module.exports = root.PA.main; }
 })(typeof globalThis !== 'undefined' ? globalThis
   : typeof window !== 'undefined' ? window

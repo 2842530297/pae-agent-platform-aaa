@@ -25,7 +25,7 @@ var models = req('js/models.js');
 var segMod = req('js/seg.js');
 var stats = req('js/stats.js');
 var dataset = req('js/dataset.js');
-var query = req('js/query.js');
+var query = require(path.join(__dirname, '..', '..', 'frontend', 'query', 'profiling.js'));
 var md = req('js/md.js');
 
 var MODELS = models.MODELS, SEM = models.SEMANTICS;

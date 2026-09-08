@@ -1,13 +1,17 @@
-/* query.js — Profiling 查询源（热算子 / 模块拆分 / chunk 对比）。
- * 本页 window.PA.query / PA.profiling 仍指向这份 API（file:// 与单测）。
- * 嵌在壳里时向父页 PA.query.register('profiling', api) 挂到全平台总线。
+/* profiling.js — Profiling 查询源（热算子 / 模块拆分 / chunk 对比）。
+ * 查询层文件。本窗 PA.profiling；无总线时 PA.query 仍是这份 API（file:// 与单测）。
+ * 壳上已有 PA.query.register 时不得覆盖总线，只 register('profiling')。
  * 不读磁盘、不上传。bind() 注入当前 vm/sel；也可对 withState(st) 直接调用。
  */
 (function (root, factory) {
   var api = factory();
   root.PA = root.PA || {};
-  root.PA.query = api;
   root.PA.profiling = api;
+  if (root.PA.query && typeof root.PA.query.register === 'function') {
+    root.PA.query.register('profiling', api);
+  } else {
+    root.PA.query = api;
+  }
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
   try {
     if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
@@ -40,17 +44,15 @@ function () {
     { key: 'post', label: '后处理' }
   ];
 
+  function nodeMod(name) {
+    if (typeof module === 'undefined' || !module.exports) return null;
+    try { return require('../workload-analysis/js/' + name); } catch (e) { return null; }
+  }
   function statsApi() {
-    if (typeof module !== 'undefined' && module.exports) {
-      try { return require('./stats.js'); } catch (e) { /* browser */ }
-    }
-    return g.PA && g.PA.stats;
+    return nodeMod('stats.js') || (g.PA && g.PA.stats);
   }
   function csvApi() {
-    if (typeof module !== 'undefined' && module.exports) {
-      try { return require('./csv.js'); } catch (e) { /* browser */ }
-    }
-    return g.PA && g.PA.csv;
+    return nodeMod('csv.js') || (g.PA && g.PA.csv);
   }
 
   function bind(fnOrObj) { bound = fnOrObj; }
@@ -225,8 +227,9 @@ function () {
       sub.push(row);
     }
     var sem = st.sem || (g.PA && g.PA.models && g.PA.models.SEMANTICS) || null;
-    if (!sem && typeof require === 'function') {
-      try { sem = require('./models.js').SEMANTICS; } catch (e) { sem = null; }
+    if (!sem) {
+      var models = nodeMod('models.js');
+      if (models) sem = models.SEMANTICS;
     }
     return ST.aggregate({
       rows: sub, map: map, minStart: 0, scope: ST.scopeAll(), sem: sem

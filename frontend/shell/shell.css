@@ -170,6 +170,44 @@ html.chat-collapsed #btnChatToggle { color:var(--acc2); border-color:var(--acc);
 .home-hero .kicker { font-size:11px; letter-spacing:.12em; color:var(--fg3); }
 .home-hero h1 { margin:6px 0 8px; font-size:28px; color:var(--heading); }
 .home-hero p { margin:0; color:var(--fg2); max-width:560px; }
+.home-mount {
+  margin:20px 40px 0; max-width:880px; padding:16px 18px;
+  background:var(--bg1); border:1px solid var(--bd); border-radius:16px;
+}
+.home-mount-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.home-mount-head h2 { margin:0; font-size:16px; color:var(--heading); }
+.home-mount-head button {
+  border:1px solid var(--acc); background:var(--acc); color:#fff;
+  border-radius:8px; padding:6px 12px; cursor:pointer; font-size:13px;
+}
+.home-mount-status { margin:8px 0 0; font-size:13px; color:var(--fg2); min-height:1.2em; }
+.home-mount-status.ok { color:var(--ok); }
+.home-mount-status.bad { color:var(--bad); }
+.home-mount-prog { margin-top:10px; font-size:12px; color:var(--fg3); }
+.home-mount-bar { height:6px; background:var(--bd); border-radius:99px; overflow:hidden; margin-bottom:6px; }
+.home-mount-bar i { display:block; height:100%; width:0; background:var(--acc); }
+.home-mount-log {
+  margin:10px 0 0; max-height:140px; overflow:auto; font-size:11px; line-height:1.45;
+  background:var(--bg0); border-radius:8px; padding:8px 10px; color:var(--fg2);
+}
+.home-mount-log .ok { color:var(--ok); }
+.home-mount-log .err { color:var(--bad); }
+.home-mount-log .warn { color:var(--fg3); }
+.home-mount-log .dim { color:var(--fg3); }
+.home-mount-empty { margin:12px 0 0; font-size:13px; color:var(--fg3); }
+.home-mount-row {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-top:10px; padding:10px 12px; border:1px solid var(--bd); border-radius:10px;
+}
+.home-mount-row.is-on { border-color:var(--acc); }
+.home-mount-meta { min-width:0; }
+.home-mount-meta b { display:block; font-size:13px; }
+.home-mount-meta span { display:block; font-size:12px; color:var(--fg3); margin-top:2px; }
+.home-mount-acts { display:flex; gap:8px; flex-shrink:0; }
+.home-mount-acts button {
+  border:1px solid var(--bd); background:var(--bg0); color:var(--fg);
+  border-radius:8px; padding:4px 10px; cursor:pointer; font-size:12px;
+}
 .home-grid {
   display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));
   gap:16px; padding:24px 40px 40px; max-width:880px;
@@ -353,6 +391,7 @@ html.gradio-container-loaded,
 .gradio-container .prose #pae-html #pae-shell .logo,
 .gradio-container .prose #pae-html #pae-shell .chat-head,
 .gradio-container .prose #pae-html #pae-shell .home-hero h1,
+.gradio-container .prose #pae-html #pae-shell .home-mount-head h2,
 .gradio-container .prose #pae-html #pae-shell .home-name,
 .gradio-container .prose #pae-html #pae-shell .pae-chat,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-hint,

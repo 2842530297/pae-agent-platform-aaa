@@ -120,6 +120,9 @@
         try {
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
+        if (window.PA && window.PA.host && window.PA.host.notifyCurrent) {
+          window.PA.host.notifyCurrent();
+        }
       });
       frame.src = '/workload-analysis/?embed=1&theme=' + currentTheme();
       loaded.workload = true;
@@ -181,27 +184,39 @@
     if (scope && page !== 'workload-analysis') scope.textContent = PAGES[page].title;
   }
 
-  window.addEventListener('hashchange', function () {
-    go(pageFromHash(), false);
-  });
-  window.addEventListener('message', function (e) {
-    if (e.origin !== location.origin) return;
-    var d = e.data;
-    if (!d || d.type !== 'pae-profiling') return;
+  function applyProfilingCtx(d) {
+    if (!d) return;
+    if (d.action === 'cleared') {
+      profilingCtx = null;
+      var agentOff = window.PA && window.PA.agent;
+      if (agentOff && agentOff.setReady) agentOff.setReady(false);
+      if (agentOff && agentOff.setScope) agentOff.setScope('');
+      return;
+    }
     profilingCtx = {
-      modelId: d.model || null,
+      modelId: d.model || d.modelId || null,
       layers: d.layers,
       form: d.form || null,
       dp: d.dp,
       tp: d.tp,
       pp: d.pp,
       ep: d.ep,
-      source: d.label || 'profiling'
+      source: d.label || d.source || 'profiling'
     };
     sendKvInit();
     var agent = window.PA && window.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!d.ready);
     if (agent && agent.setScope) agent.setScope(d.label || '');
+  }
+
+  window.addEventListener('hashchange', function () {
+    go(pageFromHash(), false);
+  });
+  window.addEventListener('message', function (e) {
+    if (e.origin !== location.origin) return;
+    var d = e.data;
+    if (!d) return;
+    if (d.type === 'pae-query' || d.type === 'pae-profiling') applyProfilingCtx(d);
   });
 
   document.addEventListener('click', function (e) {
@@ -325,6 +340,14 @@
     navToggle();
     themeToggle();
     chatResize();
+    if (window.PA && window.PA.host) {
+      if (window.PA.host.on) {
+        window.PA.host.on('activated', applyProfilingCtx);
+        window.PA.host.on('cleared', applyProfilingCtx);
+      }
+      var cur = window.PA.host.current && window.PA.host.current();
+      if (cur) applyProfilingCtx(cur);
+    }
     go(pageFromHash(), false);
     return true;
   }

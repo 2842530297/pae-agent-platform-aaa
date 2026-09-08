@@ -37,7 +37,7 @@ docker compose up -d --build
 ## 使用
 
 1. 工作台点卡片，或侧栏切换 **AI负载分析** / **显存计算**
-2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器
+2. 负载分析：Chrome / Edge 授权读取本机 Profiling 目录，数据留在浏览器。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
 3. 显存计算：主区内嵌工具；若无法嵌套，点「改用平台内嵌代理」
 4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-cache")` + `skill_detect`
 

@@ -118,7 +118,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = '/profiling-ai/?embed=1&theme=' + currentTheme();
+      frame.src = '/profiling-ai/?embed=1&theme=' + currentTheme() + '&v=2';
       loaded.profiling = true;
       return;
     }

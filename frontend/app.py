@@ -62,9 +62,9 @@ html, body {
   }
 })();
 </script>
-<script src="/shell/shell.js" defer></script>
-<script src="/profiling-ai/js/md.js" defer></script>
-<script src="/profiling-ai/dist/agent.bundle.js" defer></script>
+<script src="/shell/shell.js?v=2" defer></script>
+<script src="/profiling-ai/js/md.js?v=2" defer></script>
+<script src="/profiling-ai/dist/agent.bundle.js?v=2" defer></script>
 """
 
 GRADIO_CSS = """
@@ -240,6 +240,15 @@ def create_app() -> FastAPI:
         if request.scope.get("path") == "/":
             request.scope["path"] = "//"
         return await call_next(request)
+
+    @app.middleware("http")
+    async def no_cache_assets(request: Request, call_next):
+        response = await call_next(request)
+        path = request.scope.get("path") or ""
+        if path.startswith("/profiling-ai/") or path.startswith("/shell/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     return _mount_gradio(app, build_blocks())
 

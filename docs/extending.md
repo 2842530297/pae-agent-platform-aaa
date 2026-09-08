@@ -208,6 +208,7 @@ Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中�
 1. 静态文件放到 `frontend/static/<app>/`（入口 `index.html`）
 2. `frontend/app.py` 的 `create_app()`：`app.mount("/<app>", StaticFiles(...), html=True)`
 3. 壳里 iframe：`src = '/<app>/?embed=1'`（需要主题则学 profiling 的 `postMessage`）
+   若页面要用 `showDirectoryPicker`：只在 HTTPS / localhost 可用；`http://IP` 部署需像负载分析一样回退 `<input webkitdirectory>`。
 4. 若助手要查页内数据：约定 `iframe.contentWindow` 上的 API，在 `agent/src/main.js` 读取，并 `npm run build`
 
 **B. 外链内嵌（参考显存计算）**

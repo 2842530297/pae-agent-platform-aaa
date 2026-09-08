@@ -666,6 +666,28 @@ sec('scanner: rank 命名解析与形态判定', function () {
   eq(SC.ERR_MSG.noKernelCsv, '该目录缺少 kernel_details.csv，无法解析', '缺 CSV 文案逐字');
 });
 
+secA('scanner: HTTP 回退虚拟目录句柄可定位 kernel_details.csv', async function () {
+  var SC = require('./js/scanner.js');
+  var csv = { name: 'kernel_details.csv', webkitRelativePath: 'run/dp0_pp0_tp0_dcp0_ep0_rank0_x_ascend_pt/ASCEND_PROFILER_OUTPUT/kernel_details.csv' };
+  var csv2 = { name: 'kernel_details.csv', webkitRelativePath: 'run/dp0_pp1_tp0_dcp0_ep0_rank1_x_ascend_pt/ASCEND_PROFILER_OUTPUT/kernel_details.csv' };
+  var root = SC.virtualRootFromFiles([csv, csv2]);
+  eq(root.name, 'run', '根目录名');
+  var entries = await SC.scanDir(root, 2, []);
+  var cls = SC.classify(entries);
+  eq(cls.form, 'run', '两个 rank → run');
+  eq(cls.ranks.length, 2, 'ranks 2');
+  var rank = await root.getDirectoryHandle('dp0_pp0_tp0_dcp0_ep0_rank0_x_ascend_pt');
+  var asc = await rank.getDirectoryHandle('ASCEND_PROFILER_OUTPUT');
+  var fh = await asc.getFileHandle('kernel_details.csv');
+  var f = await fh.getFile();
+  eq(f.name, 'kernel_details.csv', '读到 csv 文件对象');
+  var whole = SC.virtualRootFromFiles([
+    { name: 'kernel_details.csv', webkitRelativePath: 'model_pt/ASCEND_PROFILER_OUTPUT/kernel_details.csv' }
+  ]);
+  var wEntries = await SC.scanDir(whole, 2, []);
+  eq(SC.classify(wEntries).form, 'whole', '自身含 ASCEND → whole');
+});
+
 sec('parse.worker: parseText 精简核心与错误路径', function () {
   var W = require('./js/parse.worker.js');
   var f = wholeFileRows(43, true, true, 2);

@@ -3,13 +3,13 @@
 平台侧栏「AI负载分析」打开本页（`/profiling-ai/`）。纯静态浏览器工具：导入 **ASCEND Profiling 输出目录**，把 `kernel_details.csv` 解析成
 **模型结构分层 + 逐算子耗时 + 利用率统计**。数据留在本机浏览器，不上传。
 
-也可单独用 Chrome / Edge 打开 `index.html`（须支持 File System Access API）。
+也可单独用 Chrome / Edge 打开 `index.html`。通过 `http://IP` 部署时没有 File System Access API（只在 HTTPS / localhost 提供），页面会回退到系统文件夹选择器。
 
 ---
 
 ## 1. 使用
 
-1. 用 **Chrome 或 Edge** 双击打开 `index.html`（须支持 File System Access API）。
+1. 在平台「AI负载分析」页导入，或用 **Chrome / Edge** 打开本页。服务器部署请用 HTTPS（或接受 HTTP 下的文件夹选择器回退）。
 2. 首次为空态 → 点「选择文件夹导入」授权读取：
    - 选择**整模型输出目录**（目录本身或子目录含 `ASCEND_PROFILER_OUTPUT`），或
    - 选择 **PP 分卡 run 根目录**（≥2 个 `dpX_ppX_tpX_dcpX_epX_rankX_<后缀>_ascend_pt` 子目录）。

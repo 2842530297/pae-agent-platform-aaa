@@ -539,8 +539,10 @@
     if (STORE.isMemMode && STORE.isMemMode()) {
       UI.setStatus('当前环境无 IndexedDB，数据仅本次会话内存保留（重新打开页面需重新导入）。', 'bad');
     }
-    if (!SCAN.isHandleApi()) {
-      UI.setStatus('当前浏览器不支持 File System Access API —— 请用 Chrome 或 Edge 双击 index.html 打开。', 'bad');
+    if (!SCAN.canPickDirectory()) {
+      UI.setStatus('当前浏览器无法选择本地文件夹。请使用较新的 Chrome 或 Edge。', 'bad');
+    } else if (!SCAN.isHandleApi()) {
+      UI.setStatus('当前页面不是 HTTPS（也不是 localhost），浏览器未提供目录授权 API，将改用系统文件夹选择器导入。生产环境建议配置 HTTPS。', '');
     }
     var start = updateList().then(readLast).then(function (lastId) {
       if (lastId) {

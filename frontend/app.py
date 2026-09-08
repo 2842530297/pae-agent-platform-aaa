@@ -16,10 +16,17 @@ if str(ROOT) not in sys.path:
 
 import gradio as gr
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
+from frontend.static_cache import (
+    NO_CACHE,
+    QUERY_KEY,
+    StaticCache,
+    apply_cache_headers,
+    read_response_body,
+)
 
 FRONT = Path(__file__).resolve().parent
 SHELL = FRONT / "static" / "shell"
@@ -34,8 +41,8 @@ _LEGACY_PREFIX = (
     ("/kv-app", "/kv-calculator"),
 )
 
-HEAD = """
-<link rel="stylesheet" href="/shell/shell.css">
+HEAD_TEMPLATE = """
+<link rel="stylesheet" href="__SHELL_CSS__">
 <style>
 html, body {
   background:var(--page-bg)!important;
@@ -61,9 +68,9 @@ html, body {
   }
 })();
 </script>
-<script src="/shell/shell.js?v=2" defer></script>
-<script src="/agent/md.js?v=2" defer></script>
-<script src="/agent/dist/agent.bundle.js?v=2" defer></script>
+<script src="__SHELL_JS__" defer></script>
+<script src="__AGENT_MD__" defer></script>
+<script src="__AGENT_JS__" defer></script>
 """
 
 GRADIO_CSS = """
@@ -142,6 +149,15 @@ def _shell_inner() -> str:
     return re.sub(r"<script\b[\s\S]*?</script>", "", match.group(1), flags=re.I).strip()
 
 
+def _render_head(cache: StaticCache) -> str:
+    return (
+        HEAD_TEMPLATE.replace("__SHELL_CSS__", cache.url("/shell/shell.css"))
+        .replace("__SHELL_JS__", cache.url("/shell/shell.js"))
+        .replace("__AGENT_MD__", cache.url("/agent/md.js"))
+        .replace("__AGENT_JS__", cache.url("/agent/dist/agent.bundle.js"))
+    )
+
+
 def _html_component(markup: str):
     kwargs = {"value": markup, "elem_id": "pae-html"}
     for extra in ({"container": False, "padding": False}, {"container": False}, {}):
@@ -152,11 +168,11 @@ def _html_component(markup: str):
     return gr.HTML(markup)
 
 
-def build_blocks() -> gr.Blocks:
+def build_blocks(head: str) -> gr.Blocks:
     with gr.Blocks(
         title="昇启AI agent平台",
         css=GRADIO_CSS,
-        head=HEAD,
+        head=head,
         fill_height=True,
         analytics_enabled=False,
     ) as demo:
@@ -179,6 +195,14 @@ def _mount_gradio(parent: FastAPI, demo: gr.Blocks) -> FastAPI:
 
 
 def create_app() -> FastAPI:
+    cache = StaticCache(
+        [
+            ("/shell", SHELL),
+            ("/agent", AGENT),
+            ("/workload-analysis", WORKLOAD),
+            ("/kv-calculator", KVAPP),
+        ]
+    )
     app = FastAPI(
         title="昇启AI agent平台",
         docs_url=None,
@@ -224,15 +248,37 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.middleware("http")
-    async def no_cache_assets(request: Request, call_next):
+    async def static_cache(request: Request, call_next):
         response = await call_next(request)
         path = request.scope.get("path") or ""
-        if path.startswith("/workload-analysis/") or path.startswith("/shell/") or path.startswith("/kv-calculator/") or path.startswith("/agent/"):
-            response.headers["Cache-Control"] = "no-store, max-age=0"
-            response.headers["Pragma"] = "no-cache"
+        ctype = (response.headers.get("content-type") or "").lower()
+        is_html = "text/html" in ctype
+        if is_html and request.method == "GET" and cache.should_rewrite_html(path):
+            body = await read_response_body(response)
+            try:
+                text = body.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            headers = dict(response.headers)
+            for key in list(headers):
+                if str(key).lower() in ("content-length", "content-type"):
+                    headers.pop(key, None)
+            apply_cache_headers(headers, NO_CACHE)
+            if text is None:
+                from starlette.responses import Response as RawResponse
+                return RawResponse(body, status_code=response.status_code, headers=headers, media_type=ctype)
+            page = path if path.endswith("/") or path.endswith(".html") else path + "/"
+            return HTMLResponse(
+                cache.rewrite_html(text, page),
+                status_code=response.status_code,
+                headers=headers,
+            )
+        cc = cache.cache_control(path, request.query_params.get(QUERY_KEY), html=is_html)
+        if cc:
+            apply_cache_headers(response.headers, cc)
         return response
 
-    return _mount_gradio(app, build_blocks())
+    return _mount_gradio(app, build_blocks(_render_head(cache)))
 
 
 app = create_app()

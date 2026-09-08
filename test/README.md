@@ -7,6 +7,7 @@ test/
   README.md
   verify_api.py                 FastAPI 代理契约（TestClient）
   verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /skills）
+  verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
   workload-analysis/
     test.js                     负载分析引擎无头回归
     accept-smoke.js             Chrome CDP 浏览器冒烟
@@ -23,6 +24,7 @@ node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
 PYTHONPATH=. python3 test/verify_api.py
 PYTHONPATH=. python3 test/verify_frontend.py
+PYTHONPATH=. python3 test/verify_static_cache.py
 ```
 
 或一次性：

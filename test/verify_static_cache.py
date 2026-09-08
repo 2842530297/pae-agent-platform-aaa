@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Hash cache: HTML stamped with ?h=, matching asset requests are immutable."""
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient
+
+from frontend.static_cache import HASH_LEN, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
+from frontend.app import AGENT, KVAPP, SHELL, WORKLOAD, app
+
+
+def _cc(resp) -> str:
+    return (resp.headers.get("cache-control") or "").lower()
+
+
+def main() -> None:
+    cache = StaticCache(
+        [
+            ("/shell", SHELL),
+            ("/agent", AGENT),
+            ("/workload-analysis", WORKLOAD),
+            ("/kv-calculator", KVAPP),
+        ]
+    )
+    assert cache.digest_for("/shell/shell.js")
+    assert cache.digest_for("/agent/dist/agent.bundle.js")
+    assert cache.digest_for("/workload-analysis/js/query.js")
+    assert cache.digest_for("/kv-calculator/js/app.js")
+    assert cache.digest_for("/agent/src/main.js") is None
+
+    html = cache.rewrite_html(
+        '<script src="js/query.js?v=2"></script><script src="/agent/md.js?v=2"></script>',
+        "/workload-analysis/",
+    )
+    qh = cache.digest_for("/workload-analysis/js/query.js")
+    mh = cache.digest_for("/agent/md.js")
+    assert f"js/query.js?{QUERY_KEY}={qh}" in html, html
+    assert f"/agent/md.js?{QUERY_KEY}={mh}" in html, html
+    assert "v=2" not in html
+
+    shell = SHELL / "shell.js"
+    digest = file_digest(shell)
+    assert len(digest) == HASH_LEN
+    assert cache.cache_control("/shell/shell.js", digest, html=False) == IMMUTABLE
+    assert cache.cache_control("/shell/shell.js", "0" * HASH_LEN, html=False) == NO_CACHE
+    assert cache.cache_control("/shell/shell.js", None, html=False) == NO_CACHE
+    assert cache.cache_control("/workload-analysis/", None, html=True) == NO_CACHE
+
+    with TestClient(app) as client:
+        home = client.get("/")
+        assert home.status_code == 200
+        assert f"/shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"/agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
+
+        page = client.get("/workload-analysis/")
+        assert page.status_code == 200
+        assert "no-cache" in _cc(page)
+        assert f"js/query.js?{QUERY_KEY}=" in page.text
+        assert "js/query.js?v=2" not in page.text
+
+        kv = client.get("/kv-calculator/")
+        assert kv.status_code == 200
+        assert f"js/app.js?{QUERY_KEY}=" in kv.text
+
+        hashed = cache.url("/shell/shell.js")
+        hit = client.get(hashed)
+        assert hit.status_code == 200
+        assert "immutable" in _cc(hit), hit.headers
+        assert "31536000" in _cc(hit)
+
+        stale = client.get("/shell/shell.js?h=" + ("a" * HASH_LEN))
+        assert stale.status_code == 200
+        assert "immutable" not in _cc(stale)
+        assert "no-cache" in _cc(stale)
+
+        raw = client.get("/shell/shell.js")
+        assert raw.status_code == 200
+        assert "no-cache" in _cc(raw)
+
+        expected = hashlib.sha256((SHELL / "shell.js").read_bytes()).hexdigest()[:HASH_LEN]
+        assert f"h={expected}" in hashed
+
+    print("verify static cache ok")
+
+
+if __name__ == "__main__":
+    main()

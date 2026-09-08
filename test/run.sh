@@ -10,3 +10,4 @@ node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_api.py
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_frontend.py
+PYTHONPATH="$ROOT" "$PYTHON" test/verify_static_cache.py

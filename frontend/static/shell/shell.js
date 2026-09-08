@@ -121,7 +121,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = '/workload-analysis/?embed=1&theme=' + currentTheme() + '&v=2';
+      frame.src = '/workload-analysis/?embed=1&theme=' + currentTheme();
       loaded.workload = true;
       return;
     }

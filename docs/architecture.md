@@ -1,56 +1,171 @@
 # 平台架构
 
-两项能力都在**浏览器里算完**：中间页出数，右侧助手只调用白名单 tool 复述结果。后端只转发对话，不解析 Profiling，也不跑显存公式。
+平台只有两项能力，都在**浏览器里算完**：
+
+- **AI负载分析**：本地解析昇腾 Profiling 目录，不上传 CSV
+- **显存计算**：同源 KV Cache 计算器，模型 config 离线内置
+
+右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；只藏住 API Key，把对话转到 OpenAI 兼容网关。
+
+怎么加 Skill / 工具 / 页面见 [extending.md](extending.md)。
+
+## 两个进程
+
+| 进程 | 入口 | 端口 | 职责 |
+|------|------|------|------|
+| 前端 | `frontend/app.py` | **3000** | Gradio 三列壳、静态页、Skill 目录、同源对话代理 |
+| 后端 | `backend.main:app` | **8000** | 持有 `OPENAI_API_KEY`，转发 `/api/v1/profiling-openai` |
+
+浏览器只打 `:3000`。助手请求 `/api/v1/profiling-openai/*`，由 `frontend/chat_proxy.py` 转到 `:8000`。密钥不进前端、不进页面。
+
+Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完刷新即可。**改 `app.py` 的挂载或中间件必须重启前端进程**，否则新 URL 会变成 FastAPI `{"detail":"Not Found"}`。
+
+## 三列壳
+
+`frontend/static/shell/` 是唯一的页面骨架。左侧 hash 导航，中间主区懒加载 iframe，右侧助手常驻，切页不卸载。
 
 ```
-侧栏 hash              中间主区（懒加载 iframe）              右侧助手
-#home                  工作台
-#workload-analysis     #frame-workload  PA.query             /agent/dist/agent.bundle.js
-#kv-calculator         #frame-kv        PA.memory            Discovery → activate_skill → tool
-        │  postMessage 总线（壳转发，不含 CSV）
-        │
-        └─ 对话 → 同源代理 → backend（持有 API Key）→ 网关
+:3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
+         ├─ 侧栏  #home / #workload-analysis / #kv-calculator
+         ├─ 主区  按 hash 显示一个 .view
+         │         ├─ #frame-workload  → /workload-analysis/?embed=1
+         │         └─ #frame-kv        → /kv-calculator/?embed=1
+         └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
 ```
 
-约束：禁止 `skill_run`；算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 的返回值。
+Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload`）才赋值。
 
-## 提问怎么落到页面上
+| 侧栏 hash | 页面目录 | iframe | 页内 API | Skill |
+|-----------|----------|--------|----------|-------|
+| `#home` | （工作台卡片） | — | — | — |
+| `#workload-analysis` | `frontend/static/workload-analysis/` | `#frame-workload` | `PA.query` | `profiling-query` |
+| `#kv-calculator` | `frontend/static/kv-calculator/` | `#frame-kv` | `PA.memory` | `kv-calculator` |
 
-启动只做 Discovery（`/skills/catalog.json` 的名称与描述）。业务 tool 默认关闭。
+页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
-用户发送后，助手 `activate_skill(id)` 读 `SKILL.md`，再按 catalog 打开 tools。工具分两层：模型只能调 `makeTools()` 里的 `tool()`；真正算数的函数挂在对应 iframe 的 `window.PA` 上。
+## 提问怎么落到数字上
 
-| 能力 | Skill | 页面 | 模型 tool | 数字从哪来 |
-|------|-------|------|-----------|------------|
-| 负载分析 | `profiling-query` | `/workload-analysis/` → `PA.query` | `get_hot_ops` 等 | 本地 CSV 聚合 |
-| 显存计算 | `kv-calculator` | `/kv-calculator/` → `PA.memory` | `get_memory_context`、`estimate_memory` | 页内 `KVC.evaluate`（离线 config） |
+Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
-问显存时不必先打开中间页：`paeEnsureKv()` 会把空白 `#frame-kv` 载入再取 API。
-
-页间只走壳：Profiling 发出 `pae-profiling`（model / dp / tp），壳缓存后转发 `pae-memory-init`。Flash / Pro 映射为计算器里的同名模型；DP/TP 来自 rank 目录索引个数。PP/EP 只提示。
-
-## 显存页如何插入
-
-与负载分析同一合同，不再外链、不再反向代理 GitHub Pages。
-
-1. 静态应用放在 `frontend/static/kv-calculator/`（本地计算器：零依赖、模型 config 已内置）
-2. `app.py` `mount("/kv-calculator")`；壳 iframe `src=/kv-calculator/?embed=1&theme=`
-3. `js/pae-bridge.js` 暴露 `PA.memory`；`estimate` 与屏幕同一套 `evaluateFromConfig`
-4. catalog `handler: local`，tools 名与 `makeTools()` 一致
-
-首页不下载计算器：iframe 初始 `about:blank`。
-
-## 目录（按这条链路）
+1. **Discovery**：读 `/skills/catalog.json` 的 `id` / `name` / `description`，写入系统提示。常驻 tool 只有 `list_skills`、`activate_skill`。
+2. **Activation**：`activate_skill(id)` 拉 `/skills/<id>/SKILL.md`，按 catalog 的 `tools` 打开开关。
+3. **Execution**：模型发出 `tool_call`；浏览器里对应 `tool()` 的 `execute()` 跑完，把 JSON 字符串交回模型再生成回答。
 
 ```
-backend/                         密钥 + 转发
-frontend/app.py                    挂静态树、Gradio 壳
-frontend/static/shell/             三列壳与总线
-frontend/static/agent/             平台助手源码与产物（md.js + dist/agent.bundle.js）
-frontend/static/workload-analysis/ 负载分析（PA.query）
-frontend/static/kv-calculator/     本地 KV 计算器（PA.memory，运行时无 Node）
-skills/                            Discovery 与 SKILL.md
-test/                              全部自动化测试（workload / kv / API）
+用户发送
+  → makeAgent()：instructions = SYSTEM + 当前页 + Discovery + 已激活 SKILL.md + 快照
+                 tools = makeTools()（全量注册，本轮能看见哪些由 isEnabled 决定）
+  → run(..., { maxTurns: 6, stream: true })
+  → 同源 POST /api/v1/profiling-openai/chat/completions
+       （messages + 当前可见 tools 的 JSON Schema）
+       → backend :8000 → 网关
+  → 模型返回文本，或 tool_call
+       → execute() 只在浏览器：读 PA.query / PA.memory，或读 /skills/
+       → tool 结果作为下一条消息再发给模型
+  → 最终 Markdown 写进右侧对话
 ```
 
-Gradio 会剥掉壳 HTML 里的 `<script>`，导航必须写在 `shell.js`。改 `frontend/static/agent/src` 后要 `npm run build`。
+对话请求可以带 tool schema，**tool 的执行结果不经过 backend**。backend 看不到 CSV，也看不到 GiB 的中间计算。
+
+| 能力 | Skill | 模型可见的 tool | 数字从哪来 |
+|------|-------|-----------------|------------|
+| 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `#frame-workload` 里 `PA.query` 对已导入 CSV 聚合 |
+| 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `#frame-kv` 里 `PA.memory` → `KVC.evaluate`（与屏幕同一套公式） |
+
+问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`。
+
+`catalog.json` 的 `hint`（如 `#workload-analysis`）给 `skill_detect` 指路，不算数。
+
+## 工具怎么调用
+
+工具分两层，都在 `frontend/static/agent/src/main.js` 的 `makeTools()` 里注册：
+
+| 层 | 谁调用 | 做什么 |
+|----|--------|--------|
+| 模型可见 `tool()` | 网关返回的 `tool_call` | 校验参数、`isEnabled`、把结果序列化成 JSON 字符串 |
+| 页内 `window.PA` | `execute()` 同步/异步去读 | 真正聚合 CSV 或跑显存公式 |
+
+`makeTools()` **每次提问都重新建一份**。名字始终注册全套；本轮是否出现在发给模型的 tools 列表，看 `isEnabled`：
+
+| tool | 何时可见 | `execute()` 做什么 |
+|------|----------|-------------------|
+| `list_skills` | 始终 | 返回 catalog 的 id / name / description，以及已激活 id |
+| `activate_skill` | 始终 | `GET /skills/<id>/SKILL.md`，写入 `activeSkills`，按 catalog `tools` 打开开关 |
+| `read_skill_file` | 已激活任一 Skill | 只读该 Skill 下 `references/`，禁止 `..` |
+| `get_overview` 等查询 | 已激活 `profiling-query` 且 catalog 声明了该名 | `frame-workload.contentWindow.PA.query.<name>(args)` |
+| `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.memory.get_context()`，不算 GiB |
+| `estimate_memory` | 已激活 `kv-calculator` | `PA.memory.estimate(overrides)`，可覆盖 tp / 卡数 / 长度 / 量化 |
+| `skill_detect` | 已激活且 catalog 声明了它的 Skill | 返回该 Skill 的 `hint` / `handler` / `description` |
+
+catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。
+
+每一轮还会附 **当前快照**（`buildSnapshot()`）：概览、当前范围模块拆分、当前/整份 Top8 热算子。简单问题可以不调 tool。`get_overview` 与快照重复，SKILL.md 要求不要再调。快照不够时（指定 chunk、搜算子名、整体 `scope=file`、显存 GiB）再 `activate_skill` 后调对应 tool。
+
+典型顺序：
+
+1. 问热算子 → `activate_skill("profiling-query")` → （可选）`get_hot_ops`；已有快照则可直接答
+2. 问显存 → `activate_skill("kv-calculator")` → `get_memory_context` 看预填 → `estimate_memory` 取 GiB
+3. 需要 SKILL 里点名的长文档 → `read_skill_file`
+
+单次最多 `maxTurns: 6`（激活 + 一两次查询 + 作答）。查询缺数据或估算失败时 `execute()` 返回 `{ error: "..." }`，模型应据实说明，不要补数字。
+
+## 页间只走壳，不走后端
+
+两页之间不传 CSV。负载分析导入成功后，向父页 `postMessage({ type: "pae-profiling", model, dp, tp, … })`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
+
+- Flash / Pro 映射为计算器里的同名模型
+- DP / TP 来自 rank 目录索引个数
+- PP / EP 只提示，不参与公式
+
+主题用 `pae-theme` 同样经壳转发进两个 iframe。
+
+## 前端挂了哪些路径
+
+`frontend/app.py` 在 Gradio 之前挂静态树（`html=True` 的目录要带尾斜杠）：
+
+| URL | 目录 |
+|-----|------|
+| `/` | Gradio 壳（内部把 `/` 改写成 `//` 才能命中 Gradio） |
+| `/workload-analysis/` | 负载分析 |
+| `/kv-calculator/` | 显存计算 |
+| `/agent/` | 助手源码与 `dist/agent.bundle.js` |
+| `/shell/` | `shell.js` / `shell.css` |
+| `/skills/` | `catalog.json` 与各 `SKILL.md` |
+| `/api/v1/profiling-openai/` | 同源对话代理 |
+| `/health` | 前端存活 |
+
+兼容旧 iframe 地址（307，保留 query）：
+
+- `/profiling-ai/` → `/workload-analysis/`
+- `/kv-app/` → `/kv-calculator/`
+
+## 静态资源怎么缓存
+
+`frontend/static_cache.py` 按文件内容做 SHA-256（取 12 位）。HTML 入口（壳 HEAD、两页 `index.html`）保持 `Cache-Control: no-cache`，并把其中的 `.js` / `.css` 写成 `?h=<digest>`。浏览器下次打开时：HTML 会再校验；hash 没变的脚本走本地磁盘，响应头是 `public, max-age=31536000, immutable`。文件一改，HTML 里的 `h` 变掉，旧缓存自动失效。
+
+`/skills/` 与未带正确 `h` 的资源仍是 `no-cache`，避免目录和开发中的裸 URL 被钉死。
+
+## 目录
+
+```
+backend/                           :8000 密钥 + 转发
+frontend/app.py                      :3000 Gradio 壳 + 静态挂载 + 对话代理
+frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
+frontend/chat_proxy.py               同源 → backend
+frontend/static/shell/               三列壳与 postMessage 总线
+frontend/static/agent/               助手（src/ → npm run build → dist/agent.bundle.js）
+frontend/static/workload-analysis/   PA.query（运行时无 Node）
+frontend/static/kv-calculator/       PA.memory（运行时无 Node，config 已内置）
+skills/catalog.json                  Discovery
+skills/<id>/SKILL.md                 Activation
+test/                                全部自动化测试
+```
+
+改 `frontend/static/agent/src` 后必须 `cd frontend/static/agent && npm run build`。测试入口见 [../test/README.md](../test/README.md)。
+
+## 约束
+
+- 禁止 `skill_run`，禁止执行用户或 Skill 里的任意脚本
+- 禁止把 Profiling CSV 或未聚合的算子表发到 backend
+- 不外链、不反向代理 GitHub Pages / ModelScope 来算显存
+- 新能力做成某 Skill 的 tool，不要做成启动即可见的全局 tool

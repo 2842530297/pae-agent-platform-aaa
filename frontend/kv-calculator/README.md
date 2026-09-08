@@ -1,10 +1,96 @@
-# 显存计算页（kv-calculator）
+# KV Cache 容量计算器(昇腾 NPU)
 
-纯静态应用，公式与模型 config 已离线内置。由 `frontend/app.py` 挂到 `/kv-calculator/`。
+类似 [kvcache.ai KV cache size calculator](https://kvcache.ai/tools/kv-cache-size-calculator/) 的纯静态网页工具,计算引擎移植自 [kv-cache-analyse](../kv-cache-analyse)(vLLM-Ascend 结构推导口径)。**零依赖、零构建、离线可用**——双击 `index.html` 即可运行。
 
 - 嵌入：`/kv-calculator/?embed=1&theme=light|dark`
 - 助手：`frontend/query/memory.js` → `PA.query.get('memory')`（`get_context` / `estimate`）
 - 联动：父页 `postMessage({ type: 'pae-memory-init', modelId, dp, tp, … })`，由 `app.js` 预填表单
 - 回归：`node test/kv-calculator/unit.mjs`（仓库根，不访问网络）
 
-来源：仓库根目录提供的 `kv-cache-size-calculator`（vLLM-Ascend 结构推导口径）。运行时不拉 ModelScope、不反向代理外链页。
+## 使用
+
+```
+直接双击 index.html(或拖入浏览器)。
+无需任何服务器、无需联网、无需安装任何东西。
+```
+
+- **选择模型**:左栏「选择模型」先选 **模型** → 再选 **模型选择**(共 43 模型 / 7 家族,清单对齐 kvcache.ai 中引擎可准确计算的架构),选完自动填入参考部署默认
+  - **DeepSeek(5)**:V4-Pro、V4-Flash、V3.2、V3、R1
+  - **GLM(3)**:GLM-5.2、GLM-5.1、GLM-5
+  - **Kimi(3)**:K2.6、K2.5、K2(~1T MLA MoE)
+  - **MiniMax(4)**:M2.7、M2.5、M2.1、M2(230B GQA MoE)
+  - **Qwen(24)**:3.8-2.4T-A95B;3.6-35B-A3B、3.6-27B;3.5-397B-A17B、122B-A10B、35B-A3B、27B、9B、4B、2B、0.8B;3-235B-A22B、32B、30B-A3B、14B、8B、4B、1.7B、0.6B;2.5-72B、Coder-32B、32B、14B、7B
+  - **Llama(3)**:3.3-70B、3.1-70B、3.1-8B(dense GQA)
+  - **Cohere(1)**:Command-R-V01(35B MHA)
+  - config 均为官方 ModelScope 拉取并离线内置(`tools/model_configs/`);Kimi 系列的 mla override 与 Qwen3.8/MiniMax 参数量由工具级扩展补齐(结构可推导,见 build_presets.py 注释);kvcache.ai 有但引擎不兼容的架构(Kimi-K3/GLM-5.3 KDA、MiniMax-M3 MSA、Gemma/Cohere-A/MiMo 混合 SWA 等)未收录
+- **量化格式**:下拉选择 bf16 / w8a8 / w4a8 / fp8,与模型解耦
+- 选完模型自动填入参考部署默认(设备/卡数/长度/TP/launch 参数/MTP/c8 开关),**改任意参数即重算**
+- **自定义模型**:展开「自定义模型 config.json」,粘贴或上传任意 HF config.json(覆盖所选模型结构)
+- **并行组合对比**:勾选 TP 候选(自动取 world_size 因子,A3 双 die 自动 ×2),逐组合全链路评估
+- 深浅色主题:右上角 ◐ 切换;「重置」回到当前模型的参考默认
+
+## 结果视图
+
+| 区块 | 内容 |
+|---|---|
+| KPI 计算器 | 可用 KV(GiB)/ KV 池 tokens / 每 token KV / block_size / 每请求 blocks / 三口径并发 |
+| 权重分片 | 组件 / 全量权重 / 分片规则 / 每卡权重(全量列由规则推导:÷EP/÷TP×N、复制×1) |
+| KV Cache Memory 估算 | 显存预算链表格(HBM → −OS → ×util → −权重/激活/non-torch → 可用 KV)+ KV 估算明细(每请求内存典型/@mml、池容量、并发) |
+| 命中率×并发曲线 | 11 档前缀命中率扫描,hover 看共享前缀 blocks / 私有长度 / 每请求 blocks |
+| 结构分解 | V4 六 cache-spec 组 / GLM full+shared 页型 / GQA 块布局 + 权重推导明细 |
+| Deploy Config | 当前表单状态反向生成 deploy-config.md(基本参数 + vllm serve 命令),一键复制可回灌 kv-cache-analyse 工作流 |
+
+## 计算 JS 引擎 vs Python 引擎:golden 对拍
+
+公式以 [kv-cache-analyse](../kv-cache-analyse) 的 Python 引擎为准,JS 为逐函数对译,**11 个 golden case + 7 个合成边界 case 逐字段位级对拍(strict 模式零容差)**,含 profile 中间层 fixture。对拍覆盖三个架构分支(V4 结构 / GLM-DSA 结构 / GQA 单常数)、A3 双 die、A5(950PR/DT)、A5+c8 拒绝路径、hybrid 缺维度回退、marketed fallback。
+
+```bash
+# 对拍 + 单测(需 Node ≥ 18;--src 指向源仓库)
+node ../../test/kv-calculator/golden.mjs --src D:/work/auto_tune/kv-cache-analyse
+node ../../test/kv-calculator/unit.mjs
+
+# 一键
+npm test
+```
+
+对拍含 contentHash 时效检查:源仓库 golden 输入/references 更新后,测试会提示重跑构建。
+
+## 重新生成内置数据
+
+模型库与数据表由构建脚本从源仓库(只读)生成:
+
+```bash
+D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-analyse] [--only presets|data|fixtures|all]
+```
+
+产物:`js/models.js`(模型库:family → 干净名模型 + config + 参考部署默认)、`js/presets.js`(11 golden case,对拍测试用)、`js/engine/data.js`(memory_defaults + model_params_b)、`tests/fixtures/`(对拍 fixture)。源仓库 golden 变更后必须重跑。
+
+**模型默认值口径**:每个模型的参考默认(设备/卡数/长度/launch 参数/spec/c8/prefix)取自其 config 在源仓库 golden 中的第一个部署 case,选中模型即复现该参考部署的数字(已验证 4 模型权重/可用 KV/并发与 golden 位级一致;GLM-5.2 的 per_request_kv_gb 审计字段因 mla override 表键带量化后缀而与原名口径略有差异,核心指标不受影响)。
+
+## 口径说明(摘要)
+
+- HBM 按 GiB=2^30;预算名义链 `(npu_hbm − os_reserved) × gpu_memory_utilization`,按 die/rank 口径(A3 每卡 2 die)
+- 可用 KV = vLLM 预算 − 权重/每rank − 峰值激活 − non-torch;per-rank,不 × TP(MLA 复制、GQA 按 kv_heads/tp 分片)
+- 并发三口径:vLLM(admission)、typical(实际占用)、memory(保守下界);有效并发扫描不与 max_num_seqs 取 min(仅提示)
+- 结果为容量估算,实际部署以 vLLM 启动日志为准
+
+## 目录结构
+
+```
+index.html            入口(经典 script 引入,无模块/无 CDN)
+assets/style.css      主题(浅/深双模式,CSS 变量)
+js/engine/            计算引擎(与 Python 逐函数对译,零 DOM,Node 可 require)
+js/models.js          【生成】模型库(family → 模型,干净名,8 模型)
+js/views/             KPI / 瀑布图 / 并发曲线 / 组合表 / 结构分解
+js/app.js             表单编排(级联选择/重算)
+tools/build_presets.py 构建脚本(读源仓库,只读)
+tools/model_configs/  额外模型的官方 config(ModelScope 拉取,离线内置)
+../../test/kv-calculator/golden.mjs  golden 对拍(29 case,strict 零容差)
+../../test/kv-calculator/unit.mjs    纯函数单测
+```
+
+## 维护纪律
+
+- **改任何公式 → 必须重跑 `node ../../test/kv-calculator/golden.mjs`**(对拍即 golden 回归)
+- 引擎输出 JSON 保持 Python 的 snake_case 字段名(对拍零转换);只有 UI 层用驼峰
+- 图表配色/规范遵循 dataviz 方法(slot1 蓝 #2a78d6/#3987e5,扣减项 muted,数值标签用文本色)

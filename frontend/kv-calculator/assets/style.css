@@ -20,6 +20,13 @@
   --seq-2: #6ba3e2;
   --seq-3: #9dc0ea;
   --seq-4: #c3d9f3;
+  /* 显存构成环形图(categorical 固定槽位;KV=slot1 蓝,与全工具语义一致;剩余=表面灰,去强调) */
+  --pie-kv: #2a78d6;        /* slot1 blue */
+  --pie-weight: #eb6834;    /* slot2 orange */
+  --pie-act: #1baf7a;       /* slot3 aqua */
+  --pie-nontorch: #eda100;  /* slot4 yellow */
+  --pie-os: #e87ba4;        /* slot5 magenta */
+  --pie-rest: #e1e0d9;      /* 表面近邻灰 = 空闲 */
   --shadow: 0 1px 3px rgba(31, 30, 28, 0.08);
 }
 
@@ -42,6 +49,12 @@
   --seq-2: #2c6cb8;
   --seq-3: #23548f;
   --seq-4: #1b3d66;
+  --pie-kv: #3987e5;
+  --pie-weight: #d95926;
+  --pie-act: #199e70;
+  --pie-nontorch: #c98500;
+  --pie-os: #d55181;
+  --pie-rest: #33343a;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
@@ -50,6 +63,8 @@
     --border: #33343a; --gridline: #33343a; --text: #e9e8e4; --text-muted: #a8a6a0; --text-faint: #898781;
     --accent: #3987e5; --accent-strong: #5c9fec; --accent-soft: #1d3a5f; --danger: #e5695e; --danger-soft: #4a221e;
     --seq-1: #3987e5; --seq-2: #2c6cb8; --seq-3: #23548f; --seq-4: #1b3d66;
+    --pie-kv: #3987e5; --pie-weight: #d95926; --pie-act: #199e70; --pie-nontorch: #c98500;
+    --pie-os: #d55181; --pie-rest: #33343a;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
 }
 
@@ -120,6 +135,29 @@ input:disabled { background: var(--surface-2); color: var(--text-faint); }
 details summary { cursor: pointer; font-size: 13px; color: var(--text-muted); user-select: none; }
 details[open] summary { margin-bottom: 8px; }
 
+/* 勾选行:15px 字号(比输入框文本大一档);行高 1.45 使总高仍等于输入框 33.7px,保持齐平 */
+.check-row {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 15px; line-height: 1.45; color: var(--text);
+  padding: 5px 0; border: 1px solid transparent;
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+.check-row input[type="checkbox"] {
+  appearance: auto; -webkit-appearance: auto;
+  width: 15px; height: 15px; margin: 0; padding: 0; border: none;
+  accent-color: var(--accent); flex: 0 0 auto;
+}
+.field.check-field::before {
+  /* 与 .field label 同尺寸的占位:使勾选行从输入框顶部起始 */
+  content: ""; display: block;
+  font-size: 12px; line-height: 1.55;
+  height: 1.55em;
+}
+.field.check-field.is-disabled .check-row { color: var(--text-faint); cursor: not-allowed; }
+.field.check-field.is-disabled input[type="checkbox"] {
+  accent-color: var(--border); cursor: not-allowed;
+}
+
 .btn-secondary {
   font: inherit; font-size: 12px; padding: 4px 12px; cursor: pointer;
   color: var(--text-muted); background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
@@ -154,6 +192,7 @@ table.data th { color: var(--text-muted); font-weight: 500; white-space: nowrap;
 table.data td.source-cell, table.data th.source-cell { text-align: left; color: var(--text-faint); font-size: 11px; }
 table.data tr.current-combo td { background: var(--accent-soft); }
 table.data tr.current-combo td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
 .badge {
   display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 999px;
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text-faint);
@@ -180,6 +219,27 @@ table.data tr.current-combo td:first-child { box-shadow: inset 3px 0 0 var(--acc
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--text-muted); margin-top: 8px; }
 .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
 
+/* ---------- KV 显存构成环形图 ---------- */
+.kv-donut { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 12px; }
+.donut-svg { width: 210px; height: 200px; flex: 0 0 auto; }
+.donut-center-val { font-size: 26px; font-weight: 600; fill: var(--text); }
+.donut-center-lbl { font-size: 10px; fill: var(--text-faint); }
+.donut-legend { flex: 1 1 260px; min-width: 240px; display: flex; flex-direction: column; gap: 4px; }
+.legend-item { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.legend-item .swatch { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 auto; }
+.legend-item .lg-name { flex: 1 1 auto; color: var(--text); }
+.legend-item .lg-val { color: var(--text-muted); }
+.legend-item .lg-pct { width: 52px; text-align: right; color: var(--text-faint); }
+
+/* ---------- Deploy Config ---------- */
+.deploy-pre {
+  margin: 0; padding: 12px 14px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  font: 12px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--text); white-space: pre-wrap; word-break: break-word;
+  max-height: 420px; overflow: auto;
+}
+
 /* ---------- footer ---------- */
 .site-footer {
   max-width: 1360px; margin: 0 auto; padding: 12px 20px 28px;
@@ -187,10 +247,3 @@ table.data tr.current-combo td:first-child { box-shadow: inset 3px 0 0 var(--acc
 }
 .site-footer p { margin: 4px 0; }
 .disclaimer { color: var(--text-faint); }
-
-html.pae-embed body { min-height: 100%; }
-html.pae-embed .site-header .subtitle { display: none; }
-html.pae-embed .header-inner { max-width: none; padding: 10px 14px; }
-html.pae-embed .chips { max-width: none; padding: 0 14px 8px; }
-html.pae-embed main.layout { max-width: none; padding: 12px 14px; }
-html.pae-embed .site-footer { max-width: none; padding: 10px 14px 16px; }

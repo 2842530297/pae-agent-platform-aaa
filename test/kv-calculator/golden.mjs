@@ -13,9 +13,8 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.join(here, "..", "..", "frontend", "kv-calculator");
-const fixtureRoot = here;
+const here = path.dirname(fileURLToPath(import.meta.url));   // .../test/kv-calculator
+const root = path.join(here, "..", "..", "frontend", "kv-calculator");  // 应用根
 const load = (rel) => require(path.join(root, rel));
 
 // 引擎依赖序加载
@@ -108,7 +107,7 @@ function report(name, diffs) {
 // ---------- ① profiles fixture ----------
 console.log("== profiles 中间层对拍 ==");
 {
-  const dir = path.join(fixtureRoot, "fixtures/profiles");
+  const dir = path.join(here, "fixtures/profiles");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
   for (const f of files) {
     const name = f.replace(/\.json$/, "");
@@ -164,7 +163,7 @@ if (!EVAL_READY) {
   skipped++;
   console.log("  [跳过] evaluate.js 未实现");
 } else {
-  const dir = path.join(fixtureRoot, "fixtures/synthetic");
+  const dir = path.join(here, "fixtures/synthetic");
   for (const name of readdirSync(dir).sort()) {
     if (FILTER && !name.toLowerCase().includes(FILTER)) continue;
     const input = JSON.parse(readFileSync(path.join(dir, name, "input.json"), "utf8"));

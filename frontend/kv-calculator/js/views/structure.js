@@ -58,20 +58,7 @@
         </tbody></table>`;
     }
 
-    // ---------- 权重拆解 ----------
-    const split = dget(c, "weight_per_rank_split", null);
-    if (split && Object.keys(split).length) {
-      const rows = Object.keys(split).map((k) => {
-        const item = split[k];
-        const perRank = item[0], rule = item[1], full = item.length > 2 ? item[2] : null;
-        return `<tr><td style="text-align:left">${esc(k)}</td><td>${F.fmtGiB(perRank, 3)}</td>` +
-          `<td style="text-align:left">${esc(rule)}</td>` +
-          `<td>${full === null || full === undefined ? "—" : F.fmtGiB(full, 2)}</td></tr>`;
-      }).join("");
-      html += `<h3>权重分片(每 rank)</h3>
-        <table class="data"><thead><tr><th style="text-align:left">组件</th><th>每 rank</th><th style="text-align:left">分片规则</th><th>全量</th></tr></thead>
-        <tbody>${rows}</tbody></table>`;
-    }
+    // ---------- 权重推导明细 ----------
     const wb = dget(kv, "weight_breakdown", null);
     if (wb && Object.keys(wb).length) {
       const pick = ["weight_gb", "weight_gb_marketed_only", "quant_ffn_gb", "full_attn_gb", "linear_attn_gb",
@@ -85,5 +72,62 @@
     document.getElementById("structure").innerHTML = html;
   }
 
-  KVC.structure = { render };
+  /** 权重分片表(独立面板 #weight-split)。列:组件 / 全量权重 / 分片规则 / 每卡权重。 */
+  function renderWeightSplit(kv) {
+    const host = document.getElementById("weight-split");
+    if (!host) return;
+    const c = kv.combinations[0];
+    const split = dget(c, "weight_per_rank_split", null);
+    const head =
+      `<table class="data"><thead><tr><th style="text-align:left">组件</th>` +
+      `<th>全量权重</th><th style="text-align:left">分片规则</th><th>每卡权重</th></tr></thead><tbody>`;
+    if (split && Object.keys(split).length) {
+      const wb = dget(kv, "weight_breakdown", null);
+      const sb = (wb && dget(wb, "w4a8_scale_offset_breakdown", null)) || null;
+      // 全量推导:引擎 3 元组直接用;2 元组按规则反推(÷EP×N / ÷TP×N / 复制×1);
+      // ep-split/随组件 的混合分片从 weight_breakdown 补,取不到则 "—"。
+      const fullOf = (key, item) => {
+        if (item.length > 2 && item[2] !== null && item[2] !== undefined) return item[2];
+        const per = item[0], rule = String(item[1] || "");
+        if (rule.includes("随组件")) {
+          return wb ? (dget(wb, "w4a8_scale_offset_gb", null) ?? null) : null;
+        }
+        if (rule.includes("ep-split")) {   // "MTP 头":mtp + w4a8 scale 的 mtp 份
+          if (!wb) return null;
+          return (dget(wb, "mtp_gb", null) || 0)
+            + ((sb ? dget(sb, "mtp_gb", null) : null) || 0);
+        }
+        let m = rule.match(/÷EP(\d+)/);
+        if (m) return per * parseInt(m[1], 10);
+        m = rule.match(/÷TP(\d+)/);
+        if (m) return per * parseInt(m[1], 10);
+        if (rule === "复制") return per;
+        return null;
+      };
+      const rows = Object.keys(split).map((k) => {
+        const item = split[k];
+        const per = item[0], rule = item[1];
+        const full = fullOf(k, item);
+        return { full, html: `<tr><td style="text-align:left">${esc(k)}</td>` +
+          `<td>${full === null || full === undefined ? "—" : F.fmtGiB(full, 2)}</td>` +
+          `<td style="text-align:left">${esc(rule)}</td>` +
+          `<td>${F.fmtGiB(per, 3)}</td></tr>` };
+      });
+      // 合计行:全量 = 可推导行的全量之和(有 "—" 行时加 ≈);每卡 = weight_per_npu_gb
+      const fulls = rows.map((r) => r.full).filter((v) => v !== null && v !== undefined);
+      const hasMissing = fulls.length < rows.length;
+      const totalFull = fulls.reduce((a, b) => a + b, 0);
+      const src = dget(c, "weight_per_npu_source", null) || "weight_gb/TP";
+      const totalRow = `<tr class="total-row"><td style="text-align:left">合计</td>` +
+        `<td>${hasMissing ? "≈ " : ""}${F.fmtGiB(totalFull, 2)}</td>` +
+        `<td class="source-cell">${F.badgeHtml(src)}</td>` +
+        `<td>${F.fmtGiB(c.weight_per_npu_gb)}</td></tr>`;
+      host.innerHTML = head + rows.map((r) => r.html).join("") + totalRow +
+        `</tbody></table>`;
+    } else {
+      host.innerHTML = `<p class="hint">无组件分片数据,朴素口径 weight_gb/TP = ${F.fmtGiB(c.weight_per_npu_gb)}。</p>`;
+    }
+  }
+
+  KVC.structure = { render, renderWeightSplit };
 })(globalThis);

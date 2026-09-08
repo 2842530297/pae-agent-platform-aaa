@@ -64,29 +64,6 @@
       "运行时并发上限(每引擎)", { muted: true }));
 
     document.getElementById("kpi-tiles").innerHTML = tiles.join("");
-
-    // ---------- 预算链明细表 ----------
-    const rows = [];
-    const push = (name, val, note, source) => rows.push(
-      `<tr><td>${F.escapeHtml(name)}</td><td>${F.escapeHtml(note || "")}</td>` +
-      `<td>${F.escapeHtml(val)}</td><td class="source-cell">${source ? F.badgeHtml(source) : ""}</td></tr>`);
-    push("NPU HBM (每 die/rank)", F.fmtGiB(kv.npu_hbm_gb), "卡内单 die 口径(A3×2 die)");
-    push("− OS 预留", "−" + F.fmtGiB(c.os_reserved_gb), "");
-    push("= free HBM", F.fmtGiB(c.free_hbm_gb), "");
-    push("× gpu_memory_utilization", "×" + F.fmtNum(c.gpu_memory_utilization, 2), "");
-    push("= vLLM 预算", F.fmtGiB(c.vllm_budget_gb), "");
-    push("− 权重 (每 rank)", "−" + F.fmtGiB(c.weight_per_npu_gb),
-      dget(c, "weight_per_rank_split", null) ? "分片明细见「结构分解」" : "",
-      dget(c, "weight_per_npu_source", null));
-    push("− 峰值激活", "−" + F.fmtGiB(c.peak_activation_gb), "");
-    push("− non-torch (HCCL 等)", "−" + F.fmtGiB(c.non_torch_gb), "");
-    push("= 每 rank KV 预算", F.fmtGiB(c.budget_per_npu_gb), "");
-    push("= 可用 KV (clamp≥0)", F.fmtGiB(c.available_kv_gb), "per-rank,不 × TP");
-
-    document.getElementById("budget-chain").innerHTML =
-      `<h3>预算链(名义口径)</h3>` +
-      `<table class="data"><thead><tr><th>项目</th><th>说明</th><th>数值</th><th>口径来源</th></tr></thead>` +
-      `<tbody>${rows.join("")}</tbody></table>`;
   }
 
   function renderError() {
@@ -95,7 +72,6 @@
       "vLLM 口径并发", "admission 并发", "max_num_seqs"];
     for (const n of names) tiles.push(`<div class="kpi muted"><span class="kpi-label">${n}</span><span class="kpi-value">—</span></div>`);
     document.getElementById("kpi-tiles").innerHTML = tiles.join("");
-    document.getElementById("budget-chain").innerHTML = "";
   }
 
   KVC.kpi = { render, renderError };

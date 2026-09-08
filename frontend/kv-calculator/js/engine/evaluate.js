@@ -789,7 +789,15 @@
     }
     const dp = Math.floor(worldSize / tp);
     const isMoe = Boolean(profile.is_moe);
-    const ep = isMoe ? dp * tp : null;
+    let ep = null;
+    if (isMoe) {
+      // serving.ep 显式指定时用之(须整除 DP×TP);缺省保持引擎口径 dp×tp(golden 对拍兼容)
+      const epCfg = dget(serving, "ep", null);
+      ep = epCfg ? Math.trunc(epCfg) : dp * tp;
+      if (epCfg && (dp * tp) % ep !== 0) {
+        throw new Error(`EP=${ep} 必须整除 DP×TP=${dp * tp} (world_size=${worldSize})`);
+      }
+    }
     const label = `DP${dp}TP${tp}` + (isMoe ? `EP${ep}` : "");
     const combinations = [{ dp: dp, tp: tp, ep: ep, label: label }];
 

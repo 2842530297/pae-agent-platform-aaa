@@ -5,15 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KV Cache 容量计算器 · 昇腾 NPU</title>
 <link rel="stylesheet" href="assets/style.css">
-<script>
-(function () {
-  try {
-    var q = location.search || "";
-    var embed = /(?:\?|&)embed=1(?:&|$)/.test(q) || window !== window.top;
-    if (embed) document.documentElement.classList.add("pae-embed");
-  } catch (e) {}
-})();
-</script>
 </head>
 <body data-theme="auto">
 <header class="site-header">
@@ -37,11 +28,11 @@
       <h2>选择模型</h2>
       <div class="form-grid">
         <div class="field">
-          <label for="family-select">模型家族</label>
-          <select id="family-select" aria-label="选择模型家族"></select>
+          <label for="family-select">模型</label>
+          <select id="family-select" aria-label="选择模型"></select>
         </div>
         <div class="field span2">
-          <label for="model-select">具体模型</label>
+          <label for="model-select">模型选择</label>
           <select id="model-select" aria-label="选择具体模型"></select>
           <span class="derived" id="model-note"></span>
         </div>
@@ -80,12 +71,16 @@
     <div class="panel">
       <h2 class="visually-hidden">计算器结果</h2>
       <div id="kpi-tiles" class="kpi-tiles"></div>
-      <div id="budget-chain"></div>
     </div>
 
     <div class="panel">
-      <h2>显存预算瀑布</h2>
-      <div id="waterfall"></div>
+      <h2>权重分片</h2>
+      <div id="weight-split"></div>
+    </div>
+
+    <div class="panel">
+      <h2>KV Cache Memory 估算</h2>
+      <div id="kv-memory"></div>
     </div>
 
     <div class="panel">
@@ -94,13 +89,15 @@
     </div>
 
     <div class="panel">
-      <h2>并行组合对比</h2>
-      <div id="combos"></div>
+      <h2>结构分解</h2>
+      <div id="structure"></div>
     </div>
 
     <div class="panel">
-      <h2>结构分解</h2>
-      <div id="structure"></div>
+      <h2>Deploy Config
+        <button id="btn-copy-deploy" type="button" class="btn-secondary" style="margin-left:12px">复制</button>
+      </h2>
+      <div id="deploy-config"></div>
     </div>
   </section>
 </main>
@@ -124,10 +121,10 @@
 <script src="js/models.js"></script>
 <script src="js/format.js"></script>
 <script src="js/views/kpi.js"></script>
-<script src="js/views/waterfall.js"></script>
+<script src="js/views/kv_memory.js"></script>
 <script src="js/views/sweep_chart.js"></script>
-<script src="js/views/combos.js"></script>
 <script src="js/views/structure.js"></script>
+<script src="js/views/deploy_config.js"></script>
 <script src="js/app.js"></script>
 <script src="../query/memory.js"></script>
 </body>

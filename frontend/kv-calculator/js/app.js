@@ -18,22 +18,21 @@
 
   // ---------- 表单字段定义 ----------
   const BASIC_FIELDS = [
-    { key: "model", label: "模型名称", type: "text", span2: true },
     { key: "quantization", label: "量化格式", type: "select", options: QUANT_OPTIONS },
-    { key: "device_type", label: "设备类型", type: "select", options: ["a2", "a3", "Atlas 800I A3", "a5", "950PR", "950DT", "a5-dt"] },
+    { key: "device_type", label: "设备类型", type: "select", options: ["A2", "A3", "950PR", "950DT"] },
     { key: "num_npus", label: "NPU 卡数", type: "number", min: 1, step: 1 },
     { key: "input_len", label: "输入长度 (tokens)", type: "number", min: 1, step: 1 },
     { key: "output_len", label: "输出长度 (tokens)", type: "number", min: 0, step: 1 },
   ];
   const SERVING_FIELDS = [
-    { key: "tp", label: "TP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
+    { key: "tp", label: "TP+EP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
+    { key: "dp", label: "DP", type: "ro", optional: "= world ÷ TP" },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1, optional: "空=按 config/seq 回退" },
     { key: "max_num_seqs", label: "max_num_seqs", type: "number", step: 1, optional: "空=defaults(128)" },
     { key: "max_num_batched_tokens", label: "max_num_batched_tokens", type: "number", step: 1, optional: "空=defaults" },
     { key: "gpu_memory_utilization", label: "gpu_memory_utilization", type: "number", min: 0.1, max: 0.99, step: 0.01 },
     { key: "block_size", label: "block_size (V4)", type: "number", step: 1, optional: "空=缺省(V4→32)" },
     { key: "num_speculative_tokens", label: "MTP spec tokens", type: "number", min: 0, step: 1, optional: "0=不启用" },
-    { key: "pipeline_parallel_size", label: "pipeline_parallel_size", type: "number", min: 1, step: 1, optional: "空=1" },
     { key: "prefix_caching", label: "prefix caching", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
     { key: "async_scheduling", label: "async scheduling", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
     { key: "enable_sparse_sfa_c8", label: "DSA sfa_c8", type: "check" },
@@ -52,22 +51,33 @@
   function el(id) { return document.getElementById(id); }
   function fieldHtml(f) {
     const span = f.span2 ? " span2" : "";
+    const sub = f.optional ? `<span class="derived">${F.escapeHtml(f.optional)}</span>`
+      : (f.derived ? `<span class="derived" id="d-${f.derived}"></span>` : "");
+    if (f.type === "check") {
+      // 勾选行:框与文字内联、垂直居中;不设顶部 label,整行可点
+      return `<div class="field check-field${span}" id="fw-${f.key}">` +
+        `<label class="check-row" for="f-${f.key}"><input type="checkbox" id="f-${f.key}">` +
+        `<span>${F.escapeHtml(f.label)}</span></label>${sub}</div>`;
+    }
     let input;
     if (f.type === "select") {
-      input = `<select id="f-${f.key}">` + f.options.map((o) => `<option value="${F.escapeAttr(o)}">${F.escapeHtml(o)}</option>`).join("") + `</select>`;
+      input = `<select id="f-${f.key}">` + f.options.map((o) => {
+        const v = typeof o === "object" ? o.value : o;
+        const l = typeof o === "object" ? o.label : o;
+        return `<option value="${F.escapeAttr(v)}">${F.escapeHtml(l)}</option>`;
+      }).join("") + `</select>`;
+    } else if (f.type === "ro") {
+      // 只读派生值(如 DP = world ÷ TP),由 updateDerived 填充
+      input = `<input type="number" id="f-${f.key}" disabled title="派生值,由 卡数 ÷ TP 自动计算">`;
     } else if (f.type === "tri") {
       input = `<select id="f-${f.key}">` + f.triLabels.map((l, i) => `<option value="${i}">${F.escapeHtml(l)}</option>`).join("") + `</select>`;
-    } else if (f.type === "check") {
-      input = `<input type="checkbox" id="f-${f.key}">`;
     } else {
       input = `<input type="${f.type === "number" ? "number" : "text"}" id="f-${f.key}"` +
         (f.min !== undefined ? ` min="${f.min}"` : "") +
         (f.max !== undefined ? ` max="${f.max}"` : "") +
         (f.step !== undefined ? ` step="${f.step}"` : "") + `>`;
     }
-    const sub = f.optional ? `<span class="derived">${F.escapeHtml(f.optional)}</span>`
-      : (f.derived ? `<span class="derived" id="d-${f.derived}"></span>` : "");
-    return `<div class="field${span}"><label for="f-${f.key}">${F.escapeHtml(f.label)}</label>${input}${sub}</div>`;
+    return `<div class="field${span}" id="fw-${f.key}"><label for="f-${f.key}">${F.escapeHtml(f.label)}</label>${input}${sub}</div>`;
   }
 
   function buildForm() {
@@ -128,16 +138,21 @@
   }
 
   // ---------- 表单 ↔ input ----------
+  // 存储的设备串(a2/a5/…)规范化为下拉显示值(A2/A3/950PR/950DT)
+  function deviceDisplay(v) {
+    const key = (KVC.device.deviceHbmKey(v || "a2") || "a2").toLowerCase();
+    return { "a2": "A2", "a3": "A3", "a5": "950PR", "a5-dt": "950DT" }[key] || "A2";
+  }
+
   function fillFormFromModel() {
     const m = state.currentModel;
     if (!m) return;
     const d = m.defaults || {};
     const serving = d.serving || {};
-    // 引擎查表用名:compute_name(R1→V3 等,架构相同者映射到命中参数表/override 的名字)
-    el("f-model").value = m.compute_name || m.name;
+    // 引擎查表名(compute_name)随选择走,不再暴露可编辑的模型名称字段
     el("f-quantization").value = QUANT_OPTIONS.includes(m.quantization_default)
       ? m.quantization_default : QUANT_OPTIONS[0];
-    el("f-device_type").value = d.device_type || "a2";
+    el("f-device_type").value = deviceDisplay(d.device_type);
     el("f-num_npus").value = d.num_npus !== undefined && d.num_npus !== null ? d.num_npus : "";
     el("f-input_len").value = d.input_len !== undefined && d.input_len !== null ? d.input_len : "";
     el("f-output_len").value = d.output_len !== undefined && d.output_len !== null ? d.output_len : "";
@@ -167,7 +182,7 @@
     const baseServing = base.serving || {};
     const serving = Object.assign({}, baseServing);
     // 数值字段:非空覆盖,空=删键(走引擎回退链)
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "pipeline_parallel_size"]) {
+    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size"]) {
       const v = numFromForm(k);
       if (v !== null) serving[k] = v;
       else delete serving[k];
@@ -176,6 +191,9 @@
     if (tp !== null) serving.tp = Math.trunc(tp);
     const spec = numFromForm("num_speculative_tokens");
     serving.num_speculative_tokens = spec !== null ? Math.trunc(spec) : 0;
+    // EP 恒等于 TP(TP+EP 单字段表达),MoE 恒发 --enable-expert-parallel
+    serving.ep = Math.trunc(serving.tp || 1);
+    serving.enable_expert_parallel = true;   // 仅 Deploy Config 消费,引擎忽略
     // 三态:默认=模型参考默认(保留 base 值)
     const prefixSel = el("f-prefix_caching").value;
     const asyncSel = el("f-async_scheduling").value;
@@ -186,7 +204,8 @@
     else if (asyncSel === "2") serving.async_scheduling = false;
 
     return {
-      model: el("f-model").value.trim(),
+      // 模型名来自所选模型的 compute_name(R1→V3 等架构相同者映射到命中参数表/override 的名字)
+      model: (m && (m.compute_name || m.name)) || "",
       quantization: el("f-quantization").value,
       device_type: el("f-device_type").value,
       num_npus: numFromForm("num_npus"),
@@ -220,8 +239,39 @@
     requestAnimationFrame(() => { rafPending = false; recompute(); });
   }
 
+  /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:按 config 判定显隐。 */
+  function isDsaConfig() {
+    const raw = state.customConfig !== null ? state.customConfig
+      : (state.currentModel && state.currentModel.model_config);
+    if (!raw) return false;
+    let inner = KVC.profile.unwrapModelConfig(raw);
+    for (const nest of ["text_config", "llm_config", "language_config"]) {
+      if (typeof (inner || {})[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
+    }
+    if (!inner || typeof inner !== "object") return false;
+    const hasV4 = Array.isArray(inner.compress_ratios) && inner.compress_ratios.length > 0;
+    return Boolean(inner.index_topk) && !hasV4;
+  }
+
+  /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:
+   *  非 DSA 模型保持可见但禁用置灰(不可勾选),并清掉遗留勾选状态。 */
+  function updateC8Availability() {
+    const dsa = isDsaConfig();
+    for (const k of ["enable_sparse_sfa_c8", "enable_sparse_li_c8"]) {
+      const node = el("f-" + k);
+      const w = el("fw-" + k);
+      if (node) {
+        node.disabled = !dsa;
+        if (!dsa) node.checked = false;
+        node.title = dsa ? "" : "仅 DSA 架构(GLM-5.x / DeepSeek-V3.2)生效";
+      }
+      if (w) w.classList.toggle("is-disabled", !dsa);
+    }
+  }
+
   function recompute() {
     updateDerived();
+    updateC8Availability();
     const input = buildEffInput();
     const overrides = {};
     const defaultsOv = buildDefaultsOverride();
@@ -234,28 +284,22 @@
     }
     state.result = result;
     state.error = error;
+    KVC.deployConfig.render(input);   // 错误时也展示(记录本次尝试的配置)
     if (error) {
       el("error-bar").hidden = false;
       el("error-bar").textContent = "计算失败:" + error;
       KVC.kpi.renderError();
-      for (const v of ["waterfall", "sweep-chart", "combos", "structure"]) el(v).innerHTML = "";
+      for (const v of ["weight-split", "kv-memory", "sweep-chart", "structure"]) el(v).innerHTML = "";
       el("branch-chips").hidden = true;
     } else {
       el("error-bar").hidden = true;
       renderChips(result, input);
       KVC.kpi.render(result);
-      KVC.waterfall.render(result);
+      KVC.structure.renderWeightSplit(result);
+      KVC.kvMemory.render(result);
       KVC.sweepChart.render(result);
-      KVC.combos.render(result, input, recomputeWithTp);
       KVC.structure.render(result);
     }
-  }
-
-  /** 组合对比用:以指定 TP 重算(其他表单状态不变)。 */
-  function recomputeWithTp(tp) {
-    const input = buildEffInput();
-    input.serving.tp = Math.trunc(tp);
-    return KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)));
   }
 
   function updateDerived() {
@@ -263,17 +307,20 @@
     const device = el("f-device_type").value;
     const tp = numFromForm("tp");
     const node = el("d-derivedWorld");
-    if (!node) return;
-    if (npus === null || npus <= 0) { node.textContent = ""; return; }
-    try {
-      const topo = D.resolveWorldSize(Math.trunc(npus), device);
-      let txt = `world=${topo.world_size}`;
-      if (tp && topo.world_size % Math.trunc(tp) === 0) {
-        const dp = Math.floor(topo.world_size / Math.trunc(tp));
-        txt += ` → DP${dp}`;
-      }
-      node.textContent = txt;
-    } catch (e) { node.textContent = ""; }
+    const dpNode = el("f-dp");
+    let dp = null;
+    if (npus !== null && npus > 0) {
+      try {
+        const topo = D.resolveWorldSize(Math.trunc(npus), device);
+        if (node) node.textContent = `world=${topo.world_size}`;
+        if (tp && topo.world_size % Math.trunc(tp) === 0) {
+          dp = Math.floor(topo.world_size / Math.trunc(tp));
+        }
+      } catch (e) { if (node) node.textContent = ""; }
+    } else if (node) {
+      node.textContent = "";
+    }
+    if (dpNode) dpNode.value = (dp !== null && Number.isFinite(dp)) ? dp : "";
   }
 
   function renderChips(kv, input) {
@@ -347,6 +394,7 @@
     return false;
   }
 
+  /** 壳 postMessage(pae-memory-init)转发:按 Profiling 摘要预填表单。 */
   function applyProfiling(msg) {
     if (!msg || typeof msg !== "object") return;
     state.profiling = {
@@ -404,11 +452,7 @@
     onModelChange();
   }
 
-  KVC.app = {
-    state, init, recompute, recomputeWithTp, buildEffInput,
-    selectModel: onModelChange, selectByName, applyProfiling,
-  };
+  KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange, selectByName, applyProfiling };
 })(globalThis);
 
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => KVC.app.init());
-else KVC.app.init();
+document.addEventListener("DOMContentLoaded", () => KVC.app.init());

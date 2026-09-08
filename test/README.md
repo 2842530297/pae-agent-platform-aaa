@@ -1,6 +1,6 @@
 # 测试
 
-仓库全部自动化测试集中在本目录。应用源码仍在 `frontend/static/`，本目录只放 runner 与 fixture。
+仓库全部自动化测试集中在本目录。应用源码仍在 `frontend/`，本目录只放 runner 与 fixture。
 
 ```
 test/
@@ -43,4 +43,4 @@ node test/workload-analysis/accept-smoke.js
 node test/kv-calculator/golden.mjs --src /path/to/kv-cache-analyse
 ```
 
-`frontend/static/kv-calculator` 的 `npm test` 会转发到 `test/kv-calculator/unit.mjs`。
+`frontend/kv-calculator` 的 `npm test` 会转发到 `test/kv-calculator/unit.mjs`。

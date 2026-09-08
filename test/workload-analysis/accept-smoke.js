@@ -15,7 +15,7 @@ const path = require('path');
 
 const PORT = 9337;
 const REPO = path.join(__dirname, '..', '..');
-const PAGE = path.join(REPO, 'frontend', 'static', 'workload-analysis', 'index.html');
+const PAGE = path.join(REPO, 'frontend', 'workload-analysis', 'index.html');
 const FILE_URL = 'file://' + PAGE.replace(/\\/g, '/');
 function resolveChrome() {
   if (process.env.CHROME) return process.env.CHROME;

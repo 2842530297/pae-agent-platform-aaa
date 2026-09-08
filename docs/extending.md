@@ -19,15 +19,15 @@
 
 ## 构建与刷新
 
-改 `frontend/static/agent/src` 后必须重新打包装进浏览器：
+改 `frontend/agent/src` 后必须重新打包装进浏览器：
 
 ```bash
-cd frontend/static/agent
+cd frontend/agent
 npm install
 npm run build
 ```
 
-产物：`frontend/static/agent/dist/agent.bundle.js`。只改 `skills/` 或静态页 JS 时，刷新浏览器即可被 Discovery / hash 缓存看到。
+产物：`frontend/agent/dist/agent.bundle.js`。只改 `skills/` 或静态页 JS 时，刷新浏览器即可被 Discovery / hash 缓存看到。
 
 Docker 前端挂了 `./frontend` 和 `./skills`：
 
@@ -91,21 +91,21 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 **负载查询（`profiling-query`）**
 
 1. catalog：`handler: "local"`，`tools` 列出查询名，`hint` 为 `#workload-analysis`
-2. 函数写在 `frontend/static/workload-analysis/js/query.js`，挂到 `PA.query`
+2. 函数写在 `frontend/workload-analysis/js/query.js`，挂到 `PA.query`
 3. `makeTools()` 同名 `tool()`，`isEnabled: skillDeclares("该名字")`
 4. `SKILL.md` 写明快照不够时才调 tool
 
 **显存计算（`kv-calculator`）**
 
 1. catalog：`tools` 含 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`），`hint` 为 `#kv-calculator`
-2. 页在 `frontend/static/kv-calculator/`，公式与模型 config 离线内置
+2. 页在 `frontend/kv-calculator/`，公式与模型 config 离线内置
 3. 页内 `PA.memory`（`get_context` / `estimate`）。助手读 `#frame-kv`，先 `paeEnsureKv()`
 4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编
 5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-profiling` → `pae-memory-init`
 
 ### 助手文案
 
-`frontend/static/agent/src/main.js`：
+`frontend/agent/src/main.js`：
 
 - `SYSTEM`：能力列表（当前写死两项）
 - `systemWithSnap()`：按 `window.paePage()` 给当前页一句（该激活哪个 Skill、不要编造什么）
@@ -120,7 +120,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 ```
 模型 tool_call
-  → frontend/static/agent/src/main.js   白名单 tool()
+  → frontend/agent/src/main.js   白名单 tool()
        → PA.query.*     #frame-workload，本地 CSV 聚合
        → PA.memory.*    #frame-kv，页内 KVC.evaluate
        → 或 skill_detect / read_skill_file
@@ -130,7 +130,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 ### 查询函数（Profiling 一类）
 
-文件：`frontend/static/workload-analysis/js/query.js`。
+文件：`frontend/workload-analysis/js/query.js`。
 
 1. 纯函数，入参小，返回可 JSON 序列化的聚合结果（控制体积，参考现有 `clip` / 上限）
 2. 挂到导出对象，并在 `withState(st)` 里同样暴露，便于单测
@@ -145,11 +145,11 @@ document.getElementById('frame-workload').contentWindow.PA.query
 
 新查询页若不用这个 iframe，在助手里增加对应读取（类似 `queryApi()` / `memoryApi()`），不要把数据发到 backend。
 
-显存公式改在 `frontend/static/kv-calculator/js/engine/`，改完跑 `node test/kv-calculator/unit.mjs`。
+显存公式改在 `frontend/kv-calculator/js/engine/`，改完跑 `node test/kv-calculator/unit.mjs`。
 
 ### 模型可见的 tool
 
-文件：`frontend/static/agent/src/main.js` 的 `makeTools()`。
+文件：`frontend/agent/src/main.js` 的 `makeTools()`。
 
 ```js
 tool({
@@ -190,20 +190,20 @@ tool({
 
 三列壳：左导航、中间 hash 主区、右侧助手。页面 id 即 hash（`#my-page`），并等于 `window.paePage()`。
 
-Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<script>`**。结构写在 `index.html`，行为写在 `shell.js`。不要把导航或懒加载塞进 `index.html` 的 script。`app.py` 的 `HEAD` 加载 `shell.js`、`md.js`、`agent.bundle.js`（带内容 hash）。
+Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<script>`**。结构写在 `index.html`，行为写在 `shell.js`。不要把导航或懒加载塞进 `index.html` 的 script。`app.py` 的 `HEAD` 加载 `shell.js`、`md.js`、`agent.bundle.js`（带内容 hash）。
 
 `shell.js` 只认 `PAGES` 里的 id；未知 hash 回到 `home`。新页这几处必须一致：`PAGES` 键、`data-page`、`id="nav-<id>"`、`id="view-<id>"`、侧栏 `href="#<id>"`。
 
 ### 必改文件
 
-**`frontend/static/shell/index.html`**
+**`frontend/shell/index.html`**
 
 1. 侧栏：`<a class="nav-btn" id="nav-<id>" href="#<id>">标题</a>`
 2. 工作台卡片：`.home-grid` 里加 `href="#<id>"` 的 `home-card`
 3. 主区：`<section id="view-<id>" class="view" data-page="<id>" hidden>…</section>`
 4. 工作台文案与能力列表一致
 
-**`frontend/static/shell/shell.js`**
+**`frontend/shell/shell.js`**
 
 1. `PAGES` 增加 `<id>: { title: '标题' }`
 2. `markNav` 的 id 数组加上新页
@@ -221,7 +221,7 @@ Gradio 从 `frontend/static/shell/index.html` 抽出 `<body>` 再**去掉其中�
 
 ### 独立静态页（参考负载分析 / 显存计算）
 
-1. 文件放到 `frontend/static/<app>/`，入口 `index.html`
+1. 文件放到 `frontend/<app>/`，入口 `index.html`
 2. `create_app()`：`app.mount("/<app>", StaticFiles(..., html=True), name="<app>")`，并加入 `StaticCache`
 3. 壳 iframe：`src = '/<app>/?embed=1'`（需要主题则 `postMessage` `pae-theme`）
 4. `html=True` 的目录 URL 要带尾斜杠

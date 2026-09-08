@@ -17,7 +17,7 @@
 
 var fs = require('fs');
 var path = require('path');
-var APP = path.join(__dirname, '..', '..', 'frontend', 'static', 'workload-analysis');
+var APP = path.join(__dirname, '..', '..', 'frontend', 'workload-analysis');
 function req(rel) { return require(path.join(APP, rel)); }
 var util = req('js/util.js');
 var csv = req('js/csv.js');

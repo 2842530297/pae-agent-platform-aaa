@@ -57,8 +57,8 @@ docker compose up -d --build
 - 架构：`docs/architecture.md`（两项能力都在浏览器本地算，助手只调白名单 tool）
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/catalog.json`
-- 负载分析：`frontend/static/workload-analysis/`
-- 分析助手：`frontend/static/agent/` → `npm run build` → `dist/agent.bundle.js`
-- 显存页：`frontend/static/kv-calculator/`（挂到 `/kv-calculator/`）
-- 平台壳：`frontend/static/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）
+- 负载分析：`frontend/workload-analysis/`
+- 分析助手：`frontend/agent/` → `npm run build` → `dist/agent.bundle.js`
+- 显存页：`frontend/kv-calculator/`（挂到 `/kv-calculator/`）
+- 平台壳：`frontend/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）
 - 测试：`test/`（`bash test/run.sh` 或见 `test/README.md`）

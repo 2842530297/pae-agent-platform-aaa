@@ -188,7 +188,7 @@ js/
   main.js          应用编排 + 浏览器自启动
 ```
 
-助手源码与产物在 **`frontend/static/agent/`**（`npm run build` → `dist/agent.bundle.js`），不在本目录。
+助手源码与产物在 **`frontend/agent/`**（`npm run build` → `dist/agent.bundle.js`），不在本目录。
 
 ```
 probe.js / probe-report.*   阶段 0 样本校准（本目录）

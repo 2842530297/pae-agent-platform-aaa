@@ -13,5 +13,5 @@ outputs/
 .env
 /性能Agent(1).tar
 kv-cache-size-calculator.zip
-frontend/static/agent/node_modules/
-frontend/static/agent/package-lock.json
+frontend/agent/node_modules/
+frontend/agent/package-lock.json

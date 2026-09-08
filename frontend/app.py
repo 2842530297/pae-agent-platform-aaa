@@ -29,10 +29,10 @@ from frontend.static_cache import (
 )
 
 FRONT = Path(__file__).resolve().parent
-SHELL = FRONT / "static" / "shell"
-WORKLOAD = FRONT / "static" / "workload-analysis"
-KVAPP = FRONT / "static" / "kv-calculator"
-AGENT = FRONT / "static" / "agent"
+SHELL = FRONT / "shell"
+WORKLOAD = FRONT / "workload-analysis"
+KVAPP = FRONT / "kv-calculator"
+AGENT = FRONT / "agent"
 SKILLS = ROOT / "skills"
 
 # Cached iframe src from older shells.
@@ -145,7 +145,7 @@ def _shell_inner() -> str:
     text = (SHELL / "index.html").read_text(encoding="utf-8")
     match = re.search(r"<body[^>]*>([\s\S]*)</body>", text, re.I)
     if not match:
-        raise RuntimeError("frontend/static/shell/index.html missing <body>")
+        raise RuntimeError("frontend/shell/index.html missing <body>")
     return re.sub(r"<script\b[\s\S]*?</script>", "", match.group(1), flags=re.I).strip()
 
 

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.join(here, "..", "..", "frontend", "static", "kv-calculator");
+const root = path.join(here, "..", "..", "frontend", "kv-calculator");
 const fixtureRoot = here;
 const load = (rel) => require(path.join(root, rel));
 

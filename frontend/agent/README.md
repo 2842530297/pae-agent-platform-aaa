@@ -5,12 +5,12 @@
 ## 构建
 
 ```bash
-cd frontend/static/agent
+cd frontend/agent
 npm install
 npm run build
 ```
 
-产物：`frontend/static/agent/dist/agent.bundle.js`。对话 Markdown 渲染为同目录 `md.js`。
+产物：`frontend/agent/dist/agent.bundle.js`。对话 Markdown 渲染为同目录 `md.js`。
 
 ## 运行时
 
@@ -27,4 +27,4 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 
 解析只在浏览器本地完成（白名单 `tool()` → `PA.query` / `PA.memory`）。无 `skill_run`。
 
-架构见 [docs/architecture.md](../../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../../docs/extending.md)。
+架构见 [docs/architecture.md](../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../docs/extending.md)。

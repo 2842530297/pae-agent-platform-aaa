@@ -22,7 +22,7 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 
 ## 三列壳
 
-`frontend/static/shell/` 是唯一的页面骨架。左侧 hash 导航，中间主区懒加载 iframe，右侧助手常驻，切页不卸载。
+`frontend/shell/` 是唯一的页面骨架。左侧 hash 导航，中间主区懒加载 iframe，右侧助手常驻，切页不卸载。
 
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
@@ -38,8 +38,8 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 | 侧栏 hash | 页面目录 | iframe | 页内 API | Skill |
 |-----------|----------|--------|----------|-------|
 | `#home` | （工作台卡片） | — | — | — |
-| `#workload-analysis` | `frontend/static/workload-analysis/` | `#frame-workload` | `PA.query` | `profiling-query` |
-| `#kv-calculator` | `frontend/static/kv-calculator/` | `#frame-kv` | `PA.memory` | `kv-calculator` |
+| `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `PA.query` | `profiling-query` |
+| `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `PA.memory` | `kv-calculator` |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
@@ -78,7 +78,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 ## 工具怎么调用
 
-工具分两层，都在 `frontend/static/agent/src/main.js` 的 `makeTools()` 里注册：
+工具分两层，都在 `frontend/agent/src/main.js` 的 `makeTools()` 里注册：
 
 | 层 | 谁调用 | 做什么 |
 |----|--------|--------|
@@ -152,16 +152,16 @@ backend/                           :8000 密钥 + 转发
 frontend/app.py                      :3000 Gradio 壳 + 静态挂载 + 对话代理
 frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
-frontend/static/shell/               三列壳与 postMessage 总线
-frontend/static/agent/               助手（src/ → npm run build → dist/agent.bundle.js）
-frontend/static/workload-analysis/   PA.query（运行时无 Node）
-frontend/static/kv-calculator/       PA.memory（运行时无 Node，config 已内置）
+frontend/shell/                      三列壳与 postMessage 总线
+frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
+frontend/workload-analysis/          PA.query（运行时无 Node）
+frontend/kv-calculator/              PA.memory（运行时无 Node，config 已内置）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试
 ```
 
-改 `frontend/static/agent/src` 后必须 `cd frontend/static/agent && npm run build`。测试入口见 [../test/README.md](../test/README.md)。
+改 `frontend/agent/src` 后必须 `cd frontend/agent && npm run build`。测试入口见 [../test/README.md](../test/README.md)。
 
 ## 约束
 

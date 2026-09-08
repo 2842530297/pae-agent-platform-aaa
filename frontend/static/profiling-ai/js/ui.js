@@ -186,6 +186,10 @@ function () {
     var css = getComputedStyle(document.documentElement).getPropertyValue('--' + v).trim();
     return css || '#6e8296';
   }
+  function themeColor(name, fallback) {
+    var css = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return css || fallback;
+  }
   /** 模型展开表第 j 层类型（1 起），未命中返回 null */
   function modelLayerType(model, j) {
     if (model && model._expanded && model._expanded[j]) return model._expanded[j].type;
@@ -1150,7 +1154,7 @@ function () {
       cvs.width = cW; cvs.height = 30;
       var cx2 = cvs.getContext('2d');
       cx2.clearRect(0, 0, cW, 30);
-      cx2.fillStyle = 'rgba(140,160,180,.55)';
+      cx2.fillStyle = themeColor('--canvas-muted', 'rgba(140,160,180,.55)');
       cx2.font = '12px sans-serif';
       cx2.textAlign = 'center';
       cx2.fillText(seg ? '解析算子明细中…' : '该卡数据不可用', cW / 2, 20);
@@ -1227,7 +1231,7 @@ function () {
           var uv = best.v > 1 ? best.v / 100 : best.v;
           uv = Math.min(1, Math.max(0, uv));
           cx.globalAlpha = .28 + .72 * uv;
-          cx.fillStyle = '#37e0c3';
+          cx.fillStyle = themeColor('--util-bar', '#37e0c3');
           cx.fillRect(xx, utilYs, Math.max(1.4, ww), utilH);
           cx.globalAlpha = 1;
           k._ur = best;
@@ -1237,7 +1241,7 @@ function () {
     });
     // 空态
     if (!kerns.length) {
-      cx.fillStyle = 'rgba(140,160,180,.5)';
+      cx.fillStyle = themeColor('--canvas-muted', 'rgba(140,160,180,.5)');
       cx.font = '12px sans-serif';
       cx.textAlign = 'center';
       cx.fillText('该范围内无算子行', W / 2, Hpx / 2);
@@ -1248,7 +1252,8 @@ function () {
     var ax = axis.getContext('2d');
     ax.setTransform(dpr, 0, 0, dpr, 0, 0);
     ax.clearRect(0, 0, W, 18);
-    ax.strokeStyle = '#2d4054'; ax.fillStyle = '#9fb2c3';
+    ax.strokeStyle = themeColor('--canvas-axis', '#2d4054');
+    ax.fillStyle = themeColor('--canvas-axis-text', '#9fb2c3');
     ax.font = '10px Cascadia Mono, Consolas, monospace';
     var nTick = Math.max(2, Math.floor(W / 130));
     for (var ti = 0; ti <= nTick; ti++) {
@@ -1880,6 +1885,9 @@ function () {
     $('tblFilterX').onclick = function () { $('tblFilter').value = ''; filtApply(); };
     attachBandEvents();
     window.addEventListener('resize', function () {
+      if (vm && sel) renderBand();
+    });
+    window.addEventListener('pae-theme-change', function () {
       if (vm && sel) renderBand();
     });
     // store 事件透传

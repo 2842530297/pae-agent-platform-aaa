@@ -567,14 +567,14 @@ function (root) {
     st.id = 'pae-chat-input-style';
     st.textContent = [
       '#chatMount .pae-chat-form textarea:placeholder-shown {',
-      '  color:#8fa4b8!important;-webkit-text-fill-color:#8fa4b8!important;',
+      '  color:var(--placeholder)!important;-webkit-text-fill-color:var(--placeholder)!important;',
       '}',
       '#chatMount .pae-chat-form textarea:not(:placeholder-shown) {',
-      '  color:#e8f2ff!important;-webkit-text-fill-color:#e8f2ff!important;',
+      '  color:var(--input-fg)!important;-webkit-text-fill-color:var(--input-fg)!important;',
       '}',
       '#chatMount .pae-chat-form textarea::placeholder,',
       '#chatMount .pae-chat-form textarea::-webkit-input-placeholder {',
-      '  color:#8fa4b8!important;opacity:1!important;-webkit-text-fill-color:#8fa4b8!important;',
+      '  color:var(--placeholder)!important;opacity:1!important;-webkit-text-fill-color:var(--placeholder)!important;',
       '}'
     ].join('\n');
     document.head.appendChild(st);

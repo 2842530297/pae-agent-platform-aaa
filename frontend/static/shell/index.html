@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="pae-theme-light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,6 +8,10 @@
 <script>
 (function () {
   try {
+    var t = localStorage.getItem('paeTheme');
+    var dark = t === 'dark';
+    document.documentElement.classList.add(dark ? 'pae-theme-dark' : 'pae-theme-light');
+    document.documentElement.classList.toggle('dark', dark);
     if (localStorage.getItem('paeNavCollapsed') === '1') {
       document.documentElement.classList.add('nav-collapsed');
     }
@@ -18,7 +22,9 @@
     if (cw >= 240 && cw <= 900) {
       document.documentElement.style.setProperty('--chat-w', cw + 'px');
     }
-  } catch (e) {}
+  } catch (e) {
+    document.documentElement.classList.add('pae-theme-light');
+  }
 })();
 </script>
 </head>
@@ -44,6 +50,7 @@
     <button id="btnNavToggle" type="button" title="隐藏侧栏" aria-controls="pae-nav" aria-expanded="true"><span class="nav-toggle-ic" aria-hidden="true"></span></button>
     <div class="logo"><span class="ic">昇</span><span id="topTitle">工作台</span></div>
     <div class="tb-right">
+      <button id="btnThemeToggle" type="button" title="切换到深色主题" aria-label="切换主题"><span class="theme-toggle-ic" aria-hidden="true"></span><span class="theme-toggle-label">浅色</span></button>
       <button id="btnChatToggle" type="button" title="隐藏分析助手" aria-controls="chat" aria-expanded="true">分析助手</button>
     </div>
   </header>

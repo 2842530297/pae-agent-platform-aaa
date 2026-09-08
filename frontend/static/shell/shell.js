@@ -37,6 +37,50 @@
   window.paePage = function () { return current; };
   window.paeReadSid();
 
+  function applyTheme(theme) {
+    var root = document.documentElement;
+    var dark = theme === 'dark';
+    root.classList.remove('pae-theme-light', 'pae-theme-dark');
+    root.classList.add(dark ? 'pae-theme-dark' : 'pae-theme-light');
+    root.classList.toggle('dark', dark);
+    if (document.body) document.body.classList.toggle('dark', dark);
+    try { localStorage.setItem('paeTheme', dark ? 'dark' : 'light'); } catch (e) {}
+    try {
+      var frame = document.getElementById('frame-profiling');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
+      }
+    } catch (e) {}
+  }
+
+  (function initTheme() {
+    try {
+      var t = localStorage.getItem('paeTheme');
+      applyTheme(t === 'dark' ? 'dark' : 'light');
+    } catch (e) {
+      applyTheme('light');
+    }
+  })();
+
+  function themeToggle() {
+    var btn = document.getElementById('btnThemeToggle');
+    if (!btn || btn.getAttribute('data-pae-bound')) return;
+    btn.setAttribute('data-pae-bound', '1');
+    function sync() {
+      var dark = document.documentElement.classList.contains('pae-theme-dark');
+      btn.title = dark ? '切换到浅色主题' : '切换到深色主题';
+      btn.setAttribute('aria-label', btn.title);
+      btn.classList.toggle('is-dark', dark);
+      var label = btn.querySelector('.theme-toggle-label');
+      if (label) label.textContent = dark ? '深色' : '浅色';
+    }
+    btn.addEventListener('click', function () {
+      applyTheme(document.documentElement.classList.contains('pae-theme-dark') ? 'light' : 'dark');
+      sync();
+    });
+    sync();
+  }
+
   function pageFromHash() {
     var h = (location.hash || '#home').replace(/^#/, '');
     if (PAGES[h]) return h;
@@ -61,12 +105,26 @@
     });
   }
 
+  function currentTheme() {
+    return document.documentElement.classList.contains('pae-theme-dark') ? 'dark' : 'light';
+  }
+
   function ensureProfiling() {
-    if (loaded.profiling) return;
     var frame = document.getElementById('frame-profiling');
     if (!frame) return;
-    frame.src = '/profiling-ai/?embed=1';
-    loaded.profiling = true;
+    if (!loaded.profiling) {
+      frame.addEventListener('load', function () {
+        try {
+          frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+        } catch (e) {}
+      });
+      frame.src = '/profiling-ai/?embed=1&theme=' + currentTheme();
+      loaded.profiling = true;
+      return;
+    }
+    try {
+      frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+    } catch (e) {}
   }
 
   function setKvSrc(url) {
@@ -240,6 +298,7 @@
     window.__paeShellBooted = true;
     bindKvProxy();
     navToggle();
+    themeToggle();
     chatResize();
     go(pageFromHash(), false);
     return true;

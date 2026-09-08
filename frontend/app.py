@@ -39,21 +39,27 @@ HEAD = """
 <link rel="stylesheet" href="/shell/shell.css">
 <style>
 html, body {
-  background:#070b14!important;
-  color:#d7e2ec!important;
+  background:var(--page-bg)!important;
+  color:var(--fg)!important;
 }
 .gradio-container, .gradio-container .prose {
-  color:#d7e2ec!important;
+  color:var(--fg)!important;
 }
 </style>
 <script>
 (function () {
   try {
+    var t = localStorage.getItem('paeTheme');
+    var dark = t === 'dark';
+    document.documentElement.classList.add(dark ? 'pae-theme-dark' : 'pae-theme-light');
+    document.documentElement.classList.toggle('dark', dark);
     if (localStorage.getItem('paeNavCollapsed') === '1') document.documentElement.classList.add('nav-collapsed');
     if (localStorage.getItem('paeChatCollapsed') === '1') document.documentElement.classList.add('chat-collapsed');
     var cw = parseInt(localStorage.getItem('paeChatW'), 10);
     if (cw >= 240 && cw <= 900) document.documentElement.style.setProperty('--chat-w', cw + 'px');
-  } catch (e) {}
+  } catch (e) {
+    document.documentElement.classList.add('pae-theme-light');
+  }
 })();
 </script>
 <script src="/shell/shell.js" defer></script>
@@ -70,16 +76,16 @@ footer, .footer, .built-with { display: none !important; }
   height: 100dvh !important;
   padding: 0 !important;
   margin: 0 !important;
-  background: #070b14 !important;
-  --body-text-color: #d7e2ec !important;
-  color: #d7e2ec !important;
+  background: var(--page-bg) !important;
+  --body-text-color: var(--fg) !important;
+  color: var(--fg) !important;
 }
 .gradio-container .prose #pae-html,
 .gradio-container .prose #pae-html #pae-shell,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md * {
-  color: #d7e2ec !important;
+  color: var(--fg) !important;
 }
 .gradio-container .prose #pae-html #pae-shell #topTitle,
 .gradio-container .prose #pae-html #pae-shell .chat-head,
@@ -87,22 +93,22 @@ footer, .footer, .built-with { display: none !important; }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h1,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h2,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h3 {
-  color: #f3f8ff !important;
+  color: var(--heading) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
-  color: #8fa4b8 !important;
-  -webkit-text-fill-color: #8fa4b8 !important;
+  color: var(--placeholder) !important;
+  -webkit-text-fill-color: var(--placeholder) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:not(:placeholder-shown),
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:focus:not(:placeholder-shown) {
-  color: #e8f2ff !important;
-  -webkit-text-fill-color: #e8f2ff !important;
+  color: var(--input-fg) !important;
+  -webkit-text-fill-color: var(--input-fg) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::placeholder,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea::-webkit-input-placeholder {
-  color: #8fa4b8 !important;
+  color: var(--placeholder) !important;
   opacity: 1 !important;
-  -webkit-text-fill-color: #8fa4b8 !important;
+  -webkit-text-fill-color: var(--placeholder) !important;
 }
 .gradio-container .contain,
 .gradio-container .main,

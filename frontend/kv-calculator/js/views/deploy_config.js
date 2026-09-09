@@ -27,9 +27,10 @@
     const s = input.serving || {};
     const tp = Math.trunc(s.tp || 1);
     let dp = null;
+    const ppPre = Math.trunc(s.pipeline_parallel_size || 1);
     try {
       const world = KVC.device.resolveWorldSize(Math.trunc(input.num_npus || 0), input.device_type).world_size;
-      if (world % tp === 0) dp = Math.floor(world / tp);
+      if (world % (tp * ppPre) === 0) dp = Math.floor(world / (tp * ppPre));
     } catch (e) { /* num_npus 无效时省略 DP */ }
     const inner = innerConfig();
     const moe = isMoe(inner);
@@ -41,6 +42,13 @@
     if (moe) {
       // vLLM 无 --ep-size 参数:EP 语义由 --enable-expert-parallel 表达(专家跨 TP 组并行)
       if (s.enable_expert_parallel !== false) flags.push("--enable-expert-parallel");
+    }
+    const ppSz = Math.trunc(s.pipeline_parallel_size || 1);
+    if (ppSz > 1) {
+      flags.push(`--pipeline-parallel-size ${ppSz}`);
+      if (Array.isArray(s.pp_layer_partition) && s.pp_layer_partition.length) {
+        flags.push(`--pp-layer-partition '${s.pp_layer_partition.join(",")}'`);
+      }
     }
     if (s.max_model_len != null) flags.push(`--max-model-len ${Math.trunc(s.max_model_len)}`);
     if (s.max_num_seqs != null) flags.push(`--max-num-seqs ${Math.trunc(s.max_num_seqs)}`);

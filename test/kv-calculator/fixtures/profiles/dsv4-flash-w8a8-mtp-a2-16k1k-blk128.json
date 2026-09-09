@@ -214,6 +214,9 @@
   "num_attention_heads": 64,
   "n_routed_experts": 256,
   "n_shared_experts": 1,
-  "moe_intermediate_size": 2048
+  "moe_intermediate_size": 2048,
+  "first_k_dense_replace": null,
+  "tie_word_embeddings": false,
+  "layer_types": null
  }
 }

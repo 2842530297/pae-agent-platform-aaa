@@ -27,6 +27,7 @@ load("js/engine/layout.js");
 load("js/engine/layout_v4.js");
 load("js/engine/layout_glm.js");
 load("js/engine/analysis.js");
+load("js/engine/pp.js");
 load("js/engine/evaluate.js");
 load("js/presets.js");
 const KVC = globalThis.KVC;

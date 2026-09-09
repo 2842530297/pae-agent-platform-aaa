@@ -3,8 +3,9 @@
 类似 [kvcache.ai KV cache size calculator](https://kvcache.ai/tools/kv-cache-size-calculator/) 的纯静态网页工具,计算引擎移植自 [kv-cache-analyse](../kv-cache-analyse)(vLLM-Ascend 结构推导口径)。**零依赖、零构建、离线可用**——双击 `index.html` 即可运行。
 
 - 嵌入：`/kv-calculator/?embed=1&theme=light|dark`
-- 助手：`frontend/query/memory.js` → `PA.query.get('memory')`（`get_context` / `estimate`）
+- 助手：`frontend/query/kv_calculator.js` → `PA.query.get('memory')`（`get_context` / `estimate` / `apply`）
 - 联动：父页 `postMessage({ type: 'pae-memory-init', modelId, dp, tp, … })`，由 `app.js` 预填表单
+- 数据桥：`PA.memory.apply(args)` 读取数据(显式参数 / Profiling 上下文)传输给计算器预填表单并执行 kvcache 分析,同步返回精简结果;`estimate` 只算不动表单
 - 回归：`node test/kv-calculator/unit.mjs`（仓库根，不访问网络）
 
 ## 使用

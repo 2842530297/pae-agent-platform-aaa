@@ -76,27 +76,23 @@
     if (!host) return;
     const c = kv.combinations[0];
 
-    const bRow = (name, val, note, source) =>
-      `<tr><td style="text-align:left">${esc(name)}</td><td>${esc(val)}</td>` +
-      `<td style="text-align:left">${esc(note || "")}</td>` +
-      `<td class="source-cell">${source ? F.badgeHtml(source) : ""}</td></tr>`;
+    const bRow = (name, val) =>
+      `<tr><td style="text-align:left">${esc(name)}</td><td>${esc(val)}</td></tr>`;
     const budget = [];
-    budget.push(bRow("NPU HBM", F.fmtGiB(kv.npu_hbm_gb), "每 die/rank 口径(A3 ×2 die)"));
-    budget.push(bRow("− OS 预留", "−" + F.fmtGiB(c.os_reserved_gb), ""));
-    budget.push(bRow("= free HBM", F.fmtGiB(c.free_hbm_gb), ""));
-    budget.push(bRow("× gpu_memory_utilization", "×" + F.fmtNum(c.gpu_memory_utilization, 2), ""));
-    budget.push(bRow("= vLLM 预算", F.fmtGiB(c.vllm_budget_gb), ""));
-    budget.push(bRow("− 权重(每卡)", "−" + F.fmtGiB(c.weight_per_npu_gb),
-      "构成见上方环形图", dget(c, "weight_per_npu_source", null)));
-    budget.push(bRow("− 峰值激活", "−" + F.fmtGiB(c.peak_activation_gb), ""));
-    budget.push(bRow("− non-torch(HCCL 等)", "−" + F.fmtGiB(c.non_torch_gb), ""));
-    budget.push(bRow("= 每卡 KV 预算", F.fmtGiB(c.budget_per_npu_gb), ""));
-    budget.push(bRow("= 可用 KV(clamp ≥ 0)", F.fmtGiB(c.available_kv_gb), "每卡,不 × TP"));
+    budget.push(bRow("NPU HBM", F.fmtGiB(kv.npu_hbm_gb)));
+    budget.push(bRow("− OS 预留", "−" + F.fmtGiB(c.os_reserved_gb)));
+    budget.push(bRow("= free HBM", F.fmtGiB(c.free_hbm_gb)));
+    budget.push(bRow("× gpu_memory_utilization", "×" + F.fmtNum(c.gpu_memory_utilization, 2)));
+    budget.push(bRow("= vLLM 预算", F.fmtGiB(c.vllm_budget_gb)));
+    budget.push(bRow("− 权重(每卡)", "−" + F.fmtGiB(c.weight_per_npu_gb)));
+    budget.push(bRow("− 峰值激活", "−" + F.fmtGiB(c.peak_activation_gb)));
+    budget.push(bRow("− non-torch", "−" + F.fmtGiB(c.non_torch_gb)));
+    budget.push(bRow("= 每卡 KV 预算", F.fmtGiB(c.budget_per_npu_gb)));
+    budget.push(bRow("= 可用 KV", F.fmtGiB(c.available_kv_gb)));
 
     host.innerHTML =
       donutHtml(kv, c) +
-      `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th>` +
-      `<th style="text-align:left">说明</th><th>口径来源</th></tr></thead>` +
+      `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
       `<tbody>${budget.join("")}</tbody></table>`;
   }
 

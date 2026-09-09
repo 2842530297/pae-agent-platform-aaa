@@ -1,6 +1,7 @@
-/* memory.js — 显存查询源（get_context / estimate）。
- * 查询层文件。计算仍走页内 KVC.evaluate；本文件只暴露给 PA.query.register('memory')。
- * 页内 KVC.evaluate 算数；主题与 Profiling 预填在 kv-calculator/js/app.js。
+/* kv_calculator.js — KV 计算器查询桥(get_context / estimate / apply)。
+ * 查询层文件。计算仍走页内 KVC.evaluate;本文件只暴露给 PA.query.register('memory')。
+ * get_context/estimate 只读;apply 读取数据(显式参数 + Profiling 上下文)并
+ * 传输给页内计算器预填表单、触发 kvcache 分析(页面可见),同时同步返回结果。
  */
 (function (global) {
   "use strict";
@@ -14,6 +15,8 @@
     if (args.max_num_batched_tokens) serving.max_num_batched_tokens = Math.trunc(args.max_num_batched_tokens);
     if (args.gpu_memory_utilization) serving.gpu_memory_utilization = Number(args.gpu_memory_utilization);
     if (args.num_speculative_tokens != null) serving.num_speculative_tokens = Math.trunc(args.num_speculative_tokens);
+    if (args.pp || args.pipeline_parallel_size) serving.pipeline_parallel_size = Math.trunc(args.pp || args.pipeline_parallel_size);
+    if (args.pp_layer_partition) serving.pp_layer_partition = args.pp_layer_partition;
     if (args.tp || args.max_model_len || args.max_num_seqs || args.max_num_batched_tokens
         || args.gpu_memory_utilization || args.num_speculative_tokens != null) {
       input.serving = serving;
@@ -109,6 +112,47 @@
           return slim(null, input, st.error || (e && e.message) || e);
         }
       },
+      /* 读取相关数据并传输给计算器:kvcache 分析在页面上真实执行(表单预填 + 重算),
+       * 同时同步计算一份结果返回。数据来源:
+       *   - args 显式字段(modelId/model、dp+tp、num_npus、quantization、device_type、
+       *     input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
+       *     gpu_memory_utilization、num_speculative_tokens)
+       *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,
+       *     叠加最近一次壳转发的 Profiling 摘要(pae-memory-init 已存入 app.state.profiling) */
+      apply: function (args) {
+        var st = app.state || {};
+        args = (args && typeof args === "object") ? args : {};
+        var data = {};
+        var prof = st.profiling || null;
+        var useProfiling = args.from === "profiling" || args.source === "profiling"
+          || (!args.model && !args.modelId && prof);
+        if (useProfiling && prof) {
+          data.modelId = prof.modelId;
+          data.dp = prof.dp;
+          data.tp = prof.tp;
+          data.pp = prof.pp;
+          data.ep = prof.ep;
+          data.pp_layer_partition = prof.pp_layer_partition;
+          data.source = prof.source || "profiling";
+        }
+        Object.keys(args).forEach(function (k) { data[k] = args[k]; });
+        var modelHit = true;
+        try { modelHit = app.applyData(data); }
+        catch (e) { return { error: "预填失败:" + ((e && e.message) || e), phase: "prefill" }; }
+        if (data.modelId && !modelHit) {
+          return { error: "模型不在内置库:" + data.modelId + "(可在页面粘贴 config.json 后重试)", phase: "model" };
+        }
+        var input;
+        try { input = JSON.parse(JSON.stringify(app.buildEffInput())); }
+        catch (e) { return { error: "表单未就绪", phase: "form" }; }
+        input = mergeOverrides(input, args);
+        try {
+          var result = evaluate.evaluateFromConfig(input, {});
+          return slim(result, input, null);
+        } catch (e) {
+          return slim(null, input, (e && e.message) || e);
+        }
+      },
     };
     global.PA.memory = api;
     var bus = global.PA.query;
@@ -130,5 +174,4 @@
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = { expose: expose, mergeOverrides: mergeOverrides, slim: slim };
-  }
-})(typeof globalThis !== "undefined" ? globalThis : window);
+  }})(typeof globalThis !== "undefined" ? globalThis : window);

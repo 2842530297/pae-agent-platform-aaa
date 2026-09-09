@@ -14,6 +14,7 @@
     result: null,
     error: null,
     profiling: null,      // 壳转发的 Profiling 摘要(不含 CSV)
+    epCustomized: false,  // EP 是否被用户手动改过(未改则跟随 TP)
   };
 
   // ---------- 表单字段定义 ----------
@@ -25,14 +26,17 @@
     { key: "output_len", label: "输出长度 (tokens)", type: "number", min: 0, step: 1 },
   ];
   const SERVING_FIELDS = [
-    { key: "tp", label: "TP+EP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
-    { key: "dp", label: "DP", type: "ro", optional: "= world ÷ TP" },
+    { key: "tp", label: "TP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
+    { key: "ep", label: "EP", type: "number", min: 0, step: 1, optional: "空=TP;0=无专家并行" },
+    { key: "dp", label: "DP", type: "number", min: 1, step: 1, optional: "× TP × PP = world" },
+    { key: "pipeline_parallel_size", label: "PP", type: "number", min: 1, step: 1, optional: "空=1" },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1, optional: "空=按 config/seq 回退" },
     { key: "max_num_seqs", label: "max_num_seqs", type: "number", step: 1, optional: "空=defaults(128)" },
     { key: "max_num_batched_tokens", label: "max_num_batched_tokens", type: "number", step: 1, optional: "空=defaults" },
     { key: "gpu_memory_utilization", label: "gpu_memory_utilization", type: "number", min: 0.1, max: 0.99, step: 0.01 },
     { key: "block_size", label: "block_size (V4)", type: "number", step: 1, optional: "空=缺省(V4→32)" },
     { key: "num_speculative_tokens", label: "MTP spec tokens", type: "number", min: 0, step: 1, optional: "0=不启用" },
+    { key: "pp_layer_partition", label: "PP layer partition", type: "text", span2: true, optional: "如 20,20,20,18;空=vLLM 均衡切分" },
     { key: "prefix_caching", label: "prefix caching", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
     { key: "async_scheduling", label: "async scheduling", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
     { key: "enable_sparse_sfa_c8", label: "DSA sfa_c8", type: "check" },
@@ -90,6 +94,32 @@
       node.addEventListener("change", handler);
       if (f.type === "text" || f.type === "number") node.addEventListener("input", handler);
     }
+    // 并行字段联动:world(卡数×die)为锚——改 TP/PP → 反推 DP;改 DP → 反推 TP;卡数不变
+    const tpN = el("f-tp"), epN = el("f-ep"), dpN = el("f-dp"), ppN = el("f-pipeline_parallel_size"),
+          npusN = el("f-num_npus"), devN = el("f-device_type");
+    const num = (n) => { const v = Number(n.value); return Number.isFinite(v) && v > 0 ? Math.trunc(v) : null; };
+    const dies = () => (devN.value === "A3" ? 2 : 1);
+    const world = () => { const np = num(npusN); return np ? np * dies() : null; };
+    // world ÷ divisor:整除给精确值,否则置空
+    const div = (w, d) => (w && d && w % d === 0) ? String(w / d) : "";
+    const syncEp = () => { if (!state.epCustomized) epN.value = tpN.value; };
+    // TP/PP/卡数/设备 变更 → DP 反推(world 不变)
+    const syncDpFromTp = () => {
+      const w = world(), tp = num(tpN), pp = num(ppN) || 1;
+      dpN.value = div(w, tp ? tp * pp : null);
+    };
+    // DP 变更 → TP 反推(world 不变)
+    const syncTpFromDp = () => {
+      const w = world(), dp = num(dpN), pp = num(ppN) || 1;
+      tpN.value = div(w, dp ? dp * pp : null);
+      syncEp();
+    };
+    epN.addEventListener("input", () => { state.epCustomized = true; });
+    tpN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
+    dpN.addEventListener("input", syncTpFromDp);
+    ppN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
+    npusN.addEventListener("input", syncDpFromTp);
+    devN.addEventListener("change", syncDpFromTp);
   }
 
   // ---------- 模型家族 → 模型 级联 ----------
@@ -128,11 +158,6 @@
     state.currentModel = (fam && fam.models.find((m) => m.name === name)) || null;
     state.customConfig = null;
     el("custom-config").value = "";
-    const m = state.currentModel;
-    el("model-note").textContent = m
-      ? ((m.note || "") + (m.compute_name && m.compute_name !== m.name
-          ? ` · 引擎按 ${m.compute_name} 口径计算(架构相同)` : ""))
-      : "";
     fillFormFromModel();
     scheduleRecompute();
   }
@@ -166,6 +191,22 @@
       const v = serving[f.key];
       node.value = (v !== undefined && v !== null) ? v : "";
     }
+    // 并行字段初值:EP 跟随 TP、PP 默认 1、DP 按卡数反推
+    state.epCustomized = false;
+    el("f-ep").value = el("f-tp").value;
+    if (!el("f-pipeline_parallel_size").value) el("f-pipeline_parallel_size").value = "1";
+    {
+      const npus = Number(el("f-num_npus").value);
+      const tp = Number(el("f-tp").value);
+      const pp = Number(el("f-pipeline_parallel_size").value) || 1;
+      const dies = el("f-device_type").value === "A3" ? 2 : 1;
+      if (npus > 0 && tp > 0) {
+        const world = npus * dies;
+        el("f-dp").value = (world % (tp * pp) === 0) ? String(world / (tp * pp)) : "";
+      } else {
+        el("f-dp").value = "";
+      }
+    }
     for (const f of ADV_FIELDS) el("f-" + f.key).value = "";
   }
 
@@ -182,7 +223,7 @@
     const baseServing = base.serving || {};
     const serving = Object.assign({}, baseServing);
     // 数值字段:非空覆盖,空=删键(走引擎回退链)
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size"]) {
+    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "pipeline_parallel_size"]) {
       const v = numFromForm(k);
       if (v !== null) serving[k] = v;
       else delete serving[k];
@@ -191,9 +232,26 @@
     if (tp !== null) serving.tp = Math.trunc(tp);
     const spec = numFromForm("num_speculative_tokens");
     serving.num_speculative_tokens = spec !== null ? Math.trunc(spec) : 0;
-    // EP 恒等于 TP(TP+EP 单字段表达),MoE 恒发 --enable-expert-parallel
+    // PP layer partition:文本 "20,20,20,18" → 数组;空 = 均衡切分
+    {
+      const raw = el("f-pp_layer_partition").value.trim();
+      if (raw) {
+        const parts = raw.split(",").map((x) => Math.trunc(Number(x.trim()))).filter((v) => v > 0);
+        if (parts.length) serving.pp_layer_partition = parts;
+        else delete serving.pp_layer_partition;
+      } else {
+        delete serving.pp_layer_partition;
+      }
+    }
+    // EP 独立输入:空=TP(专家跨 TP 并行);0=无专家并行(专家按 TP 切分,权重口径同为 routed÷TP)
+    const epVal = numFromForm("ep");
     serving.ep = Math.trunc(serving.tp || 1);
-    serving.enable_expert_parallel = true;   // 仅 Deploy Config 消费,引擎忽略
+    serving.enable_expert_parallel = true;
+    if (epVal === 0) {
+      serving.enable_expert_parallel = false;   // Deploy Config 不发 --enable-expert-parallel
+    } else if (epVal !== null && epVal > 0) {
+      serving.ep = Math.trunc(epVal);
+    }
     // 三态:默认=模型参考默认(保留 base 值)
     const prefixSel = el("f-prefix_caching").value;
     const asyncSel = el("f-async_scheduling").value;
@@ -290,10 +348,8 @@
       el("error-bar").textContent = "计算失败:" + error;
       KVC.kpi.renderError();
       for (const v of ["weight-split", "kv-memory", "sweep-chart", "structure"]) el(v).innerHTML = "";
-      el("branch-chips").hidden = true;
     } else {
       el("error-bar").hidden = true;
-      renderChips(result, input);
       KVC.kpi.render(result);
       KVC.structure.renderWeightSplit(result);
       KVC.kvMemory.render(result);
@@ -305,46 +361,15 @@
   function updateDerived() {
     const npus = numFromForm("num_npus");
     const device = el("f-device_type").value;
-    const tp = numFromForm("tp");
     const node = el("d-derivedWorld");
-    const dpNode = el("f-dp");
-    let dp = null;
     if (npus !== null && npus > 0) {
       try {
         const topo = D.resolveWorldSize(Math.trunc(npus), device);
         if (node) node.textContent = `world=${topo.world_size}`;
-        if (tp && topo.world_size % Math.trunc(tp) === 0) {
-          dp = Math.floor(topo.world_size / Math.trunc(tp));
-        }
       } catch (e) { if (node) node.textContent = ""; }
     } else if (node) {
       node.textContent = "";
     }
-    if (dpNode) dpNode.value = (dp !== null && Number.isFinite(dp)) ? dp : "";
-  }
-
-  function renderChips(kv, input) {
-    const c = kv.combinations[0];
-    const chips = [];
-    if (kv.v4_structural) chips.push(`<span class="chip branch">V4 结构口径</span>`);
-    else if (kv.glm_dsa_structural) chips.push(`<span class="chip branch">GLM-DSA 结构口径</span>`);
-    else chips.push(`<span class="chip branch">GQA 单常数口径</span>`);
-    const dm = state.currentModel;
-    if (dm) {
-      chips.push(`<span class="chip">${F.escapeHtml(dm.name)}</span>`);
-    }
-    chips.push(`<span class="chip">${F.escapeHtml(kv.quantization || "")}</span>`);
-    let worldTxt = "";
-    if (input.num_npus && input.num_npus > 0) {
-      try { worldTxt = ` · world ${D.resolveWorldSize(Math.trunc(input.num_npus), input.device_type).world_size}`; } catch (e) { worldTxt = ""; }
-    }
-    chips.push(`<span class="chip">${F.escapeHtml(String(kv.device_type || ""))} × ${F.escapeHtml(String(input.num_npus || "?"))} 卡${worldTxt}</span>`);
-    chips.push(`<span class="chip">${F.escapeHtml(c.label || "")}</span>`);
-    if (kv.mtp_runtime_enabled) chips.push(`<span class="chip">MTP ${kv.num_speculative_tokens}</span>`);
-    chips.push(`<span class="chip kv-src">${F.escapeHtml(KVC.format.sourceZh(kv.kv_bytes_source))}</span>`);
-    if (state.customConfig !== null) chips.push(`<span class="chip">自定义 config</span>`);
-    el("branch-chips").innerHTML = chips.join("");
-    el("branch-chips").hidden = false;
   }
 
   // ---------- 自定义模型 ----------
@@ -394,24 +419,92 @@
     return false;
   }
 
-  /** 壳 postMessage(pae-memory-init)转发:按 Profiling 摘要预填表单。 */
-  function applyProfiling(msg) {
-    if (!msg || typeof msg !== "object") return;
-    state.profiling = {
-      modelId: msg.modelId || msg.model || null,
-      dp: msg.dp,
-      tp: msg.tp,
-      pp: msg.pp,
-      ep: msg.ep,
-      source: msg.source || "profiling",
-    };
-    if (state.profiling.modelId) selectByName(state.profiling.modelId);
-    const tp = Number(msg.tp);
-    const dp = Number(msg.dp);
-    if (tp > 0) el("f-tp").value = String(Math.trunc(tp));
-    if (dp > 0 && tp > 0) el("f-num_npus").value = String(Math.trunc(dp) * Math.trunc(tp));
-    scheduleRecompute();
+  // 当前设备 die 数(A3=2)与从卡数反推 DP(applyData 用)
+  function diesNow() { return el("f-device_type").value === "A3" ? 2 : 1; }
+  function syncDpFromCards() {
+    const npus = Number(el("f-num_npus").value);
+    const tp = Number(el("f-tp").value);
+    const pp = Number(el("f-pipeline_parallel_size").value) || 1;
+    if (npus > 0 && tp > 0) {
+      const world = npus * diesNow();
+      el("f-dp").value = (world % (tp * pp) === 0) ? String(world / (tp * pp)) : "";
+    } else {
+      el("f-dp").value = "";
+    }
   }
+
+  /** 外部数据预填(壳 postMessage 与查询层 apply 共用):
+   *  按 Profiling 摘要 + 显式参数填充表单并重算。返回模型是否命中内置库。
+   *  支持:modelId/model、dp+tp(卡数=dp×tp)、num_npus、quantization、device_type、
+   *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
+   *  gpu_memory_utilization、num_speculative_tokens。 */
+  function applyData(data) {
+    if (!data || typeof data !== "object") return false;
+    state.profiling = {
+      modelId: data.modelId || data.model || null,
+      dp: data.dp,
+      tp: data.tp,
+      pp: data.pp,
+      ep: data.ep,
+      source: data.source || "profiling",
+    };
+    let modelHit = true;
+    if (state.profiling.modelId) modelHit = selectByName(state.profiling.modelId);
+    const tp = Number(data.tp);
+    const dp = Number(data.dp);
+    const ppSz = Number(data.pipeline_parallel_size || data.pp) > 1
+      ? Math.trunc(Number(data.pipeline_parallel_size || data.pp)) : 1;
+    if (tp > 0) el("f-tp").value = String(Math.trunc(tp));
+    if (ppSz > 1) el("f-pipeline_parallel_size").value = String(ppSz);
+    if (dp > 0 && tp > 0) {
+      // 外部 dp/tp/pp 三元组:卡数 = dp×tp×pp ÷ die(唯一改卡数的入口)
+      el("f-num_npus").value = String(Math.trunc(dp) * Math.trunc(tp) * ppSz / diesNow());
+      el("f-dp").value = String(Math.trunc(dp));
+    } else if (Number(data.num_npus) > 0) {
+      el("f-num_npus").value = String(Math.trunc(Number(data.num_npus)));
+      syncDpFromCards();
+    }
+    if (data.quantization && QUANT_OPTIONS.includes(String(data.quantization))) {
+      el("f-quantization").value = String(data.quantization);
+    }
+    if (data.device_type) el("f-device_type").value = deviceDisplay(String(data.device_type));
+    if (Number(data.input_len) > 0) el("f-input_len").value = String(Math.trunc(Number(data.input_len)));
+    if (data.output_len !== undefined && data.output_len !== null && Number(data.output_len) >= 0) {
+      el("f-output_len").value = String(Math.trunc(Number(data.output_len)));
+    }
+    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens"]) {
+      if (Number(data[k]) > 0) el("f-" + k).value = String(Math.trunc(Number(data[k])));
+    }
+    if (Number(data.gpu_memory_utilization) > 0) {
+      el("f-gpu_memory_utilization").value = String(Number(data.gpu_memory_utilization));
+    }
+    if (data.num_speculative_tokens !== undefined && data.num_speculative_tokens !== null) {
+      el("f-num_speculative_tokens").value = String(Math.trunc(Number(data.num_speculative_tokens)));
+    }
+    if (Array.isArray(data.pp_layer_partition) && data.pp_layer_partition.length) {
+      el("f-pp_layer_partition").value = data.pp_layer_partition.join(",");
+    }
+    // EP 重算:外部数据加载复位跟随状态(程序化设值不触发 input 联动,须手动同步)。
+    // 导入数据须自洽:ep 不整除 dp×tp 时(违反 vLLM EP≤TP 语义)回退跟随 TP,
+    // 避免脏 ep 直接打进引擎触发 "EP=x 必须整除 DP×TP" 报错。
+    state.epCustomized = false;
+    const epData = Number(data.ep);
+    const dpTp = (dp > 0 && tp > 0) ? Math.trunc(dp) * Math.trunc(tp) : null;
+    const epValid = Number.isFinite(epData) && epData > 0
+      && (dpTp === null || dpTp % Math.trunc(epData) === 0);
+    if (epValid) {
+      el("f-ep").value = String(Math.trunc(epData));
+      state.epCustomized = true;
+    } else {
+      el("f-ep").value = el("f-tp").value;
+    }
+    updateDerived();
+    scheduleRecompute();
+    return modelHit;
+  }
+
+  /** 兼容旧名:壳 postMessage(pae-memory-init)转发。 */
+  function applyProfiling(msg) { return applyData(msg); }
 
   function initMisc() {
     const qTheme = new URLSearchParams(location.search).get("theme");
@@ -436,12 +529,6 @@
       }
       if (d.type === "pae-memory-init") applyProfiling(d);
     });
-    // footer
-    const notes = dget(KVC.DATA.memoryDefaults, "_notes", null);
-    const notesTxt = typeof notes === "string" ? notes : (notes ? JSON.stringify(notes).slice(0, 400) : "");
-    el("footer-notes").textContent =
-      `数据源:kv-cache-analyse(${KVC.DATA.sourceCommit}) · contentHash ${String(KVC.DATA.contentHash).slice(0, 12)}… · ` +
-      (notesTxt ? `口径备注:${notesTxt.slice(0, 200)}` : "");
   }
 
   function init() {
@@ -452,7 +539,8 @@
     onModelChange();
   }
 
-  KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange, selectByName, applyProfiling };
+  KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange,
+    selectByName, applyProfiling, applyData };
 })(globalThis);
 
 document.addEventListener("DOMContentLoaded", () => KVC.app.init());

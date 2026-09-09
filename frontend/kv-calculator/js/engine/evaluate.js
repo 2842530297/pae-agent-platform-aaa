@@ -576,8 +576,150 @@
       }
     }
     const peakActivationOverride = famPeakOverride;
+    // PP stage 权重分解需要的 config 级字段(经 profile 传递;与 Python pp_inner 同构)
+    const ppInner = {
+      hidden_size: dget(profile, "hidden_size", null),
+      vocab_size: dget(profile, "vocab_size", null),
+      tie_word_embeddings: dget(profile, "tie_word_embeddings", null),
+      first_k_dense_replace: dget(profile, "first_k_dense_replace", null),
+      num_experts: dget(profile, "n_routed_experts", null),
+      n_routed_experts: dget(profile, "n_routed_experts", null),
+    };
 
     for (const combo of (dget(parallel, "combinations", null) || [])) {
+      // ---- PP 分stage:切片视图 → 每 stage 全链路评估 → 瓶颈聚合 ----
+      const pp = Math.trunc(dget(combo, "pp", null)
+        || dget(parallel, "pipeline_parallel_size", null) || 1);
+      if (pp > 1) {
+        const totalLayers = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
+        const partition = KVC.pp.resolvePartition(
+          dget(parallel, "pp_layer_partition", null), totalLayers, pp);
+        const views = KVC.pp.stageViews(profile, partition);
+        const stageResults = [];
+        for (const view of views) {
+          const st = view._pp_stage;
+          const viewBd = KVC.pp.stageWeightBreakdown(profile, view, ppInner);
+          view.weight_breakdown = viewBd;
+          view.weight_gb = dget(viewBd || {}, "weight_gb", weightGb);
+          let [sEpWeight, sEpSrc, sEpSplit] = epAwareWeightPerNpu(view, combo);
+          if (v4Layout) {
+            const sw = v4WeightPerRankStructural(
+              view, Math.trunc(combo.tp),
+              Math.trunc(dget(combo, "ep", null) || combo.tp),
+              String(dget(parallel, "quantization", null) || ""),
+              st.first, st.last);
+            if (sw !== null) {
+              sEpWeight = sw[0];
+              sEpSrc = "v4_ckpt_analytic_structural";
+              const tpC = Math.trunc(combo.tp);
+              const epC = Math.trunc(dget(combo, "ep", null) || combo.tp);
+              const b4 = sw[1] || {};
+              if (Object.keys(b4).length > 0) {
+                sEpSplit = {
+                  "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer": [
+                    dget(b4, "replicated", null), "复制", dget(b4, "replicated_full", null)],
+                  "routed experts（w8a8）": [
+                    dget(b4, "routed_ep", null), `÷EP${epC}`, dget(b4, "routed_full", null)],
+                  "shared experts": [
+                    dget(b4, "shared_replicated", null), "复制", dget(b4, "shared_full", null)],
+                  "wo_a/wo_b（BF16）": [
+                    dget(b4, "wo_tp", null), `÷TP${tpC}`, dget(b4, "wo_full", null)],
+                  "embed_tokens（BF16）+ lm_head（F32）": [
+                    dget(b4, "embed_lmhead_tp", null), `÷TP${tpC}`, dget(b4, "embed_lmhead_full", null)],
+                  "MTP draft（attn 复制 + experts ÷EP + e/h_proj 复制 + emb,head ÷TP）": [
+                    dget(b4, "mtp", null), "混合", dget(b4, "mtp_full", null)],
+                };
+              } else {
+                sEpSplit = {};
+              }
+            }
+          }
+          const sKv = kvBytesPerToken(view, model, defaults, runtimeSpec);
+          const sBl = resolveBlockLayout(view, defaults, runtimeSpec, prefixOn);
+          const sV4 = v4Layout ? v4kvLayout(view, defaults, v4LaunchBs, seqLen, {
+            maxNumBatchedTokens: maxNumBatchedTokens,
+            maxModelLen: resolvedMaxModelLen,
+            runtimeSpecTokens: runtimeSpec,
+            deviceFamily: normalizeDeviceFamily(deviceType),
+          }) : null;
+          const sGlm = glmDsa ? glmDsaLayout(view, defaults, sBl.block_size, seqLen, {
+            maxModelLen: resolvedMaxModelLen,
+            runtimeSpecTokens: runtimeSpec,
+            enableSparseSfaC8: enableSparseSfaC8,
+            enableSparseLiC8: enableSparseLiC8,
+            deviceFamily: normalizeDeviceFamily(deviceType),
+          }) : null;
+          stageResults.push(evaluateCombo(combo, {
+            weightGb: view.weight_gb,
+            kvBpt: sKv.bpt,
+            inputLen: inputLen,
+            outputLen: outputLen,
+            defaults: defaults,
+            contextLen: contextLen,
+            blockLayout: sBl,
+            v4Layout: sV4,
+            glmDsa: sGlm,
+            maxModelLen: resolvedMaxModelLen,
+            maxNumSeqs: resolvedMaxNumSeqs,
+            hitRates: hitRates,
+            maxNumSeqsSource: mnsSource,
+            weightPerNpuOverride: sEpWeight,
+            weightPerNpuSource: sEpSrc,
+            weightSplit: sEpSplit,
+            numKeyValueHeads: dget(view, "num_key_value_heads", null),
+            profile: view,
+            runtimeSpecTokens: runtimeSpec,
+            quantization: dget(parallel, "quantization", null) || "",
+            peakActivationOverride: peakActivationOverride,
+            asyncScheduling: asyncScheduling,
+            pipelineParallelSize: pipelineParallelSize,
+          }));
+        }
+        // 聚合:binding stage = 可用 KV 最小级;并发/kvs = 各 stage 最小值
+        let bindingI = 0;
+        for (let i = 1; i < stageResults.length; i++) {
+          if ((stageResults[i].available_kv_gb || 0) < (stageResults[bindingI].available_kv_gb || 0)) bindingI = i;
+        }
+        const binding = stageResults[bindingI];
+        const final = Object.assign({}, binding);
+        for (const f of ["max_concurrency_memory", "max_concurrency_typical",
+          "max_concurrency_vllm", "max_concurrency_memory_linear",
+          "kv_cache_size", "peak_kv_cache_size"]) {
+          const vals = stageResults.map((r) => r[f]).filter((v) => v !== undefined && v !== null);
+          if (vals.length) final[f] = Math.min(...vals);
+        }
+        const sweeps = stageResults.map((r) => dget(r, "effective_concurrency", null))
+          .filter((ec) => ec && ec.sweep);
+        if (sweeps.length && sweeps.every((s) => s.sweep.length === sweeps[0].sweep.length)) {
+          const agg = [];
+          for (let i = 0; i < sweeps[0].sweep.length; i++) {
+            const row = Object.assign({}, sweeps[0].sweep[i]);
+            row.effective_concurrency = Math.min(...sweeps.map((s) => s.sweep[i].effective_concurrency));
+            const raws = sweeps.map((s) => s.sweep[i].raw_concurrency)
+              .filter((v) => v !== undefined && v !== null);
+            if (raws.length) row.raw_concurrency = Math.min(...raws);
+            agg.push(row);
+          }
+          final.effective_concurrency = Object.assign({}, binding.effective_concurrency, { sweep: agg });
+        }
+        final.pipeline_parallel_size = pp;
+        final.pp_layer_partition = partition;
+        final.pp_binding_stage = bindingI;
+        final.pp_stages = views.map((view, i) => ({
+          index: view._pp_stage.index,
+          layers: view._pp_stage.end - view._pp_stage.start,
+          layer_range: [view._pp_stage.start, view._pp_stage.end],
+          weight_per_npu_gb: stageResults[i].weight_per_npu_gb,
+          available_kv_gb: stageResults[i].available_kv_gb,
+          num_blocks: stageResults[i].num_blocks,
+          max_concurrency_memory: stageResults[i].max_concurrency_memory,
+          max_concurrency_vllm: stageResults[i].max_concurrency_vllm,
+          kv_cache_size: dget(stageResults[i], "kv_cache_size", null),
+        }));
+        results.push(final);
+        continue;
+      }
+
       let [epWeight, epSrc, epSplit] = epAwareWeightPerNpu(profile, combo);
       if (v4Layout) {
         const sw = v4WeightPerRankStructural(
@@ -787,7 +929,20 @@
         `TP=${tp} does not divide world_size=${worldSize} `
         + `(num_npus=${numNpus}, device=${deviceType})`);
     }
-    const dp = Math.floor(worldSize / tp);
+    // PP: world = dp × tp × pp(vLLM pipeline grid);pp>1 时 dp 除以 tp×pp
+    const pp = Math.trunc(dget(serving, "pipeline_parallel_size", null) || 1);
+    const partitionRaw = dget(serving, "pp_layer_partition", null);
+    let dp;
+    if (pp > 1) {
+      if ((Math.floor(worldSize / tp)) % pp !== 0) {
+        throw new Error(
+          `PP=${pp} does not divide remaining ranks ${Math.floor(worldSize / tp)} `
+          + `(world_size=${worldSize}, tp=${tp}, num_npus=${numNpus}, device=${deviceType})`);
+      }
+      dp = Math.floor(worldSize / (tp * pp));
+    } else {
+      dp = Math.floor(worldSize / tp);
+    }
     const isMoe = Boolean(profile.is_moe);
     let ep = null;
     if (isMoe) {
@@ -798,8 +953,10 @@
         throw new Error(`EP=${ep} 必须整除 DP×TP=${dp * tp} (world_size=${worldSize})`);
       }
     }
-    const label = `DP${dp}TP${tp}` + (isMoe ? `EP${ep}` : "");
-    const combinations = [{ dp: dp, tp: tp, ep: ep, label: label }];
+    const label = `DP${dp}TP${tp}` + (pp > 1 ? `PP${pp}` : "") + (isMoe ? `EP${ep}` : "");
+    const combo = { dp: dp, tp: tp, ep: ep, label: label };
+    if (pp > 1) combo.pp = pp;
+    const combinations = [combo];
 
     const parallel = {
       model: model,
@@ -815,7 +972,9 @@
       profile: profile,
       combinations: combinations,
       current: { dp: dp, tp: tp },
+      pipeline_parallel_size: pp,
     };
+    if (pp > 1) parallel.pp_layer_partition = partitionRaw;
 
     // c8 / prefix:overrides(UI 表单)优先,否则 preset 构建期已解析的值
     const enableSfaC8 = ov("enable_sparse_sfa_c8") !== undefined

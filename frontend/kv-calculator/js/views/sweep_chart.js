@@ -57,10 +57,6 @@
     for (const s of sweep) {
       marks += `<circle cx="${x(s.hit_rate).toFixed(1)}" cy="${y(s.effective_concurrency).toFixed(1)}" r="4" fill="var(--seq-1)" stroke="var(--surface)" stroke-width="2"/>`;
     }
-    // V4:in-flight 预留注记
-    const v4Note = isV4
-      ? `<p class="hint">V4 口径:concurrency = (nb − mcb×T − shared(p)) / steady(L'),mcb×T 为在飞预留(${dget(ec, "max_concurrent_batches", "")}×${dget(ec, "transient_blocks_runtime", "")})。</p>`
-      : "";
 
     host.innerHTML =
       `<div class="chart-root" id="sweep-root"><svg id="sweep-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="前缀命中率与有效并发曲线">
@@ -70,11 +66,11 @@
         ${grid}${refLine}
         <path d="${path}" fill="none" stroke="var(--seq-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
         ${marks}
-        <text x="${PAD.l}" y="${PAD.t - 4}" class="tick">有效并发(请求数,×DP 为全系统)</text>
+        <text x="${PAD.l}" y="${PAD.t - 4}" class="tick">Max Concurrency</text>
         <text x="${W - PAD.r}" y="${H - PAD.b + 30}" text-anchor="end" class="tick">前缀缓存命中率</text>
       </svg></div>
       <div class="chart-tooltip" id="sweep-tip" hidden></div>
-      ${cappedNote}${v4Note}`;
+      ${cappedNote}`;
 
     initHover(sweep, ec, x, y);
   }

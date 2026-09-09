@@ -117,10 +117,9 @@
       const fulls = rows.map((r) => r.full).filter((v) => v !== null && v !== undefined);
       const hasMissing = fulls.length < rows.length;
       const totalFull = fulls.reduce((a, b) => a + b, 0);
-      const src = dget(c, "weight_per_npu_source", null) || "weight_gb/TP";
       const totalRow = `<tr class="total-row"><td style="text-align:left">合计</td>` +
         `<td>${hasMissing ? "≈ " : ""}${F.fmtGiB(totalFull, 2)}</td>` +
-        `<td class="source-cell">${F.badgeHtml(src)}</td>` +
+        `<td></td>` +
         `<td>${F.fmtGiB(c.weight_per_npu_gb)}</td></tr>`;
       host.innerHTML = head + rows.map((r) => r.html).join("") + totalRow +
         `</tbody></table>`;

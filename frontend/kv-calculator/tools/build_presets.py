@@ -31,7 +31,7 @@ DEFAULT_SRC = "D:/work/auto_tune/kv-cache-analyse"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # frontend/kv-calculator(应用根)
 # 对拍 fixtures 位于平台级 test/kv-calculator/fixtures(与测试脚本同目录)
-FIXTURES_DIR = ROOT.parent / "test" / "kv-calculator" / "fixtures"
+FIXTURES_DIR = ROOT.parent.parent / "test" / "kv-calculator" / "fixtures"  # 平台根/test
 
 GROUPS = [
     ("dsv4-", "DeepSeek-V4 结构"),
@@ -296,7 +296,7 @@ def build_preset(case_dir: Path, parse_md) -> dict:
     model_config = json.loads((case_dir / "model_config.json").read_text(encoding="utf-8"))
     serving = {}
     for k in ("tp", "dp", "max_model_len", "max_num_seqs", "max_num_batched_tokens",
-              "block_size", "pipeline_parallel_size", "async_scheduling"):
+              "block_size", "pipeline_parallel_size", "pp_layer_partition", "async_scheduling"):
         if k in serving_raw:
             serving[k] = serving_raw[k]
     if "gpu_memory_utilization" in serving_raw:
@@ -336,7 +336,7 @@ def build_model_library(case_dirs: list, parse_md) -> dict:
         serving_raw = cfg.get("serving") or {}
         serving = {}
         for k in ("tp", "max_model_len", "max_num_seqs", "max_num_batched_tokens",
-                  "block_size", "pipeline_parallel_size", "async_scheduling"):
+                  "block_size", "pipeline_parallel_size", "pp_layer_partition", "async_scheduling"):
             if k in serving_raw:
                 serving[k] = serving_raw[k]
         if "gpu_memory_utilization" in serving_raw:

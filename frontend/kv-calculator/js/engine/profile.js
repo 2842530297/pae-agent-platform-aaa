@@ -553,11 +553,22 @@
       n_routed_experts: _intOrNull(nRoutedExpertsCfg),
       n_shared_experts: _intOrNull(dget(inner, "n_shared_experts", null)),
       moe_intermediate_size: _intOrNull(dget(inner, "moe_intermediate_size", null)),
+      first_k_dense_replace: _intOrNull(dget(inner, "first_k_dense_replace", null)),
+      tie_word_embeddings: (dget(inner, "tie_word_embeddings", null) !== null)
+        ? Boolean(inner.tie_word_embeddings) : null,
+      layer_types: (function () {
+        const lt = dget(inner, "layer_types", null);
+        if (!Array.isArray(lt)) return null;
+        const out = [];
+        for (const t of lt) out.push(String(t));
+        return out;
+      })(),
     };
   }
 
   KVC.profile = {
     QUANT_BYTES, normalizeQuantKey, quantBytes, normalizeModelKeyProfile, paramsFromName,
+    W8A8_SELF_ATTN_QUANT_MODELS, MTP_DRAFT_EMBED_MODELS, W4A8_CHECKPOINT_LAYOUTS,
     estimateParamsFromHfConfig, unwrapModelConfig, NON_KV_LAYER_TYPES, layerSplit,
     countKvLayers, computeHybridLayout, attnParamsSplit, attnParams, ffnParams,
     linearAttnParams, w4a8PerChannelScaleGb, w4a8ScaleOffsetGb, visionParams,

@@ -30,9 +30,13 @@
     return cdiv(n, block) + 1;
   }
 
-  /** Checkpoint 逐模块 w8a8 per-rank 权重。非 w8a8 或缺 dims → null(走 marketed)。 */
-  function v4WeightPerRankStructural(profile, tp, ep, quantization) {
+  /** Checkpoint 逐模块 w8a8 per-rank 权重。非 w8a8 或缺 dims → null(走 marketed)。
+   *  PP stage:调用方传切片视图(compress_ratios 已切、非末级 mtp=0);
+   *  emb 首级、lm_head 末级由 stageFirst/stageLast 摆位。 */
+  function v4WeightPerRankStructural(profile, tp, ep, quantization, stageFirst, stageLast) {
     if (quantization === undefined) quantization = "";
+    if (stageFirst === undefined) stageFirst = true;
+    if (stageLast === undefined) stageLast = true;
     const qkey = (quantization || "").toLowerCase();
     if (!qkey.includes("w8a8")) return null;
     const iv = (k, fb) => Math.trunc(dget(profile, k, null) || fb || 0);
@@ -72,13 +76,13 @@
     const routed = N * experts;
     const sharedB = N * shared;
     const woB = N * wo;
-    const emb = bf16(V, H);
-    const lmHead = f32(V, H);
+    const emb = stageFirst ? bf16(V, H) : 0;
+    const lmHead = stageLast ? f32(V, H) : 0;
     const mainPerRank = (repl + routed / ep + sharedB + woB / tp + (emb + lmHead) / tp);
 
     let mtpPerRank = 0.0;
     let mtpFull = 0.0;
-    if (Math.trunc(dget(profile, "runtime_spec_tokens", null) || 0) > 0
+    if (stageLast && Math.trunc(dget(profile, "runtime_spec_tokens", null) || 0) > 0
         && dget(profile, "mtp_num_layers", null)) {
       mtpPerRank = (attnC + gate + experts / ep + shared + wo / tp
         + 2 * bf16(H, H)            // e_proj + h_proj

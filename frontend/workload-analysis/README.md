@@ -17,16 +17,22 @@
    读取/解析失败会弹出**结果对话框**逐条回显失败目标与原因，附完整日志（可展开、
    可一键复制）；整模型单文件失败则中止并精确提示。
 4. 界面（自上而下 / 自左而右）：
-   - **最上 模块分层耗时汇总条**：把主模型分层耗时按模块聚合（SWA 注意 / C4A 注意 /
-     C128A 注意 / MoE 阶段，whole 另附前处理 / 后处理 / 窗间未归属），耗时降序、大字号
-     chip + 占比 + 堆叠比例条，首位高亮「耗时最高」——一眼看出哪个模块最耗时。
+   - **最上 模块分层耗时汇总条**：把主模型分层耗时按模块聚合（层型含 SWA / C4A /
+     C128A / Dense / DSA / LA / FA / SA，后接 MoE 或 FFN 阶段，whole 另附前处理 /
+     后处理 / 窗间未归属），耗时降序、大字号 chip + 占比 + 堆叠比例条，首位高亮
+     「耗时最高」——一眼看出哪个模块最耗时。
      run 形态**整体 = 全部 chunk（层遍）各 stage 代表卡相加**（卡间时间轴独立，占比
      仅供参考），其下方展开**分 chunk（层遍）明细**：每 chunk 一行（模块 chip + 耗时 +
      占比 + 迷你堆叠条），**点行即选中该 chunk**（联动树/条带，只展开该 chunk、合拢同级其它）；
      chunk > 6 个时默认折叠，点标题行展开/收起。
-   - **左上 模型架构示意图**：每层 1 个色块（色 ∝ 层注意类型 SWA/C4A/C128A），块间仅
-     跨类型段留缝（C4A/C128A 交替连排），hover 出层号/类型/算子繁忙，**点击定位到
-     结构树对应层并联动条带/统计表**；下方注记给出结构计数（如 `C4A×21 · C128A×20`）。
+   - **左上 模型架构示意图**：每层 1 个色块（色 ∝ 层注意类型），块间仅跨类型段留缝，
+     hover 出层号/类型/算子繁忙，**点击定位到结构树对应层并联动条带/统计表**；下方注记
+     给出结构计数（如 `C4A×21 · C128A×20`、`Dense×3 · DSA×75`）。超深模型（>48 层，
+     如 GLM5.1 78 层）自动切**网格多行布局**（层序逐行均分）；单卡 whole 的 PP 分片
+     未覆盖层灰显半透明（`na`，不可点击）。
+   - **左下 图例（动态）**：按当前命中模型的层型裁剪渲染（如 Qwen3.5 = LA/FA，不显示
+     SWA/C4A/C128A/Dense/DSA/SA），外加通用项（FFN/MoE 阶段、通信、Cast、ArgMax、
+     Hc 标记[仅 Hc 方案]、其他）；未命中模型时不显示层型项。
    - **左下 结构树**：模型层结构（层 → 单位 → 类型标注 SWA/C4A/C128A）；每个对窗层可
      展开出 **「注意力阶段 / MoE 阶段」两行半层窗子行**（点击即选中该半层作用域）；
      whole 另有前处理 / 后处理 / 投机锚 / 各遍；run 为 stage（pp）→ chunk（遍）→
@@ -103,12 +109,20 @@
   // 每 parts 项 = 1 层注意；该层 MoE 半层隐含。typeHints 仅供未知模型窗口灰字猜测
 ```
 
-- 内置：`DeepSeek-V4-Flash`（43 层 = SWA×2 + (C4A,C128A)×20 + C4A，即 **C4A×21 +
-  C128A×20 + SWA×2**，块边界 `blockBoundaries=[0,2,42,43]`）、`DeepSeek-V4-Pro`
-  （61 层 = SWA×2 + (C4A,C128A)×29 + C4A，即 C4A×30 + C128A×29，边界 `[0,2,60,61]`）；
-  「架构示意图 / 每层阶段子行 / 模块汇总条」的类型标注与配色均读本库展开层表。
+- 内置 9 个模型（含新算子链族）：
+  - **DeepSeek-V4-Flash**（43 层 = SWA×2 + (C4A,C128A)×20 + C4A，块边界 `[0,2,42,43]`）、
+    **DeepSeek-V4-Pro**（61 层 = SWA×2 + (C4A,C128A)×29 + C4A，边界 `[0,2,60,61]`）；
+  - **GLM5.1**（78 层 = Dense×3 + DSA×75，`chain:'glm'`，`singleTypes:['Dense']`
+    声明前 3 层整层单窗、其余对窗，形态逐位校验）；
+  - **Qwen3.5-27B**（48 层 = 12 周期 × [LA×3 + FA×1]，`denseFFN` 后半为 FFN）、
+    **Qwen3.5-35B**（40 层）、**Qwen3.5-122B**（48 层，与 27B 同层数，靠 FFN/MoE
+    证据表决区分）、**Qwen3.5-397B**（60 层，15 周期）——`chain:'qwen'`、恒对窗
+    （`unitForm:'pair'`），MoE 变体声明 `moeFFN`；
+  - **MiniMax-M3**（60 层 = FA×3 + SA×57，`chain:'mm3'`，与 GLM5.1 同构混合形态；
+    与同为 60 层 MoE 的 Qwen3.5-397B 靠单位形态 + 链族门控双向区分）。
+  「架构示意图 / 每层阶段子行 / 模块汇总条 / 图例」的类型标注与配色均读本库展开层表。
 - 新模型：复制条目改 `id/layers/blocks`（repeat 结构，注意交替收尾层需与真实层序一致），
-  保存刷新即可；结构结论只来自 HcPre/HcPost 硬计数，匹配失败显示
+  保存刷新即可；结构结论只来自层窗硬计数，匹配失败显示
   **「未知模型（实测 N 层）」** 仍完整渲染。
 - `SEMANTICS.markers`（models.js）：改 `layerStart/layerEnd`（前缀容差 `HcPre_<hash>_0`）、
   `mainStart`（Cast 子串）、`mainEnd`（ArgMax）匹配规则；`utilCols` 为统计表 util 列配置。
@@ -121,7 +135,7 @@
 - 5 引导列：`Name | Input Shapes | Count | Duration(us)(总) | Duration(us)(平均)`，
   其后 19 列 util 按需求顺序追加（表头实际存在才显示）：
   - **time 列（10）**：aic_mac / aic_scalar / aic_mte1 / aic_mte2 / aic_fixpipe / aiv_vec /
-    aiv_scalar / aiv_mte2 / aiv_mte3 / aiv —— `SUM` 聚合（缺值记 0 并角标缺省行数）；
+    aiv_scalar / aiv_mte2 / aiv_mte3 / aic —— `SUM` 聚合（缺值记 0 并角标缺省行数）；
   - **ratio 列（9）**：aic_mac / aic_scalar / aic_mte1 / aic_mte2 / aic_fixpipe / aiv_vec /
     aiv_scalar / aiv_mte2 / aiv_mte3 —— **耗时加权平均** Σ(ratio×dur)/Σdur（缺 ratio 行剔除并记缺省数；
     全缺显示 `—`）。
@@ -202,7 +216,7 @@ probe.js / probe-report.*   阶段 0 样本校准（本目录）
 | B1 | 摘要卡数字与 probe 报告一致（主模型起止/前处理/后处理/投机） | test.js 引擎断言 + accept-smoke 合成渲染 |
 | B2 | 结构树 / 条带宽 ∝ Duration / 统计表三作用域列序 | accept-smoke DOM/渲染断言 + 手动核对 |
 | B3 | 复制 TSV / 下载 CSV（BOM） | 浏览器手动（Blob URL） |
-| B4 | 模型库交替结构（C4A×21/C128A×20、Pro 30/29、第3层起严格交替） | test.js 结构断言（274 项内） |
+| B4 | 模型库结构（DeepSeek C4A×21/C128A×20、Pro 30/29；GLM5.1 Dense×3+DSA×75；Qwen3.5 周期 LA×3+FA×1；MiniMax-M3 FA×3+SA×57） | test.js 结构断言 |
 | B5 | 架构图 43 格 + 点击联动定位 / 阶段子行展开选中 / 模块汇总条 chip 高亮 / 排序 ▲▼ 三态 / 筛选清除（whole+run 双形态） | accept-smoke DOM/点击/输入断言 |
 | B6 | 旧缓存数据集（模型库更新前导入）打开即按当前库重链渲染：偶数层 C128A、模块汇总条含 C128A chip | accept-smoke stale 快照回归断言 |
 | B7 | run 整体汇总 = Σ 全部 chunk；整体条下方逐 chunk 模块明细（chip/占比/迷你条），点行联动树/条带选中该 chunk | accept-smoke 分 chunk 场景（3 行 + 点击 chunk 2 断言） |

@@ -6,9 +6,36 @@
  *
  * 窗语义（阶段0 实测校准，详见 probe-report.md 结论段）：
  *   - HcPre..HcPost 一个「半层窗」：注意力半层或 MoE 半层，严格交替；模型 1 层 = 2 窗（attn+moe）。
+ *   - GLM 工具链（无 Hc 标记）：按算子链切窗，两代工具链自动判别 ——
+ *     A2（单 ANB 层）：Dense 层 [Slice(可选)|RmsNorm → AddRmsNormBias 后的
+ *     MatmulCommon_MatMulV2] 整层单窗（role='single'）；DSA 半层
+ *     [Slice(可选)|RmsNorm → QuantBatchMatmulV3] + MoE 半层 [AddRmsNormBias →
+ *     MatmulCommon_MatMulV2] 对窗（role='attn'/'moe'）。
+ *     A3（双 ANB 层，实测【GLM5.1】A3双机：每层 2 个 AddRmsNormBias，MM2 只在
+ *     注意半层内、QBM3 每层多个，均不作边界）：注意半层 [RmsNorm → ANB#1) +
+ *     后半 [ANB#1 → ANB#2]；后半含 MoE 提示 → DSA 对窗，否则 Dense 整层单窗。
+ *     判别依据：两个 ANB 之间无 RmsNorm（A3 每层 #1#2 相邻）→ A3 优先。
+ *   - Qwen 工具链（GemmaRmsNorm + AddRmsNormBias，优先于 GLM 方案）：按模块边界切窗 ——
+ *     GemmaRmsNorm 起链（主模型首层 / 投机草模型首层），相邻 AddRmsNormBias 之间为一个
+ *     模块（终点 = 边界算子前一行的 Start+Duration），注意模块（GDN/GQA）与 FFN 模块
+ *     严格交替对窗（role='attn'/'moe'）；ArgMaxV2 断链（其后新链窗口硬断遍）。
+ *     窗带 role 字段供 dataset.js 形态感知配对；Hc 方案窗 role=null。
+ *   - MiniMax 工具链（GemmaRmsNorm + AddRmsNormBias + SA 证据，优先于 Qwen 方案；mm3 状态机）：
+ *     FA 全注意力层 [Gemma 对(输入norm+q norm) → FusedInfer/SwiGLU 区间] 整层单窗
+ *     （role='single'）；SA 稀疏注意力层对窗 —— attn 半层 [AddRmsNormBias → ANB]
+ *     （含 split_qkv/MsaIndex/SparseAttentionScore）+ moe 半层 [ANB → ANB]
+ *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对，每遍 1 个）
+ *     = 遍起点（prefill 无 ArgMax 的 PP 卡亦可靠此切遍）；ArgMaxV2 断链后首个普通
+ *     RmsNorm 开投机 MTP 单窗（brk+short，独立成采样遍）；末 SA moe 后 ANB 止于
+ *     ArgMaxV2 → tail 遍尾窗（final norm + lm_head，不计层）。
  *   - 遍切分：层窗边界间隙三峰（窗内 ~35µs / pp3 采样段界 ~8ms / 处理片间 ~300ms），
- *     阈值 T = max(p90×K1, p50+K2)，K1=2.5、K2=100µs（PA_SEMANTICS.splitProfile 定稿）。
- *   - 短窗：窗耗时 < 该文件众数窗耗时 × shortWindowFrac(0.3) → 采样/投机解码窗（不计模型层数）。
+ *     阈值 T = max(p90×K1, p50+K2)，K1=2.5、K2=100µs（PA_SEMANTICS.splitProfile 定稿）；
+ *     混含 prefill/decode 遍的 GLM 文件 decode 遍内间隙可达 prefill 的 5-7×，T 被标定
+ *     过低时 decode 遍会被切碎 —— GLM 方案下 Cast 锚定合并修正（遍界间隙区内无
+ *     Cast 主模型起标记的切分并回前遍；Hc 方案采样突发段机制独立校准不受影响）。
+ *   - 短窗：窗耗时 < 该文件众数窗耗时 × shortWindowFrac(0.3) → 采样/投机解码窗（不计模型层数）；
+ *     仅对无 role 的窗（Hc 方案）生效 —— GLM/Qwen 模块窗耗时天然悬殊（GDN≪FFN），
+ *     采样/投机遍改由遍级兜底判定。
  *   - 层标记名容错：Name 精确等于或 startsWith('HcPre_')/('HcPost_')（A2 工具链哈希后缀形态）。
  */
 (function (root, factory) {
@@ -62,15 +89,97 @@ function () {
   function isAnyArgMaxName(nm, sem) { // ArgMax 子串全计（旧工具链回退）
     return nm.indexOf(sem.markers.mainEndAlt.value) >= 0;
   }
+  /* ---------- GLM 工具链层结构标记（markers.glm；Name 子串包含） ---------- */
+  function glmCfg(sem) { return (sem.markers && sem.markers.glm) || null; }
+  function isGlmSliceName(nm, sem) { // Contiguous_Slice：层起点（可选，早于 RmsNorm）
+    var g = glmCfg(sem);
+    return !!g && nm.indexOf(g.slice.value) >= 0;
+  }
+  function isGlmNormName(nm, sem) { // RmsNorm：层起点（须排除 AddRmsNormBias——其名内含 RmsNorm）
+    var g = glmCfg(sem);
+    return !!g && nm.indexOf(g.norm.value) >= 0 && nm.indexOf(g.norm.exclude) < 0;
+  }
+  function isGlmAddNormName(nm, sem) { // AddRmsNormBias：MoE 半层起点
+    var g = glmCfg(sem);
+    return !!g && nm.indexOf(g.addNorm.value) >= 0;
+  }
+  function isGlmQbm3Name(nm, sem) { // QuantBatchMatmulV3：DSA 半层终点
+    var g = glmCfg(sem);
+    return !!g && nm.indexOf(g.attnEnd.value) >= 0;
+  }
+  function isGlmMm2Name(nm, sem) { // MatmulCommon_MatMulV2：层尾（Dense 整层 / MoE 半层终点）
+    var g = glmCfg(sem);
+    return !!g && nm.indexOf(g.tailEnd.value) >= 0;
+  }
+  function isGlmMoeHintName(nm, sem) { // MoE 提示算子（MoeGating/Dispatch/Combine/MegaMoE…）
+    var g = glmCfg(sem);
+    if (!g) return false;
+    for (var i = 0; i < g.moeHints.length; i++) {
+      if (nm.indexOf(g.moeHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  /* ---------- Qwen 工具链层结构标记（markers.qwen；Name 子串包含） ---------- */
+  function qwenCfg(sem) { return (sem.markers && sem.markers.qwen) || null; }
+  function isQwenGemmaName(nm, sem) { // GemmaRmsNorm：链起点（主模型首层/投机草模型首层）
+    var q = qwenCfg(sem);
+    return !!q && nm.indexOf(q.gemma.value) >= 0;
+  }
+  function isQwenAnbName(nm, sem) { // AddRmsNormBias：模块边界（注意/FFN 模块交替）
+    var q = qwenCfg(sem);
+    return !!q && nm.indexOf(q.addNorm.value) >= 0;
+  }
+  function isQwenFaName(nm, sem) { // FusedInferAttentionScore：全注意(GQA)特征算子
+    var q = qwenCfg(sem);
+    return !!q && nm.indexOf(q.faHint.value) >= 0;
+  }
+  function isQwenMoeHintName(nm, sem) { // MoE 证据算子（MoeGatingTopK/Unpermute/Dispatch/Combine/MegaMoE）
+    var q = qwenCfg(sem);
+    if (!q || !q.moeHints) return false;
+    for (var i = 0; i < q.moeHints.length; i++) {
+      if (nm.indexOf(q.moeHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  /* ---------- MiniMax-M3 工具链层结构标记（markers.mm3；Name 子串包含） ---------- */
+  function mm3Cfg(sem) { return (sem.markers && sem.markers.mm3) || null; }
+  function isMm3GemmaName(nm, sem) { // GemmaRmsNorm：FA 层起点对 / embedding norm
+    var c = mm3Cfg(sem);
+    return !!c && nm.indexOf(c.gemma.value) >= 0;
+  }
+  function isMm3AnbName(nm, sem) { // AddRmsNormBias：SA 半层边界 / FA 层内残差
+    var c = mm3Cfg(sem);
+    return !!c && nm.indexOf(c.addNorm.value) >= 0;
+  }
+  function isMm3FaName(nm, sem) { // FusedInferAttentionScore：FA/投机层 GQA 证据
+    var c = mm3Cfg(sem);
+    return !!c && nm.indexOf(c.faHint.value) >= 0;
+  }
+  function isMm3SaName(nm, sem) { // SA 证据算子（split_qkv/MsaIndex/SparseAttentionScore）
+    var c = mm3Cfg(sem);
+    if (!c || !c.saHints) return false;
+    for (var i = 0; i < c.saHints.length; i++) {
+      if (nm.indexOf(c.saHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function isMm3MoeHintName(nm, sem) { // MoE 证据算子（MoeGatingTopK/Unpermute/DispatchFFNCombine/MegaMoE…）
+    var c = mm3Cfg(sem);
+    if (!c || !c.moeHints) return false;
+    for (var i = 0; i < c.moeHints.length; i++) {
+      if (nm.indexOf(c.moeHints[i]) >= 0) return true;
+    }
+    return false;
+  }
 
   /* 半层窗类型提示（仅用于配对校验与未知模型灰字猜测；不做结构断言）。
    * 命中关键字从 kernel Name 里查（小写 contains）。 */
   var KIND_HINTS = {
     attn: ['sparseattn', 'flashattention', 'fmha', 'pagedattention', 'attention',
            'transposebatchmatmul', 'compressor', 'partialrotary', 'mladecode',
-           'rotary', 'c4attention'],
+           'rotary', 'c4attention', 'lightningindexer', 'sparseflashattention'],
     moe:  ['megamoe', 'moegating', 'experts', 'dequantswiglu', 'groupedmatmulswiglu',
-           'gatedffn', 'ffnexperts']
+           'gatedffn', 'ffnexperts', 'moegatingtopk', 'dispatchffncombine']
   };
 
   /** 判定一个窗的类型：统计窗内 kernel 命中的 attn/moe 提示数 */
@@ -90,6 +199,416 @@ function () {
     return null;
   }
 
+  /** noMarkers 自诊断警告：标记普查 + 四方案成立条件 + 近似命中提示
+   * probe = {hc, gemma, norm, anb, qbm3, tail, mm3Sa}（Name 子串命中行数；norm 不含 Gemma/Anb）。
+   * 目的：导入后「未识别出模型结构」时，界面直接给出缺哪类标记 / 为何链不成立。 */
+  function noMarkersWarnings(probe, scheme) {
+    var found = [];
+    if (probe.hc) found.push('HcPre/HcPost×' + probe.hc);
+    if (probe.gemma) found.push('GemmaRmsNorm×' + probe.gemma);
+    if (probe.norm) found.push('RmsNorm×' + probe.norm);
+    if (probe.anb) found.push('AddRmsNormBias×' + probe.anb);
+    if (probe.qbm3) found.push('QuantBatchMatmulV3×' + probe.qbm3);
+    if (probe.tail) found.push('MatmulCommon_MatMulV2×' + probe.tail);
+    if (probe.mm3Sa) found.push('SA证据(MsaIndex/SparseAttention…)×' + probe.mm3Sa);
+    var ws = [];
+    ws.push(scheme
+      ? '已按' + (scheme === 'hc' ? 'HcPre/HcPost' : scheme === 'mm3' ? 'MiniMax 模块链' : scheme === 'qwen' ? 'Qwen 模块链' : 'GLM 算子链') +
+        '方案解析但未切出层窗（链序不完整或标记未配对），按无分层退化形态处理'
+      : '未找到 HcPre/HcPost 或 GLM/Qwen/MiniMax 层结构标记，按无分层退化形态处理');
+    ws.push(found.length
+      ? '标记普查（Name 子串命中行数）：' + found.join('、')
+      : '四套方案标记（HcPre/HcPost、GemmaRmsNorm、RmsNorm、AddRmsNormBias、MatmulCommon_MatMulV2）均未出现');
+    if (!scheme) { // 近似命中：标记存在但组合不齐 → 指明哪条链差什么
+      if (probe.gemma && probe.anb && !probe.mm3Sa) ws.push('GemmaRmsNorm+AddRmsNormBias 有而 SA 证据（split_qkv/MsaIndex/SparseAttentionScore）缺 → MiniMax 模块链不成立（退 Qwen 模块链）');
+      if (probe.gemma && !probe.anb) ws.push('GemmaRmsNorm 有而 AddRmsNormBias 缺 → Qwen/MiniMax 模块链不成立');
+      if (probe.norm && probe.anb && !probe.tail) ws.push('RmsNorm+AddRmsNormBias 有而尾算子 MatmulCommon_MatMulV2 缺 → GLM 算子链不成立');
+    }
+    ws.push('分层规则（满足其一）：① HcPre/HcPost 成对；② GemmaRmsNorm+AddRmsNormBias+SA 证据齐（MiniMax 模块链）；' +
+      '③ GemmaRmsNorm+AddRmsNormBias 齐（Qwen3.5 模块链）；' +
+      '④ RmsNorm+AddRmsNormBias+MatmulCommon_MatMulV2 齐（GLM A2 算子链）；' +
+      '⑤ RmsNorm+相邻双 AddRmsNormBias（GLM A3 层链，见 markers.glm 注释）。算子名按 js/models.js ' +
+      'SEMANTICS.markers 区分大小写子串匹配，不同版本工具链算子名不符时在该处校准');
+    return ws;
+  }
+
+  /* ---------- GLM 算子链状态机 ----------
+   * 输入：时间序事件（k 6..11；3/4/5 已另行收集）+ 行时长表。
+   * 产窗规则（对齐 GLM5.1 kernel_details.csv 实测语义）：
+   *   Dense 层（单窗整层） ：[Slice(可选)|RmsNorm 起 → AddRmsNormBias 之后的
+   *     MatmulCommon_MatMulV2 止]，role='single'；
+   *   DSA 半层（注意）     ：[Slice(可选)|RmsNorm 起 → QuantBatchMatmulV3 止]，role='attn'；
+   *   MoE 半层             ：[AddRmsNormBias 起 → MatmulCommon_MatMulV2 止]，role='moe'。
+   * 判别：QBM3 出现在 AddRmsNormBias 之前 ⇒ DSA+MoE 对窗层；未出现 ⇒ Dense 候选，
+   *   此时若 AddRmsNormBias 之后见 MoE 提示算子（MoeGating/Dispatch/Combine/MegaMoE）
+   *   则按「QBM3 缺失的 DSA 层」回退（注意半层止于 AddRmsNormBias 起点），否则 Dense 单窗。
+   * 兜底：层尾 MM2 缺失 → 以下一层起点（或文件末行）封窗并记警告。 */
+  function glmChainWindows(evs, rowS, rowD, warnings) {
+    var wins = [];
+    var pend = null;    // {s, ri} 当前层起点（Slice/RmsNorm，先到者）
+    var moeS = null;    // {s, ri} AddRmsNormBias（MoE 半层起点）
+    var denseP = null;  // {s, ri} 无 QBM3 层的起点（Dense 候选）
+    var moeHint = false;
+    function endOf(e) { return e.s + (rowD[e.ri] || 0); }
+    function pushW(s0, ri0, e1, role) {
+      var e = endOf(e1);
+      wins.push({ k: wins.length, s: s0, e: e, d: e - s0, short: false,
+                  kind: null, role: role, preIdx: ri0, postIdx: e1.ri });
+    }
+    function pushWEnd(s0, ri0, eVal, ri1, role) { // 显式终点（回退/兜底用）
+      wins.push({ k: wins.length, s: s0, e: eVal, d: eVal - s0, short: false,
+                  kind: null, role: role, preIdx: ri0, postIdx: ri1 });
+    }
+    /** 封窗（尾算子 MM2 到达）：按 QBM3/MoE 提示判别 Dense 单窗或 DSA+MoE 对窗 */
+    function closeAtTail(ev) {
+      if (denseP) {
+        if (moeHint && moeS) { // QBM3 缺失的 DSA 层：注意半层止于 AddRmsNormBias 起点
+          pushWEnd(denseP.s, denseP.ri, moeS.s, moeS.ri, 'attn');
+          pushW(moeS.s, moeS.ri, ev, 'moe');
+        } else {
+          pushW(denseP.s, denseP.ri, ev, 'single'); // Dense 整层单窗
+        }
+      } else if (moeS) {
+        pushW(moeS.s, moeS.ri, ev, 'moe');
+      } else if (pend) { // 罕见：无 AddRmsNormBias 直接层尾 → 按整层单窗
+        pushW(pend.s, pend.ri, ev, 'single');
+      }
+      pend = null; moeS = null; denseP = null; moeHint = false;
+    }
+    /** 兜底封窗（下一层起点/文件末行）：t 为终点时刻 */
+    function closeFallback(t, riRef, warn) {
+      if (warn) warnings.push('GLM 层尾缺 MatmulCommon_MatMulV2，已按后续边界兜底封窗');
+      if (denseP) {
+        if (moeHint && moeS) {
+          pushWEnd(denseP.s, denseP.ri, moeS.s, moeS.ri, 'attn');
+          pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe');
+        } else pushWEnd(denseP.s, denseP.ri, t, riRef, 'single');
+      } else if (moeS) pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe');
+      else if (pend) pushWEnd(pend.s, pend.ri, t, riRef, 'attn');
+      pend = null; moeS = null; denseP = null; moeHint = false;
+    }
+    for (var i = 0; i < evs.length; i++) {
+      var ev = evs[i];
+      if (ev.k === 6) { // Contiguous_Slice：层起点（早于 RmsNorm；重复以先者为准）
+        if (!pend && !denseP && !moeS) pend = { s: ev.s, ri: ev.ri, fromSlice: true };
+      } else if (ev.k === 7) { // RmsNorm：层起点（首个；层内多次 RmsNorm/前置 Slice 以最早者为准）
+        if (denseP || moeS) closeFallback(ev.s, ev.ri, true); // 前层尾未封 → 兜底
+        if (!pend) pend = { s: ev.s, ri: ev.ri };
+      } else if (ev.k === 9) { // QuantBatchMatmulV3：DSA 半层终点
+        if (pend) { pushW(pend.s, pend.ri, ev, 'attn'); pend = null; }
+      } else if (ev.k === 8) { // AddRmsNormBias：MoE 半层起点；无 QBM3 → Dense 候选
+        moeS = { s: ev.s, ri: ev.ri };
+        if (pend) { denseP = { s: pend.s, ri: pend.ri }; pend = null; }
+        moeHint = false;
+      } else if (ev.k === 11) { // MoE 提示算子：AddRmsNormBias 之后出现才算
+        if (moeS) moeHint = true;
+      } else if (ev.k === 10) { // MatmulCommon_MatMulV2：层尾
+        closeAtTail(ev);
+      }
+    }
+    // 末层缺 MM2 → 文件最大行结束（Start+Duration）兜底
+    if (pend || denseP || moeS) {
+      var maxE = -Infinity, maxRi = 0;
+      for (var r = 1; r < rowS.length; r++) {
+        if (isNaN(rowS[r]) || rowD[r] == null) continue;
+        var e2 = rowS[r] + rowD[r];
+        if (e2 > maxE) { maxE = e2; maxRi = r; }
+      }
+      if (maxE === -Infinity) maxE = moeS ? moeS.s : (denseP ? denseP.s : pend.s);
+      closeFallback(maxE, maxRi, true);
+    }
+    return wins;
+  }
+
+  /* ---------- GLM A3 工具链状态机（双 AddRmsNormBias 层链） ----------
+   * A3 实测（【GLM5.1】Prefill-PP4DP1TP8-A3双机，b46c2537…×2）：与 A2 算子链同源
+   * 不同形——每层 2 个 AddRmsNormBias（后注意 #1 / 后 FFN·MoE #2）；
+   * MatmulCommon_MatMulV2（A2 名）改名 MatMulCommon_MatMulV2 且只出现于注意半层
+   * 内部（不再作层尾）；QuantBatchMatmulV3 每层多个（不再作半层终点）；层首 Slice
+   * 同样层中间出现（起点只能用 RmsNorm）。
+   * 产窗规则：
+   *   层起点 = RmsNorm 族算子（层内后续 RmsNorm 族如 KvRmsNormRopeCache 以首个为准）；
+   *   注意半层 = [层起 → AddRmsNormBias#1 起)，后半 = [#1 → #2 止]（#1 归后半首算子）；
+   *   后半内出现 MoE 提示算子 → DSA+MoE 对窗（attn+moe）；无 → Dense 整层单窗。
+   * 兜底：#2 缺失（每遍末层实测即无，#1 后直接跨机通信间隙进入下一遍）→ 以下一层
+   *   RmsNorm 或文件末封窗，终点取最近标记算子结束（通信间隙不入层窗）；
+   *   孤立 RmsNorm（无 ANB 边界）不成层，防伪窗。 */
+  function glmA3ChainWindows(evs, rowS, rowD, warnings) {
+    var wins = [];
+    var pend = null;      // {s, ri} 层起点（首个 RmsNorm 族算子）
+    var anb1 = null;      // {s, ri} AddRmsNormBias#1（注意半层终点 / 后半起点）
+    var moeHint = false;  // 后半内 MoE 提示算子（#1 与 #2 之间）
+    var lastMk = null;    // {e, ri} 最近标记算子结束（兜底封窗终点）
+    function endOf(e) { return e.s + (rowD[e.ri] || 0); }
+    function pushW(s0, ri0, e1, ri1, role) {
+      wins.push({ k: wins.length, s: s0, e: e1, d: e1 - s0, short: false,
+                  kind: null, role: role, preIdx: ri0, postIdx: ri1 });
+    }
+    function closeLayer(endVal, riEnd) { // ANB#2 到达或兜底封层
+      if (anb1 && pend) {
+        if (moeHint) { // DSA+MoE 对窗：注意半层止于 #1 起点，后半 [ #1 → #2/兜底 ]
+          pushW(pend.s, pend.ri, anb1.s, anb1.ri, 'attn');
+          pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe');
+        } else {       // Dense 整层单窗（后半无 MoE 证据）
+          pushW(pend.s, pend.ri, endVal, riEnd, 'single');
+        }
+      } else if (anb1) { // 罕见：层起缺失只有后半
+        pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe');
+      }
+      // 孤立 pend（无 ANB 边界）→ 弃：不成层，交由后续层吸收
+      pend = null; anb1 = null; moeHint = false;
+    }
+    for (var i = 0; i < evs.length; i++) {
+      var ev = evs[i];
+      if (ev.k === 7) { // RmsNorm：层起点（前层 #2 缺 → 兜底封层；首个为准）
+        if (anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
+        if (!pend) pend = { s: ev.s, ri: ev.ri };
+      } else if (ev.k === 8) { // AddRmsNormBias：#1 后半起 / #2 层尾
+        if (!anb1) { anb1 = { s: ev.s, ri: ev.ri }; if (!pend) pend = { s: ev.s, ri: ev.ri }; moeHint = false; }
+        else closeLayer(endOf(ev), ev.ri);
+      } else if (ev.k === 11) { // MoE 提示：#1 之后出现才算（注意半层/层间忽略）
+        if (anb1) moeHint = true;
+      }
+      // k6 Slice / k9 QBM3 / k10 MM2：A3 不作边界，仅推进兜底终点
+      // （k3/4/5 Cast/ArgMax 不推进——遍间通信间隙后的下一遍 Cast 会把末层窗拉过间隙）
+      if (ev.k >= 6 && ev.k <= 11) {
+        var e2 = endOf(ev);
+        if (!lastMk || e2 > lastMk.e) lastMk = { e: e2, ri: ev.ri };
+      }
+    }
+    if (pend || anb1) { // 文件末层兜底
+      var endF = lastMk ? lastMk.e : (anb1 ? anb1.s : pend.s);
+      closeLayer(endF, lastMk ? lastMk.ri : (anb1 ? anb1.ri : pend.ri));
+    }
+    return wins;
+  }
+
+  /* ---------- Qwen 算子链状态机（模块边界切窗） ----------
+   * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
+   * 产窗规则（对齐 Qwen3.5-27B kernel_details.csv 实测语义）：
+   *   链起点 = GemmaRmsNorm（主模型首层；主模型止后的投机草模型首层同式）；
+   *   模块边界 = AddRmsNormBias：相邻边界之间为一个模块，注意模块（GDN 线性注意 /
+   *     GQA 全注意）与 FFN/MoE 模块严格交替 → 每层 = 对窗（role='attn'/'moe'）；
+   *   模块终点 = 边界算子前一行的 Start+Duration（前序行结束时刻的最大值，
+   *     不越过下一边界起点）——AddRmsNormBias 归下一模块首算子；
+   *   fa 标记 = 注意模块内出现 FusedInferAttentionScore → GQA（全注意），
+   *     否则 GDN（线性注意）；
+   *   moe 标记 = 模块内出现 MoE 证据算子（MoeGatingTopK/MoeTokenUnpermute/
+   *     DispatchFFNCombine/Dispatch/Combine/MegaMoE）→ 该模块为 MoE（区分 27B 的
+   *     Dense FFN 后半模块与 35B/122B/397B 的 MoE，dataset.matchModel 按此表决）；
+   *   ArgMaxV2 = 断链（主模型止 / 一次投机推理止），其后新链首窗置 brk（硬断遍，
+   *     保证投机链独立成遍，不受间隙阈值影响）。
+   *   tail 标记 = 链收尾时模块数为奇数（≥3）：链以 attn 起、层恒 attn+moe 成对 →
+   *     奇数 ⟺ 链末模块无配对（交替后仍 attn）＝主模型 final norm 的 AddRmsNormBias
+   *     开出的**模型尾**（final norm + lm_head），非层结构 → 置 tail，不计层单位
+   *     （modelWindowsOfPass 剔除，耗时归后处理）。平衡链（偶数模块）不受影响。 */
+  function qwenChainWindows(rowN, rowS, rowD, sem, warnings) {
+    var wins = [];
+    var chain = false;      // 处于一条 GemmaRmsNorm 起的链（主模型 / 投机链）
+    var cur = null;         // 当前模块 { s, ri, role, maxE, fa, moe, brk }
+    var lastRole = null;    // 链内上一模块角色（交替依据）
+    var pendingBrk = false; // ArgMax 之后的新链首窗硬断遍
+    var chainWin0 = 0;      // 当前链首窗下标（奇偶计数判模型尾）
+    function closeAt(endVal, riEnd) {
+      if (!cur) return;
+      var e = Math.min(cur.maxE, endVal); // 不越过下一模块起点
+      if (e < cur.s) e = cur.s;
+      wins.push({ k: wins.length, s: cur.s, e: e, d: e - cur.s, short: false,
+                  kind: null, role: cur.role, fa: !!cur.fa, moe: !!cur.moe, brk: !!cur.brk,
+                  preIdx: cur.ri, postIdx: riEnd });
+      cur = null;
+    }
+    function closeChainTail() { // 链收尾奇偶判定（见上注）：奇数链末模块 = 模型尾
+      var nChain = wins.length - chainWin0;
+      if (nChain >= 3 && (nChain % 2) === 1) wins[wins.length - 1].tail = true;
+    }
+    for (var ri = 1; ri < rowN.length; ri++) {
+      var nm = rowN[ri];
+      if (!nm || isNaN(rowS[ri])) continue;
+      var s = rowS[ri], e = s + (rowD[ri] || 0);
+      if (isQwenGemmaName(nm, sem)) {          // 链起点（容错：层内出现亦按模块界处理）
+        if (cur) closeAt(s, ri);
+        if (!chain) chainWin0 = wins.length;    // 新链首窗（链内 Gemma 容错不重置）
+        chain = true; lastRole = 'attn';
+        cur = { s: s, ri: ri, role: 'attn', maxE: e, fa: false, moe: false, brk: pendingBrk };
+        pendingBrk = false;
+      } else if (chain && isQwenAnbName(nm, sem)) {  // 模块边界：注意/FFN(MoE)交替
+        if (cur) closeAt(s, ri);
+        var role = lastRole === 'attn' ? 'moe' : 'attn';
+        lastRole = role;
+        cur = { s: s, ri: ri, role: role, maxE: e, fa: false, moe: false, brk: false };
+      } else if (chain && isQwenFaName(nm, sem)) {   // FIA → 当前注意模块为 GQA
+        if (cur) { cur.fa = true; if (e > cur.maxE) cur.maxE = e; }
+      } else if (chain && isMainEndName(nm, sem)) {  // ArgMaxV2 → 断链
+        if (cur) { closeAt(s, ri); closeChainTail(); } // 末模块止于 ArgMax 前一算子结束
+        chain = false; pendingBrk = true;
+      } else if (cur) {                              // 模块内普通算子：推进结束时刻
+        if (isQwenMoeHintName(nm, sem)) cur.moe = true; // MoE 证据算子 → 窗标记
+        if (e > cur.maxE) cur.maxE = e;
+      }
+    }
+    if (cur) { closeAt(cur.maxE, cur.ri); closeChainTail(); } // 文件末模块兜底（含奇偶尾判定）
+    if (wins.length && wins.every(function (w) { return w.role === 'attn'; })) {
+      warnings.push('Qwen 模块边界 AddRmsNormBias 缺失，注意模块未配对 FFN');
+    }
+    return wins;
+  }
+
+  /* ---------- MiniMax-M3 模块链状态机（FA 整层单窗 + SA/MoE 对窗 + 投机单窗） ----------
+   * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
+   * 产窗规则（对齐 MiniMax-M3 kernel_details.csv 实测语义，60 层 = 3 FA + 57 SA）：
+   *   Gemma 事件流 run = 连续 GemmaRmsNorm 行（仅被非 Gemma 事件行——ANB/SA/MoE/FA
+   *   证据、ArgMax——打断；普通行 matmul/通信/rope/Swiglu/Cast 不断）。run 的闭算子
+   *   定其义：闭于 FusedInfer → FA 层起点对（输入 norm + q norm，层起点 = run 倒数
+   *   第 2 个），开 FA 整层单窗（role='single'）；闭于 SA 证据（MsaIndex 等）→ SA
+   *   层内 q/k 对，为注意半层内容不开窗。run 长 ≥3（embedding norm 紧邻 FA1 对，
+   *   每遍恰 1 个）= 遍起点 → FA 首窗 brk 硬断遍（prefill 无 ArgMax 的 PP 卡亦可靠
+   *   此切遍）；
+   *   SA 层对窗：attn 半层起 = AddRmsNormBias（FA3 层内残差 ANB 与 SA1 attn 起为
+   *     同一物理算子——ANB pend 证据段判别：pend 后续边界前出现 SA 证据 → attn 边界；
+   *     FA 层内 ANB#1/#2 由下一 Gemma 对吸收，新 ANB 替换旧 pend）；moe 半层起 =
+   *     attn 半层内下一个 ANB（直开，SA 半层内无其它 ANB）；
+   *   遍尾 = 末 SA moe 后 ANB pend 无 SA/MoE 证据、止于 ArgMaxV2（final norm +
+   *     lm_head）→ tail 窗（不计层单位，耗时归后处理）；
+   *   ArgMaxV2 = 主采样（首个 = 主模型结束锚点）+ 断链：其后首个普通 RmsNorm
+   *     （投机 MTP 层输入 norm，非 Gemma/ANB 族；每投机遍 3-5 个）开投机单窗
+   *     （brk+short+role='single'，独立成采样遍），止于下一个 ArgMaxV2。防御：
+   *     无 fa/sa/moe 证据的投机窗在下一 FA 层起点到达时弃窗，brk 移交新 FA 窗
+   *     （实测末个 ArgMax 后无 RmsNorm，正常数据不触发）。 */
+  function mm3ChainWindows(rowN, rowS, rowD, sem, warnings) {
+    var wins = [];
+    var st = 'idle';        // idle | fa | saAttn | saMoe | spec
+    var cur = null;         // 当前窗 { s, ri, role, maxE, maxRi, brk, short, fa, moe, sa, tail }
+    var gRun = [];          // 事件流连续 GemmaRmsNorm 行号（见上注）
+    var pend = null;        // {s, ri} 未决 ANB（SA attn 边界 / 遍尾 / FA 内吸收）
+    var pendingBrk = false; // ArgMax 断链后：投机窗 / 新 FA 窗承接 brk
+    function pushAt(endVal, riEnd) {
+      if (!cur) return;
+      var e = Math.min(cur.maxE, endVal); // 不越过下一窗起点
+      if (e < cur.s) e = cur.s;
+      wins.push({ k: wins.length, s: cur.s, e: e, d: e - cur.s, short: !!cur.short,
+                  kind: null, role: cur.role, fa: !!cur.fa, moe: !!cur.moe, sa: !!cur.sa,
+                  brk: !!cur.brk, tail: !!cur.tail, preIdx: cur.ri, postIdx: riEnd });
+      cur = null;
+    }
+    function openW(s, ri, role, brk, short) {
+      cur = { s: s, ri: ri, role: role, maxE: s + (rowD[ri] || 0), maxRi: ri,
+              brk: !!brk, short: !!short, fa: false, moe: false, sa: false, tail: false };
+    }
+    function advance(e, ri) { // 普通行/内容行推进当前窗结束时刻
+      if (cur && e > cur.maxE) { cur.maxE = e; cur.maxRi = ri; }
+    }
+    /** 封 Gemma run（闭算子 closer：'fa' | 'sa' | 其它事件）：
+     *  闭于 FusedInfer（或 fa/idle/spec 态的其它事件——数据缺口防御）→ FA 层起点对，
+     *  开 FA 窗（run≥3 = 遍起点 → brk）；闭于 SA 证据 → SA 层内 q/k 对，不开窗
+     *  （其行已作半层内容推进）。 */
+    function closeRun(closer) {
+      var run = gRun; gRun = [];
+      if (run.length < 2) return; // 孤立 Gemma 不成层
+      var faStart = closer === 'fa' ||
+        (closer !== 'sa' && (st === 'fa' || st === 'idle' || st === 'spec'));
+      if (!faStart) return;
+      var g0 = run[run.length - 2]; // 输入 norm（run≥3 时倒数第 2 个隔开 embedding norm）
+      var faS = rowS[g0];
+      if (st === 'spec' && cur && !cur.fa && !cur.sa && !cur.moe) {
+        cur = null;          // 无证据投机窗（ArgMax 后预处理误开）→ 弃窗
+        pendingBrk = true;   // 其 brk（遍断点）移交新 FA 窗
+      } else if (cur) {
+        pushAt(faS, g0);     // 前窗（FA/SA 半层/投机）止于新 FA 层起点
+      }
+      var brk = run.length >= 3 || pendingBrk;
+      pendingBrk = false;
+      pend = null;           // FA 层内 ANB（#1/#2）随层吸收
+      st = 'fa';
+      openW(faS, g0, 'single', brk, false);
+    }
+    for (var ri = 1; ri < rowN.length; ri++) {
+      var nm = rowN[ri];
+      if (!nm || isNaN(rowS[ri])) continue;
+      var s = rowS[ri], e = s + (rowD[ri] || 0);
+      var isG = isMm3GemmaName(nm, sem);
+      var isA = !isG && isMm3AnbName(nm, sem);
+      var isSa = !isG && !isA && isMm3SaName(nm, sem);
+      var isMoe = !isG && !isA && !isSa && isMm3MoeHintName(nm, sem);
+      var isFa = !isG && isMm3FaName(nm, sem);
+      var isAmx = !isG && isMainEndName(nm, sem);
+      var isRn = !isG && !isA && !isAmx && isGlmNormName(nm, sem); // 普通 RmsNorm（投机层）
+      if (isG) {                    // Gemma：run 成员同时是当前窗内容
+        gRun.push(ri);
+        advance(e, ri);
+        continue;
+      }
+      if (gRun.length && (isA || isSa || isMoe || isFa || isAmx)) {
+        closeRun(isFa ? 'fa' : (isSa ? 'sa' : 'x'));
+      }
+      if (isA) {                    // AddRmsNormBias
+        if (st === 'saAttn') {      // attn 半层内唯一下一 ANB = moe 边界 → 直开对窗后半
+          pushAt(s, ri);
+          openW(s, ri, 'moe', false, false);
+          st = 'saMoe';
+        } else if (st === 'fa' || st === 'saMoe' || st === 'idle') {
+          pend = { s: s, ri: ri };  // 未决（新 ANB 替换旧 pend：FA #1→#2 取近者）
+        } else {
+          advance(e, ri);           // spec：投机层内 ANB 吸收
+        }
+      } else if (isSa) {            // SA 证据（split_qkv/MsaIndex/SparseAttentionScore）
+        if (pend && st !== 'spec') { // pend = SA attn 边界（含 FA3 层内 ANB#2 同算子）
+          if (cur) pushAt(pend.s, pend.ri);
+          openW(pend.s, pend.ri, 'attn', false, false);
+          pend = null;
+          st = 'saAttn';
+        } else if (st === 'fa' || st === 'saMoe') { // ANB 缺失防御：就地开 attn 半层
+          pushAt(s, ri);
+          openW(s, ri, 'attn', false, false);
+          st = 'saAttn';
+        }
+        if (cur) { cur.sa = true; advance(e, ri); }
+      } else if (isMoe) {           // MoE 证据（MoeGatingTopK/MegaMoE…）
+        if (st === 'saAttn' && !pend) { // ANB 缺失防御：attn 半层内直现 MoE 证据
+          pushAt(s, ri);
+          openW(s, ri, 'moe', false, false);
+          st = 'saMoe';
+        } else if (pend && (st === 'fa' || st === 'idle')) { // FA 内 ANB 后直现 MoE 证据
+          if (cur) pushAt(pend.s, pend.ri);
+          openW(pend.s, pend.ri, 'moe', false, false);
+          pend = null;
+          st = 'saMoe';
+        }
+        if (cur) { cur.moe = true; advance(e, ri); }
+      } else if (isFa) {            // FusedInferAttentionScore（FA/投机层 GQA 证据）
+        if (cur) { cur.fa = true; advance(e, ri); }
+      } else if (isAmx) {           // ArgMaxV2：主采样 + 断链
+        if (st === 'saMoe' && pend) { // 末 SA moe 后 ANB 止于此 = final norm + lm_head 遍尾
+          pushAt(pend.s, pend.ri);
+          wins.push({ k: wins.length, s: pend.s, e: s, d: s - pend.s, short: false,
+                      kind: null, role: 'single', fa: false, moe: false, sa: false,
+                      brk: false, tail: true, preIdx: pend.ri, postIdx: ri });
+          pend = null;
+        } else if (cur) {
+          pushAt(s, ri);            // 常规收窗（投机窗止于其 ArgMax；缺口防御含 FA/attn）
+        }
+        pend = null;
+        st = 'idle';
+        pendingBrk = true;
+      } else if (isRn) {            // 普通 RmsNorm
+        if (st === 'idle' && pendingBrk) { // ArgMax 后首个 = 投机 MTP 层输入 norm → 投机单窗
+          openW(s, ri, 'single', true, true);
+          st = 'spec';
+        } else {
+          advance(e, ri);           // 层内/投机内后续 RmsNorm = 内容
+        }
+      } else {
+        advance(e, ri);             // 普通行（matmul/通信/rope/Swiglu/Cast…）
+      }
+    }
+    if (gRun.length >= 2) closeRun('x');    // 文件末 run 兜底（FA 开窗后由下方封窗）
+    if (cur) pushAt(cur.maxE, cur.maxRi);   // 文件末窗兜底（截断卡末层）
+    if (!wins.length) {
+      warnings.push('MiniMax 模块链未切出层窗（GemmaRmsNorm 对 / AddRmsNormBias 边界序列不完整）');
+    }
+    return wins;
+  }
+
   /* ---------- 主入口 ----------
    * parse(rows2d, headerMap, sem, opts)
    *   rows2d 由 csv.parseCsvText 产出（rows2d[0] = 表头行）
@@ -98,10 +617,14 @@ function () {
    * {
    *   map, rows,                 // 表头映射与原始行引用（详情抽屉用）
    *   nKernels, minStart,        // 有效行数、文件最小 start（归零基准, µs）
-   *   windows: [{ k, s, e, d, short, kind, preIdx, postIdx }],   // 时间序；s/e/d 已归零
-   *   passes:  [{ k, s, e, d, nWin, nShort, winLo, winHi }],     // 遍；winLo..winHi 为 windows 下标
+   *   windows: [{ k, s, e, d, short, kind, role, preIdx, postIdx }], // 时间序；s/e/d 已归零；
+   *                                                             // role: GLM 方案 'single'/'attn'/'moe'，Hc 方案 null
+   *   passes:  [{ k, s, e, d, nWin, nShort, winLo, winHi, phase }], // 遍；winLo..winHi 为 windows 下标；
+   *                                                             // phase: 'prefill'|'decode'|null（算子名证据，phaseHints 可配）
    *   markers: { cast: [{s}], argMaxExact: [{s}], argMaxAll: [{s}] },
    *   unpairedPre / unpairedPost, mode, warnings
+   *   scheme: 'hc'|'qwen'|'glm'|null,  // 命中的分层方案（HcPre/HcPost > Qwen 模块链 > GLM A3 层链 > GLM A2 算子链）
+   *   probe: { hc, gemma, norm, anb, qbm3, tail, anbPair }  // 方案标记普查（Name 子串命中行数；anbPair=相邻双 ANB 计数）
    * }
    * mode: 'layered' 有层窗 / 'noMarkers' 无任何 HcPre/HcPost
    */
@@ -137,20 +660,62 @@ function () {
       if (!isNaN(rowS[ri3])) rowS[ri3] -= minStart;
     }
 
-    // --- 事件扫描（层标记 FIFO/LIFO 配对 + Cast/ArgMax）---
-    var evs = []; // {ri, s, d, k(1=pre 2=post 3=cast 4=argmaxExact 5=argmaxAlt), nm}
+    // --- 事件扫描（层标记 + Cast/ArgMax；三方案：HcPre/HcPost、GLM 算子链、Qwen 模块链）---
+    /* 事件种类 k：1=HcPre 2=HcPost 3=Cast 4=ArgMaxV2(精确) 5=ArgMax(子串)
+     *   6=GLM Slice 7=GLM RmsNorm 8=AddRmsNormBias(GLM/Qwen 共用) 9=GLM QuantBatchMatmulV3
+     *   10=GLM MatmulCommon_MatMulV2 11=GLM MoE 提示算子 12=Qwen GemmaRmsNorm */
+    var evs = []; // {ri, s, k}
+    var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0;
     for (var ri4 = 1; ri4 < rows.length; ri4++) {
       var nm4 = rowN[ri4];
       if (!nm4) continue;
       var s4 = rowS[ri4];
       if (isNaN(s4)) continue;
-      if (isLayerStartName(nm4, sem)) evs.push({ ri: ri4, s: s4, k: 1 });
-      else if (isLayerEndName(nm4, sem)) evs.push({ ri: ri4, s: s4, k: 2 });
-      else if (isMainStartName(nm4, sem)) evs.push({ ri: ri4, s: s4, k: 3 });
-      else if (isMainEndName(nm4, sem)) evs.push({ ri: ri4, s: s4, k: 4 });
-      else if (isAnyArgMaxName(nm4, sem)) evs.push({ ri: ri4, s: s4, k: 5 });
+      var k4 = 0;
+      if (isLayerStartName(nm4, sem)) k4 = 1;
+      else if (isLayerEndName(nm4, sem)) k4 = 2;
+      else if (isMainStartName(nm4, sem)) k4 = 3;
+      else if (isMainEndName(nm4, sem)) k4 = 4;
+      else if (isAnyArgMaxName(nm4, sem)) k4 = 5;
+      else if (isGlmSliceName(nm4, sem)) k4 = 6;
+      else if (isQwenGemmaName(nm4, sem)) { k4 = 12; nGemma++; } // 须先于 k=7（GemmaRmsNorm 含 RmsNorm 子串）
+      else if (isGlmNormName(nm4, sem)) { k4 = 7; nGlmNorm++; }
+      else if (isGlmAddNormName(nm4, sem) || isQwenAnbName(nm4, sem)) {
+        k4 = 8; nGlmAddNorm++;
+        if (isQwenAnbName(nm4, sem)) nQwenAnb++;
+      }
+      else if (isGlmQbm3Name(nm4, sem)) { k4 = 9; nQbm3++; }
+      else if (isGlmMm2Name(nm4, sem)) { k4 = 10; nGlmTail++; }
+      else if (isGlmMoeHintName(nm4, sem)) k4 = 11;
+      if (isMm3SaName(nm4, sem)) nMm3Sa++; // MiniMax SA 证据（独立于 k 分类，mm3 机器自扫描行）
+      if (k4 === 1 || k4 === 2) nHc++;
+      if (k4) evs.push({ ri: ri4, s: s4, k: k4 });
     }
     evs.sort(function (a, b) { return a.s - b.s || a.k - b.k; });
+
+    /* 方案选择：有 HcPre/HcPost → DeepSeek 工具链 LIFO 配对；
+     * 否则 GemmaRmsNorm+AddRmsNormBias+SA 证据齐 → MiniMax 模块链（优先于 Qwen ——
+     *   两工具链同用 GemmaRmsNorm/AddRmsNormBias，mm3 以 SA 证据算子区分）；
+     * 否则 GemmaRmsNorm+AddRmsNormBias 齐 → Qwen 模块链（优先于 GLM ——
+     *   GLM 尾算子 MatmulCommon_MatMulV2 为通用算子，不能单独定性）；
+     * 否则 GLM 链完整 → A3 双 ANB 层链（两个 AddRmsNormBias 之间无 RmsNorm，
+     *   实测每层 2 个 ANB）优先于 A2 算子链（RmsNorm + ANB + 尾算子）；
+     * 均无 → noMarkers 退化。 */
+    var useHc = nHc > 0;
+    var useMm3 = !useHc && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0;
+    var useQwen = !useHc && !useMm3 && nGemma > 0 && nQwenAnb > 0;
+    // A3 判别：k8(ANB) 后未见 k7(RmsNorm) 又现 k8 = 双 ANB 层（A2 每层仅 1 个 ANB）
+    var nAnbPair = 0, anbOpen = false;
+    for (var pi2 = 0; pi2 < evs.length; pi2++) {
+      var kk = evs[pi2].k;
+      if (kk === 7) anbOpen = false;
+      else if (kk === 8) { if (anbOpen) nAnbPair++; anbOpen = true; }
+    }
+    var useGlmA3 = !useHc && !useMm3 && !useQwen && nGlmNorm > 0 && nGlmAddNorm > 0 && nAnbPair > 0;
+    var useGlm = !useHc && !useMm3 && !useQwen && !useGlmA3 && nGlmNorm > 0 && nGlmAddNorm > 0 && nGlmTail > 0;
+    // 方案标记 + 普查（诊断用：noMarkers 时自报缺哪类标记；diag.js 同源复用）
+    var scheme = useHc ? 'hc' : (useMm3 ? 'mm3' : (useQwen ? 'qwen' : ((useGlmA3 || useGlm) ? 'glm' : null)));
+    var probe = { hc: nHc, gemma: nGemma, norm: nGlmNorm, anb: nGlmAddNorm, qbm3: nQbm3, tail: nGlmTail, anbPair: nAnbPair, mm3Sa: nMm3Sa };
 
     var wins = [];
     var stack = []; // LIFO：兼容嵌套与串行两种形态；串行时等价 FIFO
@@ -158,31 +723,42 @@ function () {
     var cast = [], argMaxExact = [], argMaxAll = [];
     for (var ei = 0; ei < evs.length; ei++) {
       var ev = evs[ei];
-      if (ev.k === 1) stack.push(ev);
-      else if (ev.k === 2) {
-        if (!stack.length) { unpairedPost.push(ev); continue; }
-        var pre = stack.pop();
-        var d = (ev.s + (rowD[ev.ri] || 0)) - pre.s;
-        wins.push({ k: wins.length, s: pre.s, e: ev.s + (rowD[ev.ri] || 0),
-                    d: d, short: false, kind: null, preIdx: pre.ri, postIdx: ev.ri });
-      }
-      else {
-        var mEnd = ev.s + (rowD[ev.ri] || 0); // 结束 = Start + Duration
-        if (ev.k === 3) cast.push({ s: ev.s, e: mEnd, ri: ev.ri });
-        else if (ev.k === 4) { argMaxExact.push({ s: ev.s, e: mEnd, ri: ev.ri }); argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri }); }
-        else argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri });
+      var mEnd = ev.s + (rowD[ev.ri] || 0); // 结束 = Start + Duration
+      if (ev.k === 3) cast.push({ s: ev.s, e: mEnd, ri: ev.ri });
+      else if (ev.k === 4) { argMaxExact.push({ s: ev.s, e: mEnd, ri: ev.ri }); argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri }); }
+      else if (ev.k === 5) argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri });
+      else if (useHc) {
+        if (ev.k === 1) { stack.push(ev); continue; }
+        if (ev.k === 2) {
+          if (!stack.length) { unpairedPost.push(ev); continue; }
+          var pre = stack.pop();
+          var d = mEnd - pre.s;
+          wins.push({ k: wins.length, s: pre.s, e: mEnd,
+                      d: d, short: false, kind: null, role: null, preIdx: pre.ri, postIdx: ev.ri });
+        }
       }
     }
-    if (stack.length) unpairedPre = stack;
+    if (useHc && stack.length) unpairedPre = stack;
+
+    // --- GLM 算子链状态机（A3 双 ANB 层链 / A2 Dense 单窗 + DSA+MoE 对窗）---
+    if (useGlmA3) wins = glmA3ChainWindows(evs, rowS, rowD, warnings);
+    else if (useGlm) wins = glmChainWindows(evs, rowS, rowD, warnings);
+
+    // --- Qwen 模块链状态机（注意+FFN 对窗；ArgMax 断链/投机）---
+    if (useQwen) wins = qwenChainWindows(rowN, rowS, rowD, sem, warnings);
+
+    // --- MiniMax 模块链状态机（FA 单窗 + SA/MoE 对窗 + 投机单窗）---
+    if (useMm3) wins = mm3ChainWindows(rowN, rowS, rowD, sem, warnings);
 
     var mode = wins.length ? 'layered' : 'noMarkers';
     if (wins.length) {
-      if (unpairedPre.length || unpairedPost.length) {
+      if (useHc && (unpairedPre.length || unpairedPost.length)) {
         warnings.push('HcPre/HcPost 配对不完整：未配 pre=' + unpairedPre.length +
                       '，未配 post=' + unpairedPost.length);
       }
     } else {
-      warnings.push('未找到 HcPre/HcPost 层标记，按无分层退化形态处理');
+      // 退化自诊断：普查命中标记 + 指明差哪条链（见 noMarkersWarnings）
+      warnings.push.apply(warnings, noMarkersWarnings(probe, scheme));
     }
 
     if (!argMaxExact.length && argMaxAll.length) {
@@ -203,6 +779,8 @@ function () {
         scanned++;
       }
       w.kind = windowKindHint(hints);
+      // GLM/Qwen 方案窗：算子名无提示时按 role 定阶段（attn/moe）
+      if (!w.kind && (w.role === 'attn' || w.role === 'moe')) w.kind = w.role;
     }
 
     // --- 遍（处理片）切分 ---
@@ -220,27 +798,62 @@ function () {
         T = Math.max(pct(gaps, 0.9) * (sp.K1 != null ? sp.K1 : 2.5),
                      pct(gaps, 0.5) + (sp.K2 != null ? sp.K2 : 100));
       }
-      // 短窗阈值：文件级众数窗耗时
+      // 短窗阈值：文件级众数窗耗时（仅 Hc 方案无 role 窗 —— GLM/Qwen 模块窗
+      // 耗时天然悬殊（GDN≪FFN），误剔会破坏对窗配对，采样/投机由遍级兜底）
       var durs = wins.map(function (w) { return w.d; });
       var modalDur = median(durs);
       var frac = (sp.shortWindowFrac != null) ? sp.shortWindowFrac : 0.3;
       for (var wj = 0; wj < wins.length; wj++) {
-        if (wins[wj].d < modalDur * frac) wins[wj].short = true;
+        if (!wins[wj].role && wins[wj].d < modalDur * frac) wins[wj].short = true;
       }
-      // 切遍
+      // 切遍（brk = Qwen 方案 ArgMax 断链后新链首窗 → 硬断遍，不受阈值影响）
       var cur = { k: 0, winLo: 0, winHi: -1, s: wins[0].s, e: wins[0].e };
       for (var wk = 0; wk < wins.length; wk++) {
-        if (wk > 0 && wins[wk].s - wins[wk - 1].e > T) {
+        if (wk > 0 && (wins[wk].brk || wins[wk].s - wins[wk - 1].e > T)) {
           cur.winHi = wk - 1;
           finalizePass(cur, wins);
           passes.push(cur);
-          cur = { k: passes.length, winLo: wk, winHi: -1, s: wins[wk].s, e: wins[wk].e };
+          cur = { k: passes.length, winLo: wk, winHi: -1, s: wins[wk].s, e: wins[wk].e,
+                  brkStart: !!wins[wk].brk };
         }
         cur.e = Math.max(cur.e, wins[wk].e);
       }
       cur.winHi = wins.length - 1;
       finalizePass(cur, wins);
       passes.push(cur);
+
+      // --- Cast 锚定合并（遍界佐证）：遍界间隙区内无 Cast 的切分并回前遍 ---
+      // 同一文件混含 prefill/decode 遍时，decode 遍内窗间间隙可达 prefill 的 5-7×
+      //   （GLM A3 双机实测 prefill ≈42µs vs decode ≈205-295µs），间隙阈值被占多数
+      //   的 prefill 间隙标定过低 → decode 遍被切碎成多个假「采样遍」。实测 GLM
+      //   工具链每个处理片起点均有 Cast（主模型起标记；A3 双机 25 遍=25 Cast 逐一
+      //   对齐，含 decode 遍与 prefill+decode 混合遍）：遍界间隙区（前遍末窗结束 →
+      //   本遍首窗起点）内无 Cast → 过切，并回前遍。
+      //   仅限 GLM 方案（模块链 role 窗）：Hc 方案（DeepSeek）的间隙切分 + 嵌入
+      //   采样突发段独立成采样遍是 probe-report 独立校准行为（cc192 pp3 实测
+      //   12×(20 层窗+6 采样窗)），合并会破坏其强制短窗排除，不得触碰；Qwen 方案
+      //   遍界为 ArgMax 断链硬断（brkStart），本就不经此路径。Cast < 2 或不足
+      //   遍数一半（合成数据/无标记工具链）不启用，既有数据行为不变。
+      if (scheme === 'glm' && cast.length >= 2 && cast.length * 2 >= passes.length && passes.length > 1) {
+        var merged = [passes[0]];
+        for (var mi = 1; mi < passes.length; mi++) {
+          var prevP = merged[merged.length - 1], nxtP = passes[mi];
+          if (nxtP.brkStart) { merged.push(nxtP); continue; }
+          var gzLo = wins[prevP.winHi].e, gzHi = wins[nxtP.winLo].s;
+          var hit = false;
+          for (var ci = 0; ci < cast.length; ci++) {
+            if (cast[ci].s >= gzLo && cast[ci].s <= gzHi) { hit = true; break; }
+          }
+          if (hit) merged.push(nxtP);
+          else { // 过切：并回前遍，重算遍统计（sampling 分类在其后统一进行）
+            prevP.winHi = nxtP.winHi;
+            prevP.e = Math.max(prevP.e, nxtP.e);
+            finalizePass(prevP, wins);
+          }
+        }
+        for (var ri3 = 0; ri3 < merged.length; ri3++) merged[ri3].k = ri3;
+        passes = merged;
+      }
 
       // 遍级两分类（兜底）：遍总耗时 < 中位遍总耗时×samplingPassFrac → 整遍为采样/投机遍
       // （cc192 pp3：12 层遍 ≈100-160ms vs 12 采样遍 ≈3-4ms；个别采样窗时长可越过窗级短窗
@@ -255,6 +868,31 @@ function () {
           for (var wl = passes[pi].winLo; wl <= passes[pi].winHi; wl++) wins[wl].short = true;
         }
       }
+
+      // MiniMax 遍级两分类：投机遍为单短窗（mm3 状态机 short 标记），其遍总耗时即投机
+      // 耗时 —— decode 文件投机遍可占多数（实测 87/116），中位遍总耗时被拉到投机量级，
+      // 上方时长阈值失效；改按「遍内全部窗均 short」判定（主遍 60 层窗 + tail 恒非全短）。
+      if (scheme === 'mm3') {
+        for (var piM = 0; piM < passes.length; piM++) {
+          if (passes[piM].sampling) continue;
+          var allShort = true;
+          for (var wlM = passes[piM].winLo; wlM <= passes[piM].winHi; wlM++) {
+            if (!wins[wlM].short) { allShort = false; break; }
+          }
+          if (allShort) passes[piM].sampling = true;
+        }
+      }
+
+      // --- 遍相位（Prefill/Decode）：按遍内算子名证据判定（models.js phaseHints 可配）---
+      // prefill 证据（如 GDN 分块扫描 Chunk*）优先于 decode：vLLM chunked prefill
+      // 迭代可同时携带 decode token（Chunk*+Recurrent* 并存，实测归 Prefill）；
+      // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → null（不标注，兼容旧配置）
+      var ph = sem.phaseHints || {};
+      var preK = ph.prefill || [], decK = ph.decode || [];
+      for (var ppi = 0; ppi < passes.length; ppi++) {
+        passes[ppi].phase = (preK.length || decK.length) ?
+          phaseOfPass(passes[ppi], rowN, rowS, preK, decK) : null;
+      }
     }
 
     return {
@@ -262,7 +900,7 @@ function () {
       nKernels: nKernels, nWithTime: nWithTime, minStart: minStart,
       windows: wins, passes: passes, markers: { cast: cast, argMaxExact: argMaxExact, argMaxAll: argMaxAll },
       unpairedPre: unpairedPre.length, unpairedPost: unpairedPost.length,
-      mode: mode, warnings: warnings
+      mode: mode, scheme: scheme, probe: probe, warnings: warnings
     };
   }
 
@@ -278,6 +916,26 @@ function () {
     p.d = p.e - p.s;
   }
 
+  /** 遍相位判定：遍时间域 [p.s, p.e] 内算子名证据计数 —— prefill 证据（GDN 分块
+   *  扫描 Chunk* 等）命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取
+   *  prefill 优先）；否则 decode 证据（Recurrent* 等）→ 'decode'；皆无 → null。 */
+  function phaseOfPass(p, rowN, rowS, preK, decK) {
+    var nPre = 0, nDec = 0;
+    for (var ri = 1; ri < rowN.length; ri++) {
+      var s = rowS[ri];
+      if (isNaN(s) || s < p.s || s > p.e) continue;
+      var nm = rowN[ri];
+      if (!nm) continue;
+      for (var a = 0; a < preK.length; a++) {
+        if (nm.indexOf(preK[a]) >= 0) { nPre++; break; }
+      }
+      for (var b = 0; b < decK.length; b++) {
+        if (nm.indexOf(decK[b]) >= 0) { nDec++; break; }
+      }
+    }
+    return nPre > 0 ? 'prefill' : (nDec > 0 ? 'decode' : null);
+  }
+
   return {
     parse: parse,
     isLayerStartName: isLayerStartName,
@@ -285,7 +943,18 @@ function () {
     isMainStartName: isMainStartName,
     isMainEndName: isMainEndName,
     isAnyArgMaxName: isAnyArgMaxName,
+    isGlmSliceName: isGlmSliceName,
+    isGlmNormName: isGlmNormName,
+    isGlmAddNormName: isGlmAddNormName,
+    isGlmQbm3Name: isGlmQbm3Name,
+    isGlmMm2Name: isGlmMm2Name,
+    isGlmMoeHintName: isGlmMoeHintName,
+    isQwenGemmaName: isQwenGemmaName,
+    isQwenAnbName: isQwenAnbName,
+    isQwenFaName: isQwenFaName,
+    isQwenMoeHintName: isQwenMoeHintName,
     windowKindHint: windowKindHint,
+    phaseOfPass: phaseOfPass,
     KIND_HINTS: KIND_HINTS,
     pct: pct, median: median
   };

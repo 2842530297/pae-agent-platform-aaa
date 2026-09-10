@@ -94,9 +94,11 @@ function () {
       showDlg(title, body, foot);
     });
   }
-  /** 进度模态：update(pct,msg) / fail(msg) / done(msg)；opts.log=true 时返回
-   * log(cls, text)：cls ∈ 'ok'|'err'|'warn'|'dim'，追加到模态内滚动日志（导入回显用）。
-   * opts.title：对话框标题（默认「解析进度」）。 */
+  /** 进度模态：update(pct,msg) / fail(msg) / done(msg[, autoCloseMs])；opts.log=true 时
+   * 返回 log(cls, text)：cls ∈ 'ok'|'err'|'warn'|'dim'，追加到模态内滚动日志（导入回显用）。
+   * opts.title：对话框标题（默认「解析进度」）。done 第二参给定时：完成态停留
+   * autoCloseMs 毫秒后自动关闭（打开记录的后台算子明细解析用——完成即展示界面，
+   * 无需点「完成」）；期间对话框被新的 showDlg 替换则不再触碰新框（防误关）。 */
   function progressBox(title, opts) {
     opts = opts || {};
     var body = h('div', '');
@@ -114,6 +116,7 @@ function () {
     if (opts.log) { logBox = h('div', ''); logBox.id = 'prog-log'; body.appendChild(logBox); }
     showDlg(opts.title || '解析进度', body, null);
     var done = false;
+    var alive = function () { return dialog().body.contains(body); }; // 本模态仍挂在当前对话框（未被替换）
     return {
       update: function (pct, msg) {
         if (done) return;
@@ -131,6 +134,7 @@ function () {
         logBox.scrollTop = logBox.scrollHeight;
       },
       fail: function (err) {
+        if (!alive()) return; // 对话框已被替换——不动新框
         done = true;
         clear(dialog().foot);
         dialog().foot.appendChild(btnRow([{ label: '关闭', fn: hideDlg }]));
@@ -140,10 +144,15 @@ function () {
         fill.style.width = '100%';
         msgEl.textContent = '导入失败';
       },
-      done: function (msg) {
+      done: function (msg, autoCloseMs) {
+        if (!alive()) return; // 对话框已被替换——不动新框
         done = true;
         fill.style.width = '100%';
         msgEl.textContent = msg || '完成';
+        if (autoCloseMs) { // 完成即自动关闭（打开记录后台解析：直接展示界面）
+          setTimeout(function () { if (alive()) hideDlg(); }, autoCloseMs);
+          return;
+        }
         clear(dialog().foot);
         dialog().foot.appendChild(btnRow([{ label: '完成', primary: true, fn: hideDlg }]));
       }
@@ -167,8 +176,15 @@ function () {
     }
     return false;
   }
-  var CAT = { SWA: 'c-swa', C4A: 'c-c4a', C128A: 'c-c128', MoE: 'c-moe', comm: 'c-comm', cast: 'c-cast',
+  var CAT = { SWA: 'c-swa', C4A: 'c-c4a', C128A: 'c-c128', Dense: 'c-dense', DSA: 'c-dsa',
+              LA: 'c-la', FA: 'c-fa', SA: 'c-sa', MoE: 'c-moe', comm: 'c-comm', cast: 'c-cast',
               argmax: 'c-arg', marker: 'c-mark', other: 'c-other' };
+  /* 当前数据集模型（mount 时重链后设置）：catOf 的模型专属类别（GLM5.1 的
+   * Dense 稠密层 / DSA 注意、Qwen3.5 系列的 LA 线性注意 / FA 全注意、MiniMax-M3 的
+   * SA 稀疏注意）只对声明了该 typeHints 的模型生效——避免跨模型关键字误染（如
+   * DeepSeek MoE 的 DequantSwiGLU 含 SwiGLU 子串、DeepSeek SWA 提示含 SparseAttention
+   * 子串会误染 MiniMax 的 SparseAttentionScore）。 */
+  var CUR_MODEL = null;
   function catOf(name) {
     if (!name) return 'other';
     if (name.indexOf('HcPre') === 0 || name.indexOf('HcPost') === 0) return 'marker';
@@ -176,6 +192,15 @@ function () {
     if (name.indexOf('ArgMax') >= 0) return 'argmax';
     if (hasAny(name, COMM_KW)) return 'comm';
     if (hasAny(name, MOE_KW)) return 'MoE';       // MegaMoe… 含 Moe；先于注意层判定
+    if (CUR_MODEL) { // 模型专属类别；须先于 SWA（SparseFlashAttention 含 Attn 子串）
+      if (CUR_MODEL.typeHints.Dense && hasAny(name, CUR_MODEL.typeHints.Dense)) return 'Dense';
+      if (CUR_MODEL.typeHints.DSA && hasAny(name, CUR_MODEL.typeHints.DSA)) return 'DSA';
+      if (CUR_MODEL.typeHints.LA && hasAny(name, CUR_MODEL.typeHints.LA)) return 'LA';
+      if (CUR_MODEL.typeHints.FA && hasAny(name, CUR_MODEL.typeHints.FA)) return 'FA';
+      if (CUR_MODEL.typeHints.SA && hasAny(name, CUR_MODEL.typeHints.SA)) return 'SA';
+      // Dense 模型（Qwen3.5-27B）：FFN 算子归 MoE 色桶（模型专属，避免污染跨模型联合关键字）
+      if (CUR_MODEL.denseFFN && CUR_MODEL.typeHints.FFN && hasAny(name, CUR_MODEL.typeHints.FFN)) return 'MoE';
+    }
     if (hasAny(name, SWA_KW)) return 'SWA';
     if (hasAny(name, C4A_KW)) return 'C4A';
     if (hasAny(name, C128A_KW)) return 'C128A';
@@ -186,9 +211,10 @@ function () {
     var css = getComputedStyle(document.documentElement).getPropertyValue('--' + v).trim();
     return css || '#6e8296';
   }
-  function themeColor(name, fallback) {
-    var css = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-    return css || fallback;
+  /** 主题 CSS 变量取色（亮/暗双主题画布渲染用）；变量缺失回退暗色默认值 */
+  function themeColor(v, fb) {
+    var css = getComputedStyle(document.documentElement).getPropertyValue('--' + v).trim();
+    return css || fb;
   }
   /** 模型展开表第 j 层类型（1 起），未命中返回 null */
   function modelLayerType(model, j) {
@@ -198,15 +224,31 @@ function () {
   /** 注意层类型 → 颜色（仅模型库已知类型；未知返回 null） */
   function tyColorOf(ty) {
     return ty === 'SWA' ? catColor('SWA') : ty === 'C4A' ? catColor('C4A')
-      : ty === 'C128A' ? catColor('C128A') : null;
+      : ty === 'C128A' ? catColor('C128A') : ty === 'Dense' ? catColor('Dense')
+      : ty === 'DSA' ? catColor('DSA') : ty === 'LA' ? catColor('LA')
+      : ty === 'FA' ? catColor('FA') : ty === 'SA' ? catColor('SA') : null;
   }
-  /** 半层窗的阶段名（kind 未知返回 null） */
-  function nameOfPhase(w) {
-    return w.kind === 'moe' ? 'MoE 阶段' : w.kind === 'attn' ? '注意力阶段' : null;
+  /** Dense 模型（声明 denseFFN，如 Qwen3.5-27B）：后半层为 FFN 而非 MoE */
+  function isDenseModel() {
+    return !!(CUR_MODEL && CUR_MODEL.denseFFN);
+  }
+  /** 后半层模块名：Dense 模型 = FFN 阶段；MoE 模型 = MoE 阶段 */
+  function moeLabel() { return isDenseModel() ? 'FFN 阶段' : 'MoE 阶段'; }
+  /** 层型 → 注意半层阶段专属名（区别于通用「注意力阶段」，以示 LA/FA 等结构差异）：
+   *  LA=GDN 线性注意（LinearAttention）、FA=GQA 全注意（FullAttention）、
+   *  SWA=滑窗注意（SlidingWindowAttention）、SA=稀疏注意（SparseAttention）；
+   *  代号型层型（C4A/C128A/DSA/Dense）原样显示；层型未知（未命中模型）回退通用名 */
+  var ATTN_PHASE_NAME = { LA: 'LinearAttention', FA: 'FullAttention', SWA: 'SlidingWindowAttention', SA: 'SparseAttention' };
+  /** 半层窗的阶段名（kind 未知返回 null）：注意半层 = 层型专属名 */
+  function nameOfPhase(model, j, w) {
+    if (w.kind === 'moe') return moeLabel();
+    if (w.kind !== 'attn') return null;
+    var ty = modelLayerType(model, j);
+    return ty ? (ATTN_PHASE_NAME[ty] || ty) : '注意力阶段';
   }
   /** 半层窗阶段短名（树 tag / 采样窗副标题用） */
   function winKindName(w) {
-    return w.kind === 'attn' ? '注意' : w.kind === 'moe' ? 'MoE' : null;
+    return w.kind === 'attn' ? '注意' : w.kind === 'moe' ? (isDenseModel() ? 'FFN' : 'MoE') : null;
   }
   /** 半层窗颜色：MoE 半层 → MoE 色；注意半层 → 层型色；
    *  kind 未知但模型库层型已知时按「层 = 注意力半层 + MoE 半层」架构假设
@@ -226,19 +268,20 @@ function () {
     var c2 = w1 ? halfColorOf(model, g, w1, 1) : null;
     return { c1: c1, c2: c2, ty: ty };
   }
-  /** 层的阶段子行（「注意力阶段」「MoE 阶段」两行，各自窗口/耗时/颜色/可选中）。
-   *  base: { rk, passIdx, layerJ, st?, chunkK? } —— 行 sel 复用该基础字段。
-   *  kind 未识别时退化为「子窗 1/2」行；单窗层（非 pair）返回空（无细分阶段）。 */
+  /** 层的阶段子行（注意半层 = 层型专属名如「LinearAttention」，后半层 = FFN/MoE 阶段，
+   *  两行各自窗口/耗时/颜色/可选中）。base: { rk, passIdx, layerJ, st?, chunkK? } ——
+   *  行 sel 复用该基础字段。kind 未识别时退化为「子窗 1/2」行；单窗层（非 pair）
+   *  返回空（无细分阶段）。 */
   function phaseRowsOf(model, u, base) {
     var out = [];
     if (!u.w1) return out;
     var g = base.layerJ;
     var named = [u.w0, u.w1].map(function (w) {
-      return { w: w, nm: nameOfPhase(w) };
+      return { w: w, nm: nameOfPhase(model, g, w) };
     });
     var list;
     if (named[0].nm && named[1].nm) {
-      list = named[0].nm === '注意力阶段' ? named : [named[1], named[0]]; // 注意先行展示
+      list = u.w0.kind === 'attn' ? named : [named[1], named[0]]; // 注意半层先行展示
     } else if (named[0].nm || named[1].nm) {
       var known = named[0].nm ? 0 : 1, other = 1 - known;
       list = [named[known], { w: named[other].w, nm: null }];
@@ -268,10 +311,29 @@ function () {
     for (var i = 0; i < seg.passes.length; i++) if (!seg.passes[i].sampling) out.push(i);
     return out;
   }
-  function passWindowsOf(seg, pass) { // 模型窗（短窗剔除）
+  function passWindowsOf(seg, pass) { // 模型窗（短窗/模型尾窗剔除，与 dataset.modelWindowsOfPass 同口径）
     var out = [];
     for (var i = pass.winLo; i <= pass.winHi; i++) {
-      if (!seg.windows[i].short) out.push(seg.windows[i]);
+      var w = seg.windows[i];
+      if (!w.short && !w.tail) out.push(w);
+    }
+    return out;
+  }
+  /* ---------------- 遍相位（Prefill/Decode）标签 ----------------
+   * seg 按算子名证据给遍置 phase（models.js phaseHints 可配）；UI 相位内 1 起编号
+   * （Prefill 1 / Decode 2…），无相位回退 chunk N。chunked prefill 长序列被切成
+   * 多个 Prefill 遍时序号自然区分（实测 35B：4 Prefill + 16 Decode 混排）。 */
+  function phaseTagOf(phase, n) {
+    return phase === 'prefill' ? 'Prefill ' + n : phase === 'decode' ? 'Decode ' + n : null;
+  }
+  /** 相位内编号序列：[{phase}] → 每项该相位第几个（1 起；无相位/未标注 = 0） */
+  function phaseSeqOf(list) {
+    var c = { prefill: 0, decode: 0 }, out = [];
+    for (var i = 0; i < list.length; i++) {
+      var ph = list[i] && list[i].phase;
+      if (ph === 'prefill') { c.prefill++; out.push(c.prefill); }
+      else if (ph === 'decode') { c.decode++; out.push(c.decode); }
+      else out.push(0);
     }
     return out;
   }
@@ -287,6 +349,20 @@ function () {
   }
   /** 层单位 → 统计/条带作用域：窗口对（时间域） */
   function pairSpan(u) { return { s: u.w0.s, e: u.w1 ? u.w1.e : u.w0.e }; }
+
+  /* ---------------- 单卡 PP 分片覆盖描述 ----------------
+   * whole 单卡开 PP：记录 ppPrefix = { stage, layers, total, tail }。
+   * tail = 卡内含采样头算子（ArgMax，lm_head 只在末 stage）→ 分片覆盖模型尾部，
+   * 否则按首 stage 前缀标注；层号统一用全局层号（tail 时本地单位 j → total-L+j）。 */
+  function ppCovTxt(rec) { // '前 20/78 层' / '后 10/43 层'
+    var pp = rec.ppPrefix;
+    if (!pp) return '';
+    return (pp.tail ? '后 ' : '前 ') + pp.layers + '/' + (pp.total || rec.layers) + ' 层';
+  }
+  function ppLayerOff(rec, nLocal) { // 本地单位数 → 全局层号偏移（非 tail 分片 = 0）
+    var pp = rec.ppPrefix;
+    return (pp && pp.tail) ? (pp.total - nLocal) : 0;
+  }
 
   /* 选中描述对应 (seg, pass, unit, t0, t1)。sel.kind:
    *   file: 全文件；pre/post: 前/后处理时间带；
@@ -334,17 +410,36 @@ function () {
     var name = h('span', 'sc-tag', meta.name || rec.name || '未命名数据集');
     name.style.marginRight = '4px';
     bar.appendChild(name);
-    kv(bar, '形态', rec.form === 'run' ? 'PP 分卡 run' : '整模型 whole');
-    kv(bar, '置信', rec.confidence === 'exact' ? 'exact' : rec.confidence);
+    // 形态：多 stage = 真 PP 切分；单 stage 多卡 = tp/ep 并行副本（无 PP 切分，不冠 PP）
+    var formTxt = '整模型 whole';
+    if (rec.form === 'run') {
+      if ((rec.stages || []).length > 1) formTxt = 'PP 分卡 run · ' + (rec.ranks || []).length + ' 卡';
+      else if ((rec.ranks || []).length > 1) formTxt = rec.ranks.length + ' 卡并行 run（无 PP 切分）';
+      else formTxt = 'run（单卡）';
+    }
+    kv(bar, '形态', formTxt);
+    kv(bar, '置信', rec.confidence === 'exact'
+      ? (rec.ppPrefix ? 'exact（分片推断）' : 'exact') : rec.confidence);
     if (rec.model) kv(bar, '模型', rec.model.id);
     if (rec.layers) kv(bar, '层数', String(rec.layers));
+    if (rec.ppPrefix) { // 单卡 whole 开 PP：仅含一个 stage 的层，整模型为推断
+      kv(bar, 'PP 分片', '单卡' + ppCovTxt(rec) + ' · 推断 PP≥' + rec.ppPrefix.stage + ' 级'
+        + (rec.ppPrefix.tail ? ' · 末 stage' : ''));
+    }
+    if (rec.form === 'whole' && rec.layerRefs) { // 混合单位形态（GLM5.1：Dense 单窗 + DSA 对窗）
+      var nS = 0, nP = 0;
+      rec.layerRefs.forEach(function (r) { r.kind === 'pair' ? nP++ : nS++; });
+      if (nS && nP) kv(bar, '层形态', nS + ' 单窗 + ' + nP + ' 对窗');
+    }
     if (rec.form === 'whole') {
       var s = rec.summary || {};
       if (s.modelStartUs != null) kv(bar, '主模型', U.fmtUs(s.modelEndUs - s.modelStartUs));
       if (s.preUs != null) kv(bar, '前处理', U.fmtUs(s.preUs));
       if (s.postUs != null) kv(bar, '后处理', U.fmtUs(s.postUs));
       if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
-      kv(bar, '主遍', String(rec.passes.length ? (rec.primaryIdx + 1) : 0) + '/' + rec.passes.length);
+      // 退化 whole（无层标记）记录 passes 为空集合（老缓存可能缺字段——判空防崩）
+      var ps = rec.passes || [];
+      kv(bar, '主遍', String(ps.length ? (rec.primaryIdx + 1) : 0) + '/' + ps.length);
     } else {
       var s2 = rec.summary || {};
       kv(bar, 'Stage', String(s2.nStage || 0));
@@ -406,6 +501,7 @@ function () {
     }
     row.appendChild(h('span', 'lb', n.label));
     if (n.tag) row.appendChild(h('span', 'tag', n.tag));
+    if (n.title) row.title = n.title;
     if (n.sub) {
       var s = h('span', 'sub', n.sub);
       if (n.subWarn) { s.style.color = 'var(--warn)'; }
@@ -435,13 +531,7 @@ function () {
         if (ev.target === ar) { toggle(); return; }
         if (n.sel) {
           var same = sel && sameSel(sel, n.sel);
-          var isChunk = n.sel.kind === 'pass' && n.sel.chunkK != null;
           if (!same) { setSel(n.sel); return; }
-          // 当前 chunk 再点：保持展开（同级其它项由重绘合拢）；箭头仍可单独收展
-          if (isChunk) {
-            if (!wrap._open) toggle(true);
-            return;
-          }
           toggle();
           return;
         }
@@ -470,27 +560,48 @@ function () {
     }
     if (fs.length) {
       root.push({ label: '整模型边界', children: fs.concat([
-        { label: '整份文件', sel: { rk: rk, kind: 'file' }, bw: '#8b949e' }
+        { label: '整份文件', sub: rec.ppPrefix ? '单卡' + ppCovTxt(rec) : '',
+          sel: { rk: rk, kind: 'file' }, bw: '#8b949e' }
       ]) });
     } else {
-      root.push({ label: '整份文件', sel: { rk: rk, kind: 'file' }, bw: '#8b949e' });
+      root.push({ label: '整份文件', sub: rec.ppPrefix ? '单卡' + ppCovTxt(rec) : '',
+        sel: { rk: rk, kind: 'file' }, bw: '#8b949e' });
     }
     if (seg.mode !== 'layered') {
       root.push({ label: '无 HcPre/HcPost 层标记', sub: '退化视图', rowCls: 't1', subWarn: true });
       return root;
     }
-    // 各遍
+    // 各遍 → 按 Prefill/Decode 相位分组（算子名证据，models.js phaseHints 可配）：
+    // Prefill 组内每遍 = chunked prefill 的一个 chunk（标 Chunk k）；DECODE 组内每遍 =
+    // 一次自回归解码迭代（标 Decode k）；采样遍与未标注相位遍归「采样 / 未标注」组。
+    // 全部遍都无相位（旧配置/未知链）→ 保持平铺「遍 N」不动。
     var per = [];
+    var phSeq = phaseSeqOf(seg.passes);   // 相位内编号（Prefill/Decode 各自 1 起）
+    var nPhased = 0;
+    for (var qi = 0; qi < seg.passes.length; qi++) {
+      if (!seg.passes[qi].sampling && seg.passes[qi].phase) nPhased++;
+    }
+    var bPre = [], bDec = [], bRest = [];
+    var cPre = 0, cDec = 0;
     for (var pi = 0; pi < seg.passes.length; pi++) {
       var p = seg.passes[pi];
       var ws = passWindowsOf(seg, p);
       var units = unitsOf(ws);
       var rmeta = rec.passes && rec.passes[pi];
       var isPrimary = rmeta && rmeta.isPrimary;
-      var label = '遍 ' + (pi + 1) + (p.sampling ? ' · 采样' : (isPrimary ? ' · 主模型' : ' · 模型遍'));
+      var grp = (!p.sampling && nPhased) ? p.phase : null; // 分组桶（无相位遍 → rest）
+      var phN = grp === 'prefill' ? ++cPre : (grp === 'decode' ? ++cDec : 0);
+      var label = nPhased
+        ? (grp === 'prefill' ? 'Chunk ' + phN : grp === 'decode' ? 'Decode ' + phN
+            : '遍 ' + (pi + 1))
+          + (p.sampling ? ' · 采样' : (isPrimary ? ' · 主模型' : ''))
+        : '遍 ' + (pi + 1) + (p.sampling ? ' · 采样' : (isPrimary ? ' · 主模型' : ''));
       var sub = p.sampling ? (p.nWin + ' 采样窗 · ' + U.fmtUs(p.d)) : (units.length + ' 层 · ' + U.fmtUs(p.d));
       var pNode = {
-        label: label, sub: sub, rowCls: 't1',
+        label: label, sub: sub,
+        rowCls: nPhased ? null : 't1', // 分组时组名为节头、遍行降为普通行；平铺保持节头
+        // 平铺（无相位）时保留相位 tag；分组时组名已表达相位，不再重复打 tag
+        tag: (!nPhased && !p.sampling && p.phase) ? phaseTagOf(p.phase, phSeq[pi]) : null,
         closed: !isPrimary, // 默认只展开主遍的层叶子
         children: [],
         sel: { rk: rk, kind: 'pass', passIdx: pi }
@@ -510,23 +621,25 @@ function () {
         if (!pNode.children.length) pNode.children.push({ label: '（空采样遍）' });
       } else {
         var seen = 0;
+        // 单卡 PP 末段分片：本地单位 j → 全局层号 total-L+j（前缀分片偏移 0）
+        var lOff = ppLayerOff(rec, units.length);
         units.forEach(function (u, j) {
           var dur = unitDur(u);
           var isPair = !!u.w1;
-          var g = j + 1;
+          var g = j + 1 + lOff;
           var col = unitColors(model, g, u);
           // 类型标注：模型库命中 → 层型；否则窗口类型猜测（注意/MoE）
           var w0t = winKindName(u.w0), w1t = u.w1 ? winKindName(u.w1) : null;
           var tagTxt = col.ty || (isPair ? ((w0t || '?') + '+' + (w1t || '?')) : (w0t || '?')) || null;
           var n = {
-            label: (isPair ? '层 ' + g : '窗 ' + g),
+            label: ((isPair || u.w0.role === 'single') ? '层 ' + g : '窗 ' + g),
             tag: tagTxt,
             sub: U.fmtUs(dur),
             bw: col.c1, bw2: col.c2,
             sel: { rk: rk, kind: 'layer', passIdx: pi, w0: u.w0.k, w1: u.w1 ? u.w1.k : null, layerJ: g }
           };
           if (isPair) {
-            // 每层可展开出「注意力阶段 / MoE 阶段」两半层行（默认收起）
+            // 每层可展开出注意半层（层型专属名，如 LinearAttention）+ FFN/MoE 阶段两行
             n.closed = true;
             n.children = phaseRowsOf(model, u, { rk: rk, passIdx: pi, layerJ: g });
           }
@@ -535,13 +648,49 @@ function () {
           if (seen >= 300) { pNode.children.push({ label: '…（截断显示）' }); return; }
         });
       }
+      if (grp === 'prefill') bPre.push(pNode);
+      else if (grp === 'decode') bDec.push(pNode);
+      else bRest.push(pNode);
       per.push(pNode);
     }
-    root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: per });
+    // 分组渲染：含相位证据 → Prefill / Decode / 采样·未标注 三组（仅渲染存在的组；
+    // 组内保持时序）；否则平铺（旧配置/未知链零改动）
+    if (nPhased) {
+      var groups = [];
+      if (bPre.length) groups.push({
+        label: 'Prefill（' + bPre.length + ' 遍 · 分块预填充）', rowCls: 't1', children: bPre });
+      if (bDec.length) groups.push({
+        label: 'Decode（' + bDec.length + ' 遍 · 自回归解码）', rowCls: 't1', children: bDec });
+      if (bRest.length) groups.push({
+        label: '采样 / 未标注（' + bRest.length + ' 遍）', rowCls: 't1', closed: true, children: bRest });
+      root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: groups });
+    } else {
+      root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: per });
+    }
     return root;
   }
 
   /** run：stage →（该卡 chunk 遍 → 层叶子） */
+  /** rank 目录名 → 短卡名（省略恒定的 dp/pp/dcp 段）：'dp0_pp0_tp1_dcp0_ep1_rank1_x'
+   *  → 'tp1·ep1·rank1'；非 rank 命名目录原样返回 */
+  function cardNameOf(dir) {
+    var mx = /^dp(\d+)_pp(\d+)_tp(\d+)_dcp(\d+)_ep(\d+)_rank(\d+)_/.exec(dir || '');
+    return mx ? ('tp' + mx[3] + '·ep' + mx[5] + '·rank' + mx[6]) : (dir || '?');
+  }
+  function rankDirOf(rec, key) {
+    var r = (rec.ranks || []).filter(function (x) { return x.key === key; })[0];
+    return r ? r.dir : key;
+  }
+  /** stage 内各卡的并行轴（目录坐标中取值数 >1 的轴，按 dp/tp/ep 序） */
+  function parallelAxesOf(ranks) {
+    var vals = { dp: {}, tp: {}, ep: {} };
+    ranks.forEach(function (r) {
+      vals.dp[r.dp || 0] = true; vals.tp[r.tp || 0] = true; vals.ep[r.ep || 0] = true;
+    });
+    var out = [];
+    ['dp', 'tp', 'ep'].forEach(function (a) { if (Object.keys(vals[a]).length > 1) out.push(a); });
+    return out;
+  }
   function runTree(rec, segsByKey) {
     var root = [];
     root.push({
@@ -557,24 +706,64 @@ function () {
       var lo = (st.layerRange && st.layerRange[0] > 0 && rec.confidence !== 'weak') ? st.layerRange[0] : 0;
       var hi = lo ? st.layerRange[1] : 0;
       var okN = 1 + (st.altKeys || []).filter(function (a) { return a.mode !== 'error'; }).length;
+      var repName = rep ? cardNameOf(rep.dir) : st.repKey;
+      // 单 stage = 无 PP 切分（仅 tp/ep 并行副本）→ 不冠 pp 前缀；多 stage 保留 pp 区分
+      var noPp = (rec.stages || []).length === 1;
       var sNode = {
-        label: 'pp' + st.pp + ' · ' + (rep ? rep.dir : st.repKey),
+        // 多卡 stage（如 4 卡 tp 副本）：节点名直接给出卡数，代表卡移入 sub 与「卡」组
+        label: noPp
+          ? (st.nRank > 1 ? st.nRank + ' 卡并行' : repName)
+          : ('pp' + st.pp + (st.nRank > 1 ? ' · ' + st.nRank + ' 卡并行' : ' · ' + repName)),
         sub: lo ? ('层 ' + lo + '-' + hi) : (st.modalLayers ? st.modalLayers + ' 层' : ''),
+        title: rep ? rep.dir : null,
         closed: so > 0, // 默认展开首个 stage
         rowCls: 't1', children: []
       };
+      if (st.nRank > 1) sNode.sub = (sNode.sub ? sNode.sub + ' · ' : '') + '代表 ' + repName;
       if (okN < st.nRank) sNode.sub = (sNode.sub ? sNode.sub + ' · ' : '') + okN + '/' + st.nRank + ' 卡成功';
       if (st.commOnly) { sNode.label += '（通信卡）'; sNode.subWarn = true; }
+      // 「卡」组：该 stage 全部 rank 逐卡可见（并行副本不再被折叠成单卡目录名），
+      // 各卡可点选（file 作用域 → 条带/统计切换到该卡）；失败卡灰显且不可选
+      var cards = (rec.ranks || []).filter(function (r) { return r.pp === st.pp; });
+      if (!cards.length && rep) cards = [rep];
+      if (cards.length > 1) {
+        var axes = parallelAxesOf(cards);
+        var cg = {
+          label: '卡（' + cards.length + '）',
+          sub: axes.length ? axes.join('/') + ' 并行副本' : '同层副本',
+          children: []
+        };
+        cards.forEach(function (r) {
+          var sg2 = segsByKey.get(r.key);
+          cg.children.push({
+            label: cardNameOf(r.dir),
+            tag: r.key === st.repKey ? '代表' : null,
+            sub: r.err ? '解析失败' : (sg2 ? (sg2.mode === 'layered' ? '分层' : '无标记') : '—'),
+            subWarn: !!r.err,
+            title: r.dir,
+            sel: sg2 ? { rk: r.key, kind: 'file', st: st.pp } : null
+          });
+        });
+        sNode.children.push(cg);
+      }
       if (seg && seg.mode === 'layered') {
         var mpis = modelPassIndexes(seg);
+        var phSeq2 = phaseSeqOf(mpis.map(function (i2) { return seg.passes[i2]; }));
+        // chunk 按相位分组（Prefill 组内标 Chunk k / Decode 组内标 Decode k；与 whole
+        // 遍序列同规则）；全部无相位 → 平铺 chunk N（旧配置零改动）
+        var kPre = [], kDec = [], kRest = [];
         for (var k = 0; k < mpis.length; k++) {
           var pi = mpis[k];
           var p = seg.passes[pi];
           var ws = passWindowsOf(seg, p);
           var units = unitsOf(ws);
+          var grp2 = p.phase || null;
           var kNode = {
-            label: 'chunk ' + (k + 1) + ' · 模型遍',
-            sub: units.length + ' 层 · ' + U.fmtUs(p.d),
+            label: grp2 === 'prefill' ? ('Chunk ' + phSeq2[k])
+              : grp2 === 'decode' ? ('Decode ' + phSeq2[k])
+              : 'chunk ' + (k + 1),
+            sub: units.length + ' 层 · ' + U.fmtUs(p.d) +
+              ' · 遍 ' + (k + 1) + '/' + mpis.length,
             closed: k > 0, // 只展开该 stage 首 chunk 的层叶子
             sel: { rk: st.repKey, kind: 'pass', passIdx: pi, st: st.pp, chunkK: k + 1 },
             children: []
@@ -586,7 +775,7 @@ function () {
             var isPair = !!u.w1;
             var w0t = winKindName(u.w0), w1t = u.w1 ? winKindName(u.w1) : null;
             var ln = {
-              label: (isPair ? '层 ' + g : '窗 ' + g),
+              label: ((isPair || u.w0.role === 'single') ? '层 ' + g : '窗 ' + g),
               tag: col.ty || (isPair ? ((w0t || '?') + '+' + (w1t || '?')) : (w0t || '?')) || null,
               sub: U.fmtUs(unitDur(u)),
               bw: col.c1, bw2: col.c2,
@@ -594,7 +783,7 @@ function () {
                      st: st.pp, chunkK: k + 1, layerJ: g }
             };
             if (isPair) {
-              // 每层可展开出「注意力阶段 / MoE 阶段」两半层行（默认收起）
+              // 每层可展开出注意半层（层型专属名，如 LinearAttention）+ FFN/MoE 阶段两行
               ln.closed = true;
               ln.children = phaseRowsOf(rec.model, u, {
                 rk: st.repKey, passIdx: pi, st: st.pp, chunkK: k + 1, layerJ: g
@@ -602,7 +791,19 @@ function () {
             }
             kNode.children.push(ln);
           }
-          sNode.children.push(kNode);
+          if (grp2 === 'prefill') kPre.push(kNode);
+          else if (grp2 === 'decode') kDec.push(kNode);
+          else kRest.push(kNode);
+        }
+        if (kPre.length || kDec.length) {
+          if (kPre.length) sNode.children.push({
+            label: 'Prefill（' + kPre.length + ' · 分块预填充）', rowCls: 't1', children: kPre });
+          if (kDec.length) sNode.children.push({
+            label: 'Decode（' + kDec.length + ' · 自回归解码）', rowCls: 't1', children: kDec });
+          if (kRest.length) sNode.children.push({
+            label: '其他 chunk（' + kRest.length + '）', rowCls: 't1', children: kRest });
+        } else {
+          kRest.forEach(function (kn) { sNode.children.push(kn); });
         }
       } else {
         sNode.children.push({ label: '（该卡解析无层标记）', subWarn: true });
@@ -612,39 +813,20 @@ function () {
     return root;
   }
 
-  function isChunkNode(n) {
-    return n && n.sel && n.sel.kind === 'pass' && n.sel.chunkK != null
-      && n.children && n.children.length;
-  }
-  function matchesSelChunk(n, target) {
-    if (!isChunkNode(n) || !target) return false;
-    if (target.kind === 'pass') return sameSel(n.sel, target);
-    return n.sel.rk === target.rk && n.sel.passIdx === target.passIdx
-      && (target.st == null || n.sel.st === target.st)
-      && (target.chunkK == null || n.sel.chunkK === target.chunkK);
-  }
-  /** 展开选中项及其祖先；同一 stage 下只打开当前 chunk，其它合拢 */
-  function applyTreeOpenState(list, target) {
-    if (!target) return;
+  /** 从架构图点击定位时：把目标层所在的祖先链展开（stage/chunk/层保持可见） */
+  function openToPath(list, target) {
     function walk(nodes) {
-      var any = false;
-      var hasChunks = false;
-      for (var i = 0; i < nodes.length; i++) {
-        if (isChunkNode(nodes[i])) hasChunks = true;
-      }
       for (var i = 0; i < nodes.length; i++) {
         var n = nodes[i];
-        var childHit = n.children && n.children.length ? walk(n.children) : false;
-        var selfHit = n.sel && sameSel(n.sel, target);
-        if (hasChunks && isChunkNode(n)) n.closed = !matchesSelChunk(n, target);
-        if (selfHit || childHit) {
+        if (n.sel && sameSel(n.sel, target)) return true;
+        if (n.children && n.children.length && walk(n.children)) {
           n.closed = false;
-          any = true;
+          return true;
         }
       }
-      return any;
+      return false;
     }
-    walk(list);
+    if (target) walk(list);
   }
 
   function renderTree() {
@@ -660,10 +842,15 @@ function () {
     }
     // 树顶层汇总
     var head = [];
-    var modelTxt = rec.model ? rec.model.id + ' · ' + rec.layers + ' 层' : '未知模型（实测 ' + rec.layers + ' 层）';
+    var modelTxt = rec.model
+      ? (rec.model.id + ' · ' + rec.layers + ' 层' + (rec.ppPrefix
+          ? '（单卡' + (rec.ppPrefix.tail ? '末段' : '') + '分片 ' + ppCovTxt(rec) + '）' : ''))
+      : '未知模型（实测 ' + rec.layers + ' 层）';
     head.push({ label: modelTxt, rowCls: 't1', sub: rec.form === 'run' ? 'run' : 'whole' });
     nodes.forEach(function (n) { head.push(n); });
-    if (sel) applyTreeOpenState(head, sel);
+    // 架构图 / 分 chunk 汇总条点选定位：自动展开目标所在链
+    if (sel && ((sel.kind === 'layer' && sel.src === 'arch')
+      || (sel.kind === 'pass' && sel.src === 'chunk'))) openToPath(head, sel);
     head.forEach(function (n) { tree.appendChild(nodeRow(n)); });
     var hw = $('treeHint');
     hw.textContent = (rec.form === 'run' ? '卡 → chunk → 层' : '层 / 前/后处理 / 遍');
@@ -676,6 +863,11 @@ function () {
     { key: 'SWA',   label: 'SWA 注意',  cat: 'SWA' },
     { key: 'C4A',   label: 'C4A 注意',  cat: 'C4A' },
     { key: 'C128A', label: 'C128A 注意', cat: 'C128A' },
+    { key: 'Dense', label: 'Dense 层',  cat: 'Dense' },
+    { key: 'DSA',   label: 'DSA 注意',  cat: 'DSA' },
+    { key: 'LA',    label: 'LA 线性注意', cat: 'LA' },
+    { key: 'FA',    label: 'FA 全注意', cat: 'FA' },
+    { key: 'SA',    label: 'SA 稀疏注意', cat: 'SA' },
     { key: 'attn?', label: '注意(未知)', cat: 'other' },
     { key: 'MoE',   label: 'MoE 阶段',  cat: 'MoE' },
     { key: 'gap',   label: '窗间/未归属', cat: 'other' },
@@ -685,6 +877,10 @@ function () {
   function modColor(key) {
     for (var i = 0; i < MOD_DEFS.length; i++) if (MOD_DEFS[i].key === key) return catColor(MOD_DEFS[i].cat);
     return catColor('other');
+  }
+  /** 模块标签：Dense 模型（Qwen3.5-27B）的 MoE 键显示为 FFN 阶段 */
+  function modLabelOf(key, label) {
+    return key === 'MoE' ? moeLabel() : label;
   }
   /** 利用率 ratio 列族色（HSL 色相）：aic_*（cube 核引擎族）统一暖橙、aiv_*
    * （vector 核引擎族）统一冷青 —— 专用于看 cube / vector 核利用率；单元格底色
@@ -808,7 +1004,10 @@ function () {
       var pi = rec.primaryIdx != null ? rec.primaryIdx : 0;
       var p0 = s0.passes[pi];
       if (!p0) return null;
-      var span = scan(s0, pi, 0, false);
+      // 层号基准：末段分片 → 全局 total-L+1 起（模块归类/逐层繁忙同口径），其余 1 起
+      var gBase = (rec.ppPrefix && rec.ppPrefix.tail)
+        ? (rec.ppPrefix.total - rec.ppPrefix.layers + 1) : 1;
+      var span = scan(s0, pi, gBase, true);
       if (!span.firstE) return null;              // 主遍无层窗 → 无法按层汇总
       var mk = rec.summary || {};
       var mStart = mk.modelStartUs, mEnd = mk.modelEndUs;
@@ -853,13 +1052,14 @@ function () {
     stSets.forEach(function (sc) { if (sc.mpis.length > kMax) kMax = sc.mpis.length; });
     var chunks = [];
     for (var ck = 1; ck <= kMax; ck++) {
-      var cMod = {}, cN = {}, sel1 = null;
+      var cMod = {}, cN = {}, sel1 = null, ph1 = null;
       stSets.forEach(function (sc) {
         if (ck > sc.mpis.length) return;      // 该 stage 无此遍号（遍数不齐）
         scan(sc.sg, sc.mpis[ck - 1], sc.st.layerRange[0], true, cMod, cN);
+        if (!ph1) ph1 = (sc.sg.passes[sc.mpis[ck - 1]] || {}).phase || null;
         if (!sel1) sel1 = { rk: sc.st.repKey, passIdx: sc.mpis[ck - 1], st: sc.st.pp, chunkK: ck };
       });
-      if (sel1 && Object.keys(cMod).length) chunks.push({ k: ck, modUs: cMod, modN: cN, sel: sel1 });
+      if (sel1 && Object.keys(cMod).length) chunks.push({ k: ck, phase: ph1, modUs: cMod, modN: cN, sel: sel1 });
     }
     return {
       whole: false, layers: rec.layers,
@@ -888,8 +1088,10 @@ function () {
       var pi = rec.primaryIdx != null ? rec.primaryIdx : 0;
       var ws = passWindowsOf(s0, s0.passes[pi]);
       var us = unitsOf(ws);
-      if (g < 1 || g > us.length) return null;
-      var u0 = us[g - 1];
+      // 末段分片：可点层号 = 全局 [total-L+1, total]（前缀分片偏移 0）
+      var lOff = ppLayerOff(rec, us.length);
+      if (g < 1 + lOff || g > us.length + lOff) return null;
+      var u0 = us[g - 1 - lOff];
       return { rk: rec.ranks[0].key, kind: 'layer', passIdx: pi,
                w0: u0.w0.k, w1: u0.w1 ? u0.w1.k : null, layerJ: g };
     }
@@ -930,28 +1132,49 @@ function () {
       var tgt = layerTargetSel(g);
       cells.push({ g: g, ty: ty, tgt: tgt });
     }
-    meta.textContent = model.id + ' · ' + rec.layers + ' 层';
+    meta.textContent = model.id + ' · ' + rec.layers + ' 层' + (rec.ppPrefix
+      ? ' · 单卡 PP ' + (rec.ppPrefix.tail ? '末段' : '') + '分片（' + ppCovTxt(rec) + '）' : '');
     // 计数行（结构来源）
     var parts = [];
-    ['SWA', 'C4A', 'C128A'].forEach(function (k) {
+    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'LA', 'FA', 'SA'].forEach(function (k) {
       if (countBy[k]) parts.push(k + '×' + countBy[k]);
     });
     if (!parts.length) parts.push('注意结构未知');
-    note.appendChild(document.createTextNode(parts.join(' · ') + ' · 每层含注意力+MoE 两阶段'));
+    note.appendChild(document.createTextNode(parts.join(' · ') +
+      (countBy['Dense'] ? ' · Dense 层为整层单窗，其余每层含注意+MoE 两阶段'
+        : (countBy['LA'] || countBy['FA']) ? (isDenseModel() ? ' · 每层含注意+FFN 两阶段' : ' · 每层含注意+MoE 两阶段')
+        : ' · 每层含注意力+MoE 两阶段') +
+      (rec.ppPrefix ? ' · 淡格 = 本卡未覆盖层（单卡 PP 分片，共 ' + (rec.layers - rec.ppPrefix.layers) + ' 层）' : '')));
     var selG = (sel && sel.kind === 'layer' && sel.layerJ > 0) ? sel.layerJ : 0;
+    /* 溢出防护：层格单行最小宽 ≈2px+3px 缝，左列内容宽 ~272px → 48 层已是单行极限
+     * （现状最宽 48 层模型 ~2.7px/格仍可辨）；78 层（GLM5.1）单行需 ~390px 会溢出
+     * 面板。超出 → 网格多行均分（≤96 层 2 行 / 更深 3 行），层序逐行从左到右。 */
+    arch.classList.remove('multi');
+    arch.style.gridTemplateColumns = '';
+    var archRows = cells.length > 96 ? 3 : (cells.length > 48 ? 2 : 1);
+    if (archRows > 1) {
+      arch.classList.add('multi');
+      arch.style.gridTemplateColumns = 'repeat(' + Math.ceil(cells.length / archRows) + ', 1fr)';
+    }
     var prevTy = null;
     var p = ensureProfile() || null;
     cells.forEach(function (c) {
-      var el = h('div', 'arch-cell' + (c.g === selG ? ' on' : '') + (c.tgt ? '' : ' no'));
+      // PP 分片未覆盖层（无点击目标且超出分片范围）→ 'na' 淡显；其余无目标层 'no'
+      var nac = rec.ppPrefix && !c.tgt;
+      var el = h('div', 'arch-cell' + (c.g === selG ? ' on' : '') + (c.tgt ? '' : (nac ? ' na' : ' no')));
       el.style.background = tyColorOf(c.ty) || catColor('other');
       // 结构分组间隔：仅在跨类型段（SWA 段结束 / 未知段）留缝，C4A/C128A 交替不留缝
       if (prevTy && c.ty && prevTy !== c.ty &&
           !((c.ty === 'C4A' && prevTy === 'C128A') || (c.ty === 'C128A' && prevTy === 'C4A'))) {
         el.style.marginLeft = '3px';
       }
-      var tip = '层 ' + c.g + (c.ty ? ' · ' + c.ty + ' 注意' : ' · 注意(未知)');
+      var tip = '层 ' + c.g + (c.ty === 'Dense' ? ' · Dense 稠密层（整层单窗）'
+        : c.ty === 'LA' ? ' · LA 线性注意（GDN）'
+        : c.ty === 'FA' ? ' · FA 全注意（GQA）'
+        : c.ty === 'SA' ? ' · SA 稀疏注意（MoE 层，SparseAttention）'
+        : c.ty ? ' · ' + c.ty + ' 注意' : ' · 注意(未知)');
       if (p && p.perLayer && p.perLayer[c.g]) tip += ' · 算子繁忙 ' + U.fmtUs(p.perLayer[c.g]);
-      el.title = tip + (c.tgt ? '（点击定位）' : '');
+      el.title = tip + (c.tgt ? '（点击定位）' : nac ? '（本卡未覆盖：单卡 PP 分片）' : '');
       el.onclick = function () {
         if (!c.tgt) return;
         var t = JSON.parse(JSON.stringify(c.tgt));
@@ -988,7 +1211,7 @@ function () {
         var def = null;
         for (var di = 0; di < MOD_DEFS.length; di++) if (MOD_DEFS[di].key === key) { def = MOD_DEFS[di]; break; }
         if (!def) return;
-        list.push({ key: key, label: def.label, cat: def.cat, us: p.modUs[key], n: p.modN[key] });
+        list.push({ key: key, label: modLabelOf(key, def.label), cat: def.cat, us: p.modUs[key], n: p.modN[key] });
       });
       if (p.whole) {
         if (p.pre > 0) list.push({ key: 'pre', label: '前处理', cat: 'cast', us: p.pre, n: 0 });
@@ -1039,7 +1262,7 @@ function () {
       var def = null;
       for (var di = 0; di < MOD_DEFS.length; di++) if (MOD_DEFS[di].key === key) { def = MOD_DEFS[di]; break; }
       if (!def) return;
-      out.push({ key: key, label: def.label, us: mu[key], n: (mn && mn[key]) || 0 });
+      out.push({ key: key, label: modLabelOf(key, def.label), us: mu[key], n: (mn && mn[key]) || 0 });
     });
     out.sort(function (a, b) { return b.us - a.us; });
     return out;
@@ -1053,8 +1276,14 @@ function () {
     var fold = h('div', 'mb-fold');
     var ar = h('span', '', isOpen ? '▾' : '▸');
     fold.appendChild(ar);
+    var nPre = 0, nDec = 0;
+    p.chunks.forEach(function (c) {
+      if (c.phase === 'prefill') nPre++; else if (c.phase === 'decode') nDec++;
+    });
     fold.appendChild(h('span', '',
-      '分 chunk（层遍）模块耗时 · ' + p.chunks.length + ' 个 · 每行 = 该遍号各 stage 代表卡相加；点行定位树/条带'));
+      '分 chunk（层遍）模块耗时 · ' + p.chunks.length + ' 个' +
+      ((nPre || nDec) ? '（Prefill ' + nPre + ' · Decode ' + nDec + '）' : '') +
+      ' · 每行 = 该遍号各 stage 代表卡相加；点行定位树/条带'));
     sec.appendChild(fold);
     var list = h('div', 'mb-chklist');
     if (!isOpen) list.style.display = 'none';
@@ -1063,15 +1292,19 @@ function () {
       list.style.display = chunkOpen ? '' : 'none';
       ar.textContent = chunkOpen ? '▾' : '▸';
     };
-    p.chunks.forEach(function (ck) {
+    p.chunks.forEach(function (ck, ci) {
       var items = modListOf(ck.modUs, ck.modN);
       var tot = 0;
       items.forEach(function (m) { tot += m.us; });
       var on = !!(sel && ck.sel && sameSel(sel, ck.sel));
+      var phT = ck.phase ? phaseTagOf(ck.phase, phaseSeqOf(p.chunks)[ci]) : null;
+      var name = phT || ('chunk ' + ck.k);
       var crow = h('div', 'mb-crow' + (on ? ' on' : ''));
-      crow.title = 'chunk ' + ck.k + '：各 stage 第 ' + ck.k + ' 个层遍（代表卡）模块耗时相加 · 单击选中该 chunk';
+      crow.title = name + '：各 stage 第 ' + ck.k + ' 个层遍（代表卡）模块耗时相加' +
+        (ck.phase === 'prefill' ? ' · Prefill（含分块预填充迭代）' : ck.phase === 'decode' ? ' · Decode（自回归解码迭代）' : '') +
+        ' · 单击选中该 chunk';
       var line = h('div', 'mb-cline');
-      line.appendChild(h('span', 'ck', 'chunk ' + ck.k));
+      line.appendChild(h('span', 'ck', name));
       line.appendChild(h('b', 'cku', U.fmtUs(tot)));
       var chips = h('div', 'mb-cchips');
       items.forEach(function (m) {
@@ -1154,7 +1387,7 @@ function () {
       cvs.width = cW; cvs.height = 30;
       var cx2 = cvs.getContext('2d');
       cx2.clearRect(0, 0, cW, 30);
-      cx2.fillStyle = themeColor('--canvas-muted', 'rgba(140,160,180,.55)');
+      cx2.fillStyle = themeColor('canvas-muted', 'rgba(140,160,180,.55)');
       cx2.font = '12px sans-serif';
       cx2.textAlign = 'center';
       cx2.fillText(seg ? '解析算子明细中…' : '该卡数据不可用', cW / 2, 20);
@@ -1231,7 +1464,7 @@ function () {
           var uv = best.v > 1 ? best.v / 100 : best.v;
           uv = Math.min(1, Math.max(0, uv));
           cx.globalAlpha = .28 + .72 * uv;
-          cx.fillStyle = themeColor('--util-bar', '#37e0c3');
+          cx.fillStyle = themeColor('util-bar', '#37e0c3');
           cx.fillRect(xx, utilYs, Math.max(1.4, ww), utilH);
           cx.globalAlpha = 1;
           k._ur = best;
@@ -1241,7 +1474,7 @@ function () {
     });
     // 空态
     if (!kerns.length) {
-      cx.fillStyle = themeColor('--canvas-muted', 'rgba(140,160,180,.5)');
+      cx.fillStyle = themeColor('canvas-muted', 'rgba(140,160,180,.5)');
       cx.font = '12px sans-serif';
       cx.textAlign = 'center';
       cx.fillText('该范围内无算子行', W / 2, Hpx / 2);
@@ -1252,8 +1485,7 @@ function () {
     var ax = axis.getContext('2d');
     ax.setTransform(dpr, 0, 0, dpr, 0, 0);
     ax.clearRect(0, 0, W, 18);
-    ax.strokeStyle = themeColor('--canvas-axis', '#2d4054');
-    ax.fillStyle = themeColor('--canvas-axis-text', '#9fb2c3');
+    ax.strokeStyle = themeColor('canvas-axis', '#2d4054'); ax.fillStyle = themeColor('canvas-axis-text', '#9fb2c3');
     ax.font = '10px Cascadia Mono, Consolas, monospace';
     var nTick = Math.max(2, Math.floor(W / 130));
     for (var ti = 0; ti <= nTick; ti++) {
@@ -1270,7 +1502,7 @@ function () {
     stat.appendChild(h('span', '', '时间轴 ' + U.fmtUs(t0) + ' → ' + U.fmtUs(t1)));
     var byC = {};
     kerns.forEach(function (k) { var c = catOf(k.nm); byC[c] = (byC[c] || 0) + 1; });
-    ['SWA', 'C4A', 'C128A', 'MoE', 'comm', 'cast', 'argmax', 'marker', 'other'].forEach(function (c) {
+    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'LA', 'FA', 'SA', 'MoE', 'comm', 'cast', 'argmax', 'marker', 'other'].forEach(function (c) {
       if (byC[c]) {
         var sp = h('span', '');
         var i = h('i'); i.style.background = catColor(c);
@@ -1291,27 +1523,48 @@ function () {
     var rec = vm.rec;
     if (!sel) return '—';
     var base = sel.rk && sel.rk !== rec.ranks[0].key && rec.form === 'run'
-      ? '[' + (sel.rk) + '] ' : '';
+      ? '[' + cardNameOf(rankDirOf(rec, sel.rk)) + '] ' : '';
     if (sel.kind === 'file') return base + '整份文件';
     if (sel.kind === 'pre') return base + '前处理段';
     if (sel.kind === 'post') return base + '后处理段（至投机锚）';
     var pi = sel.passIdx != null ? sel.passIdx : 0;
     var label;
     if (rec.form === 'whole') {
-      var rp = rec.passes[pi];
+      var rps = rec.passes || [];
+      var rp = rps[pi];
       var isSampling = rp && rp.sampling;
-      label = base + (isSampling ? '采样遍 ' + (pi + 1) : '模型遍 ' + (pi + 1));
+      // 「遍 N」（主遍另见结构树「主模型」标注）；附相位标签（Prefill/Decode）
+      label = base + '遍 ' + (pi + 1) + (isSampling ? ' · 采样' : '');
+      if (rp && rp.phase) {
+        var phW = phaseTagOf(rp.phase, phaseSeqOf(rps)[pi]);
+        if (phW) label += ' · ' + phW;
+      }
     } else {
-      label = base + 'pp' + (sel.st != null ? sel.st : '?') + ' · chunk ' + (sel.chunkK || (pi + 1));
+      // run：chunk 节点相位化标签（Prefill 1 / Decode 2…，无相位回退 chunk N）；
+      // 单 stage（无 PP 切分）不冠 pp 前缀
+      var sg2 = sel.rk ? vm.segs.get(sel.rk) : null;
+      var p2 = sg2 && sg2.passes ? sg2.passes[pi] : null;
+      var chLabel = 'chunk ' + (sel.chunkK || (pi + 1));
+      if (p2 && p2.phase) {
+        var mpis = modelPassIndexes(sg2);
+        var kk = mpis.indexOf(pi);
+        if (kk >= 0) {
+          var phT = phaseTagOf(p2.phase, phaseSeqOf(mpis.map(function (m2) {
+            return sg2.passes[m2];
+          }))[kk]);
+          if (phT) chLabel = phT;
+        }
+      }
+      label = base + ((rec.stages || []).length > 1 && sel.st != null ? 'pp' + sel.st + ' · ' : '') + chLabel;
     }
     if (sel.kind === 'pass') return label;
     if (sel.kind === 'layer') {
       var j = sel.layerJ != null ? sel.layerJ : ((sel.w0 != null && sel.w1 != null) ? '对' : sel.w0 + 1);
       var ltxt = label + ' · 层 ' + j;
-      if (sel.phase) { // 阶段子行：附「注意力阶段 / MoE 阶段」
+      if (sel.phase) { // 阶段子行：附层型专属注意阶段名（如 LinearAttention）/ FFN·MoE 阶段
         var sgs = sel.rk ? vm.segs.get(sel.rk) : null;
         var ww = sgs && sgs.windows ? sgs.windows[sel.w0] : null;
-        ltxt += ' · ' + (ww ? (nameOfPhase(ww) || '子窗') : '子窗');
+        ltxt += ' · ' + (ww ? (nameOfPhase(rec.model, sel.layerJ, ww) || '子窗') : '子窗');
       }
       return ltxt;
     }
@@ -1640,6 +1893,12 @@ function () {
       '利用率 ratio：暖橙底 = aic 引擎族（cube 核：mac/scalar/mte1/mte2/fixpipe）、'
       + '冷青底 = aiv 引擎族（vector 核：vec/scalar/mte2/mte3）——分别看 cube/vector 核利用率；'
       + '底色深浅 ∝ 占比，实底加亮格 = 本行占比最高（表头同色淡染）'));
+    else if (SEM.utilCols && ag.present.length === 0) {
+      // 列模板与模型无关、按 CSV 实际列自动呈现；数据未采集利用率列（aic/aiv 全缺，
+      // 任意模型同规则）→ 高亮警示条（不静默缺列），引导开启 PipeUtilization 重新采集
+      wrap.appendChild(h('div', 'tbl-noutil',
+        '⚠ 当前Profiling数据中未包含vec_time、vec_ratio等参数，请显示开启PipeUtilization。'));
+    }
     wrap.appendChild(tb);
     LAST_AG = { ag: ag, cols: cols, lead: lead, rng: rng, label: rng.label };
     var ms = Date.now() - t0c;
@@ -1662,7 +1921,7 @@ function () {
       lines.push(cells.join(sep));
     });
     var t = lines.join('\n');
-    if (csvMode) return '﻿' + t;
+    if (csvMode) return '\ufeff' + t;
     return t;
   }
   function exportBtn(kind) {
@@ -1757,7 +2016,7 @@ function () {
     return null;
   }
 
-  /* ---------------- 选择刷新 ---------------- */
+  /* ---------------- 平台集成：选中状态发布（query 绑定 + 分析助手 + embed 父窗口通知） ---------------- */
   function publishQuery() {
     var api = queryApi();
     if (api) {
@@ -1796,9 +2055,73 @@ function () {
       }
     } catch (e) {}
   }
+
+  /* ---------------- 图例（按当前模型裁剪） ----------------
+   * 模型层型条目仅显示命中模型实际具备的层型（如 Qwen3.5-35B = LA/FA，
+   * 无 SWA/C4A/C128A/Dense/DSA）；后接通用条目（FFN/MoE 阶段、通信、Cast、
+   * ArgMax、其他；Hc 标记仅当数据采用 Hc 方案时出现）。
+   * 未命中模型（unknown）不显示任何层型条目 —— 与 catOf 的 CUR_MODEL 门控
+   * 一致：此时条带不会出现模型专属配色，图例也不该出现。 */
+  var LEGEND_TYPES = [
+    { ty: 'SWA', label: 'SWA 注意层', css: 'c-swa' },
+    { ty: 'C4A', label: 'C4A 注意层', css: 'c-c4a' },
+    { ty: 'C128A', label: 'C128A 注意层', css: 'c-c128' },
+    { ty: 'Dense', label: 'Dense 稠密层', css: 'c-dense' },
+    { ty: 'DSA', label: 'DSA 注意层', css: 'c-dsa' },
+    { ty: 'LA', label: 'LA 线性注意层', css: 'c-la' },
+    { ty: 'FA', label: 'FA 全注意层', css: 'c-fa' },
+    { ty: 'SA', label: 'SA 稀疏注意层', css: 'c-sa' }
+  ];
+  function legendItem(label, css) {
+    var s = h('span', 'lg');
+    var i = h('i');
+    i.style.background = 'var(--' + css + ')';
+    s.appendChild(i);
+    s.appendChild(document.createTextNode(label));
+    return s;
+  }
+  /** 任一 seg 采用 Hc 方案（存在 HcPre/HcPost 层标记）才显示「Hc 标记」条目 */
+  function anySchemeHc() {
+    if (!vm || !vm.segs) return false;
+    var it = vm.segs.values();
+    var e;
+    while ((e = it.next()) && !e.done) {
+      if (e.value && e.value.scheme === 'hc') return true;
+    }
+    return false;
+  }
+  function renderLegend() {
+    var el = $('legend');
+    if (!el) return;
+    clear(el);
+    if (CUR_MODEL && CUR_MODEL._expanded) {
+      var has = Object.create(null);
+      for (var j = 1; j <= CUR_MODEL._expanded.layers; j++) {
+        var ty = CUR_MODEL._expanded[j] && CUR_MODEL._expanded[j].type;
+        if (ty) has[ty] = true;
+      }
+      LEGEND_TYPES.forEach(function (t) {
+        if (has[t.ty]) el.appendChild(legendItem(t.label, t.css));
+      });
+    }
+    el.appendChild(legendItem(moeLabel(), 'c-moe'));
+    el.appendChild(legendItem('通信', 'c-comm'));
+    el.appendChild(legendItem('Cast 前处理', 'c-cast'));
+    el.appendChild(legendItem('ArgMax 投机', 'c-arg'));
+    if (anySchemeHc()) el.appendChild(legendItem('Hc 标记', 'c-mark'));
+    el.appendChild(legendItem('其他', 'c-other'));
+  }
+
+  /* ---------------- 选择刷新 ---------------- */
   function setSel(s) {
     sel = s;
     scopeChoice = 'A';
+    // 点选的 rank 算子明细未就绪（仅精简 seg）→ 请求后台按需解析
+    //（main.js 注入 app.ensure；解析完成 refreshVm 自动补渲染，期间条带显示占位）
+    if (vm && sel && sel.rk && app && app.ensure) {
+      var sg = vm.segs.get(sel.rk);
+      if (!sg || !sg.rows) app.ensure(sel.rk);
+    }
     renderTree();
     renderSummary();
     renderModBar();
@@ -1821,6 +2144,8 @@ function () {
     vm = vmIn;
     // 旧缓存数据集的 rec.model = 导入时刻序列化快照（store 结构化克隆）
     if (vm && vm.rec && vm.rec.model) vm.rec.model = liveModelOf(vm.rec.model);
+    CUR_MODEL = (vm && vm.rec && vm.rec.model) || null; // catOf 模型专属类别（Dense/DSA）
+    renderLegend();                                    // 图例按命中模型的层型裁剪
     chunkOpen = null;   // 新数据集按 chunk 数自动决定折叠
     opts = opts || {};
     $('app').classList.add('show');
@@ -1859,6 +2184,7 @@ function () {
   function refreshVm() {
     if (!vm) return;
     vm._prof = null; vm._profDead = false;      // 算子明细就位 → 重建模块画像
+    renderLegend();                             // 全量 seg 就位后 Hc 方案判定才可靠
     renderSummary();
     renderTree();
     renderModBar();
@@ -1869,7 +2195,7 @@ function () {
   function viewGallery() {
     $('app').classList.remove('show');
     $('gallery').style.display = '';
-    vm = null; sel = null;
+    vm = null; sel = null; CUR_MODEL = null;
     renderGallery(app._list, null);
     publishQuery();
   }
@@ -1903,9 +2229,6 @@ function () {
     $('tblFilterX').onclick = function () { $('tblFilter').value = ''; filtApply(); };
     attachBandEvents();
     window.addEventListener('resize', function () {
-      if (vm && sel) renderBand();
-    });
-    window.addEventListener('pae-theme-change', function () {
       if (vm && sel) renderBand();
     });
     // store 事件透传

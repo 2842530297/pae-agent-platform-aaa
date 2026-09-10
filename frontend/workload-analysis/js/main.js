@@ -59,6 +59,47 @@
     return r ? r.dir : key;
   }
 
+  /* ---------------- 旧数据集自动迁移（引擎语义升级） ----------------
+   * 记录在导入时刻由当时的引擎组装并固化进 IndexedDB——解析语义升级（如 Qwen 模型
+   * 尾窗剔除、遍相位）后，旧记录仍停留在旧结论（如「未知模型 实测 41 层」），且打开
+   * 缓存数据集不会重新组装。这里按 rec._ver 比对：不符 → 用导入时缓存的 CSV blob
+   * 重解析重组装（无需重新授权目录），记录与精简 seg 快照一并刷新。 */
+  function migrateRecord(id, oldRec) {
+    var n = (oldRec.ranks || []).length;
+    var prog = UI.progressBox('引擎语义已升级：用缓存数据重解析（' + n + ' 卡）…');
+    var i = 0;
+    var ranksMeta = (oldRec.ranks || []).map(function (r) {
+      return { key: r.key, dir: r.dir, dp: r.dp, pp: r.pp, tp: r.tp,
+               dcp: r.dcp, ep: r.ep, rn: r.rn, err: r.err || null };
+    });
+    return IMP.remigrate({
+      id: id, name: oldRec.name, form: oldRec.form, ranks: ranksMeta,
+      createdAt: oldRec.createdAt,
+      models: g.PA.models.MODELS, sem: g.PA.models.SEMANTICS
+    }, {
+      store: STORE,
+      parseText: function (text, dir) {
+        prog.update(i / Math.max(1, n), '重解析 ' + dir + ' …');
+        var out = g.PA.parse.parseText(text, dir);
+        i++;
+        return out;
+      },
+      onSeg: function (key, slim) { return STORE.putSeg(id, key, slim); }
+    }).then(function (out) {
+      if (!out) {
+        prog.done('缓存不可用——沿用旧结构，建议删除后重新导入');
+        return oldRec;
+      }
+      return STORE.putRecord(out.rec).then(function () {
+        prog.done('已升级到新引擎语义', 800); // 成功短暂停留后自动关闭，无需点击
+        return out.rec;
+      });
+    }).catch(function (e) {
+      prog.done('迁移失败：' + ((e && e.message) || e) + '——沿用旧结构，建议重新导入');
+      return oldRec;
+    });
+  }
+
   /* ---------------- 打开 ---------------- */
   function open(id, select) {
     var meta = list.filter(function (m) { return m.id === id; })[0];
@@ -67,13 +108,22 @@
     var rec = null;
     return STORE.getRecord(id).then(function (r) {
       if (!r) { UI.toast('数据集记录缺失，请重新导入', 'err'); return updateList(); }
-      rec = r;
+      // 引擎语义升级（_ver 不符）→ 先用缓存 blob 重解析迁移，再按新记录打开
+      var pReady = (r.form && (r.ranks || []).length && r._ver !== g.PA.dataset.ENGINE_VER)
+        ? migrateRecord(id, r) : Promise.resolve(r);
+      return pReady;
+    }).then(function (r2) {
+      if (!r2 || !r2.form) { // getRecord 缺失分支的 updateList() 回流 → 终止
+        return null;
+      }
+      rec = r2;
       cur = { id: id, rec: rec, meta: meta, segs: new Map() };
       UI.renderGallery(list, id);
       storeLast(id);
-      // 秒开结构：载入持久化精简 seg
+      // 秒开结构：载入持久化精简 seg（迁移后已是新引擎快照）
       return STORE.listSegKeys(id);
     }).then(function (keys) {
+      if (rec === null) return; // 记录缺失分支
       var jobs = (keys || []).map(function (k) {
         var rankKey = k.slice(('pa:sg:' + id + ':').length);
         return STORE.getSeg(id, rankKey).then(function (seg) {
@@ -84,7 +134,7 @@
     }).then(function () {
       if (!cur || cur.id !== id) return;
       UI.mount(cur, { select: select });
-      // 预加载选中视图所需 kernel 数据（后台，UI 已可交互）
+      // 预加载选中视图所需 kernel 数据（进度框呈现解析进度，完成后自动关闭直接展示界面）
       var need = neededRankKeys(rec);
       var ms = Date.now() - t0;
       console.log('[PA] 结构渲染耗时 ' + ms + 'ms，需解析卡 ' + need.join(','));
@@ -116,7 +166,7 @@
     var prog = UI.progressBox('解析算子明细（本地解压 + 语义解析）…');
     var i = 0;
     var step = function () {
-      if (!cur || cur.id !== id) { prog.done('已取消'); return Promise.resolve(); }
+      if (!cur || cur.id !== id) { prog.done('已取消', 300); return Promise.resolve(); }
       var key = keys[i];
       prog.update(i / keys.length, '正在解析 ' + rankDirOf(cur.rec, key) + ' …');
       return ensureFullSeg(id, key, rankDirOf(cur.rec, key)).catch(function (e) {
@@ -128,7 +178,7 @@
           // 让 UI 呼吸（进度条渲染）
           return new Promise(function (res) { setTimeout(res, 30); }).then(step);
         }
-        prog.done('解析完成');
+        prog.done('解析完成', 400); // 完成即自动关闭——直接展示界面（无需点「完成」）
         return null;
       });
     };
@@ -136,8 +186,45 @@
   }
 
   /* ---------------- 导入 ---------------- */
+  /** 目录选择入口：FSA 可用 → showDirectoryPicker；否则（http://IP 部署等无
+   *  File System Access API 环境）回退 <input webkitdirectory>（系统文件夹
+   *  选择器），按 webkitRelativePath 构建虚拟目录句柄，走同一套扫描/导入管线。 */
+  function pickRoot() {
+    if (SCAN.isHandleApi()) return SCAN.pickAndScan();
+    return pickViaInput().then(function (files) {
+      var root = SCAN.virtualRootFromFiles(files);
+      return SCAN.scanDir(root, 2, []).then(function (entries) {
+        return { rootName: root.name, rootHandle: root, entries: entries, cls: SCAN.classify(entries) };
+      });
+    });
+  }
+  function pickViaInput() {
+    return new Promise(function (resolve, reject) {
+      var inp = document.createElement('input');
+      inp.type = 'file';
+      inp.setAttribute('webkitdirectory', '');
+      inp.style.display = 'none';
+      var closed = false;
+      function close() { if (!closed) { closed = true; inp.remove(); } }
+      function abort() { // 与 FSA 用户取消同口径（add 静默忽略）
+        close();
+        var e = new Error('cancel');
+        e.name = 'AbortError';
+        reject(e);
+      }
+      inp.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(inp.files || []);
+        close();
+        if (!files.length) { abort(); return; }
+        resolve(files);
+      });
+      inp.addEventListener('cancel', abort);
+      document.body.appendChild(inp);
+      inp.click();
+    });
+  }
   function add() {
-    SCAN.pickAndScan().then(function (r) {
+    pickRoot().then(function (r) {
       if (!r) return; // AbortError
       var cls = r.cls;
       if (!cls || !cls.form) {
@@ -196,7 +283,8 @@
       ul.appendChild(m);
     }
     body.appendChild(ul);
-    body.appendChild(hp('解析分两阶段进行：<b>① 显式读取</b>各目标 ASCEND_PROFILER_OUTPUT/kernel_details.csv —— '
+    body.appendChild(hp('解析分两阶段进行：<b>① 显式读取</b>各目标 ASCEND_PROFILER_OUTPUT 内的 kernel 明细 CSV '
+      + '（文件名含 kernel_detail 即命中，兼容重命名；精确名 kernel_details.csv 优先）—— '
       + '实时进度与逐文件 ✓/✗ 日志回显；<b>② 语义解析</b>并压缩缓存到本地 IndexedDB。任何读取/解析失败都会回显原因与完整日志。'));
     var doIt = function () { UI.hideDlg(); doImport(targets, dirName, cls.form, r); };
     UI.showDlg('确认导入', body, btns([{ label: '解析并导入', primary: true, fn: doIt },
@@ -258,6 +346,7 @@
           prog.update((i + 1) / n, '读取失败：' + L);
           continue;
         }
+        if (tf.fileName) { L = labelOf[t.key] = t.dir + '/' + tf.fileName; } // 模糊命中（可能重命名）→ 后续日志按实际文件名回显
         var size = tf.file.size || 0, accB = 0, lastT = 0, closed = false;
         var rd;
         try {
@@ -341,7 +430,12 @@
           }
           var okAll = issues.length === 0;
           prog.done('导入完成：' + rec.layers + ' 层 · '
-            + (rec.form === 'run' ? (rec.summary.nStage || 0) + ' stage' : '整模型')
+            + (rec.form === 'run' ? (rec.summary.nStage || 0) + ' stage'
+              : (rec.ppPrefix
+                  ? '整模型（单卡 PP ' + (rec.ppPrefix.tail ? '末段' : '') + '分片 '
+                    + (rec.ppPrefix.tail ? '后 ' : '前 ') + rec.ppPrefix.layers + '/'
+                    + rec.ppPrefix.total + ' 层）'
+                  : '整模型'))
             + (okAll ? '' : '（成功 ' + okRead + '/' + n + '）'));
           UI.hideDlg();
           return updateList().then(function () {
@@ -377,9 +471,11 @@
     for (var i = 0; i < u8.length; i++) if (u8[i] === 10) c++;
     return c;
   }
-  /** 定位 target 的 kernel_details.csv（只取文件不读内容）。
-   * 返回 { file } 或 { err, code }。缺文件 → 需求精确文案 ERR_MSG.noKernelCsv。 */
-  function resolveTargetFile(t, scanRes) {
+  /** 定位 target 的 kernel 明细 CSV（只取文件不读内容）。
+   * ASCEND_PROFILER_OUTPUT 下按文件名含 "kernel_detail" 模糊匹配（用户可能重命名，
+   * 如 kernel_details_1024.csv；精确名优先，详见 scanner.pickKernelName）。
+   * 返回 { file, fileName } 或 { err, code }。无命中 → 需求精确文案 ERR_MSG.noKernelCsv。 */
+  async function resolveTargetFile(t, scanRes) {
     var byName = {};
     (scanRes.entries || []).forEach(function (e) { if (e.handle) byName[e.name] = e.handle; });
     var base = null;
@@ -388,20 +484,25 @@
     } else if (byName[t.dir]) {
       base = byName[t.dir];
     } else {
-      return Promise.resolve({ err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' });
+      return { err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' };
     }
-    var p = null;
-    try { p = base.getDirectoryHandle('ASCEND_PROFILER_OUTPUT'); }
-    catch (e) { return Promise.resolve({ err: SCAN.ERR_MSG.noKernelCsv, code: (e && e.name) || 'error' }); }
-    return p.then(function (asc) { return asc.getFileHandle('kernel_details.csv'); })
-      .then(function (fh) { return fh.getFile(); })
-      .then(function (f) { return { file: f }; })
-      .catch(function (e) {
-        var code = (e && e.name) || 'error';
-        var reason = code === 'NotFoundError' ? SCAN.ERR_MSG.noKernelCsv
-          : (SCAN.handleError(e) || ('读取失败：' + ((e && e.message) || code)));
-        return { err: reason, code: code };
-      });
+    try {
+      var asc = await base.getDirectoryHandle('ASCEND_PROFILER_OUTPUT');
+      var names = [];
+      for await (const entry of asc.values()) {
+        if (entry.kind === 'file') names.push(entry.name);
+      }
+      var matched = SCAN.pickKernelName(names);
+      if (!matched) return { err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' };
+      var fh = await asc.getFileHandle(matched);
+      var f = await fh.getFile();
+      return { file: f, fileName: matched };
+    } catch (e) {
+      var code = (e && e.name) || 'error';
+      var reason = code === 'NotFoundError' ? SCAN.ERR_MSG.noKernelCsv
+        : (SCAN.handleError(e) || ('读取失败：' + ((e && e.message) || code)));
+      return { err: reason, code: code };
+    }
   }
   /** 流式读取文本：onBytes(chunkBytes) 供进度；返回 { text, rows }（rows=换行计数） */
   function readFileText(file, onBytes) {
@@ -532,6 +633,17 @@
       delCurrent: delCurrent,
       open: open,
       refresh: refreshCurrent,
+      /* 点选某卡（如 tp 副本）而其算子明细未解析 → 后台按需解析
+       *（ensureFullSeg 去重；完成后 refreshVm 自动补渲染，条带期间显示占位） */
+      ensure: function (rk) {
+        if (!cur || !rk) return;
+        var s = cur.segs.get(rk);
+        if (s && s.rows) return;
+        var dir = rankDirOf(cur.rec, rk);
+        ensureFullSeg(cur.id, rk, dir).catch(function (e) {
+          UI.toast(dir + ' 解析失败：' + (e && e.message || e), 'err');
+        });
+      },
       _list: list
     };
     UI.init(appRef);
@@ -539,10 +651,8 @@
     if (STORE.isMemMode && STORE.isMemMode()) {
       UI.setStatus('当前环境无 IndexedDB，数据仅本次会话内存保留（重新打开页面需重新导入）。', 'bad');
     }
-    if (!SCAN.canPickDirectory()) {
-      UI.setStatus('当前浏览器无法选择本地文件夹。请使用较新的 Chrome 或 Edge。', 'bad');
-    } else if (!SCAN.isHandleApi()) {
-      UI.setStatus('当前页面不是 HTTPS（也不是 localhost），浏览器未提供目录授权 API，将改用系统文件夹选择器导入。生产环境建议配置 HTTPS。', '');
+    if (!SCAN.isHandleApi()) {
+      UI.setStatus('当前浏览器未提供目录授权 API（File System Access）—— 请用 Chrome / Edge 打开（file:// 直开或 HTTPS 环境）。', 'bad');
     }
     var start = updateList().then(readLast).then(function (lastId) {
       if (lastId) {
@@ -566,6 +676,8 @@
     boot: boot, open: open, add: add,
     _internal: { open: open, updateList: updateList }
   };
+
+  /* 平台集成：工作台 embed 激活消息（pae-query）→ 打开对应数据集 */
   if (typeof window !== 'undefined') {
     window.addEventListener('message', function (e) {
       if (e.origin !== location.origin) return;
@@ -574,6 +686,7 @@
       updateList().then(function () { open(d.id); });
     });
   }
+
   if (typeof module !== 'undefined' && module.exports) { module.exports = root.PA.main; }
 })(typeof globalThis !== 'undefined' ? globalThis
   : typeof window !== 'undefined' ? window

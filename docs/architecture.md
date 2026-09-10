@@ -1,9 +1,10 @@
 # 平台架构
 
-平台只有两项能力，都在**浏览器里算完**：
+平台只有三项能力，都在**浏览器里算完**：
 
 - **AI负载分析**：本地解析昇腾 Profiling 目录，不上传 CSV
 - **显存计算**：同源 KV Cache 计算器，模型 config 离线内置
+- **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
 
 右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；只藏住 API Key，把对话转到 OpenAI 兼容网关。
 
@@ -25,34 +26,17 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 上两层展示与提问，中间 query 取数，底下才是数据。CSV 不出浏览器。
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│ 前端界面                                                   │
-│  ┌─────┐  ┌────────┐  ┌────────────┐  ┌────────┐         │
-│  │ 壳  │  │ 工作台 │  │ 负载分析   │  │ 显存页 │         │
-│  │导航 │  │挂载入口│  │ 只画图     │  │ 表单   │         │
-│  └─────┘  └────────┘  └────────────┘  └────────┘         │
-├──────────────────────────────────────────────────────────┤
-│ Agent                                                      │
-│  ┌──────────────┐  ┌─────────────────────────────────┐   │
-│  │ 白名单 tool  │  │ Skill：catalog → SKILL.md       │   │
-│  │ 按需激活     │  │ profiling-query / kv-calculator │   │
-│  └──────┬───────┘  └─────────────────────────────────┘   │
-│         │ PA.query.get('profiling' | 'memory')            │
-├─────────┴────────────────────────────────────────────────┤
-│ query 层                                                   │
-│  ┌────────┐  ┌───────────┐  ┌────────────┐  ┌─────────┐  │
-│  │ core   │  │ host      │  │ profiling  │  │ memory  │  │
-│  │ 总线   │  │ pipeline  │  │ 热算子等   │  │ 显存估算│  │
-│  │register│  │ 挂载/恢复 │  │ bind 选中  │  │ 预填表单│  │
-│  └────────┘  └───────────┘  └────────────┘  └─────────┘  │
-├──────────────────────────────────────────────────────────┤
-│ 数据层                                                     │
-│  ┌────────────────────────┐  ┌─────────────────────────┐ │
-│  │ IndexedDB              │  │ 显存公式                │ │
-│  │ pa-prof-agent          │  │ KVC.evaluate            │ │
-│  │ gzip CSV · 解析结果    │  │ 离线模型 config         │ │
-│  └────────────────────────┘  └─────────────────────────┘ │
-└──────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────┐
+│ 前端界面                                                             │
+│  壳导航 · 工作台挂载 · 负载分析 · 显存页 · 调度仿真 what-if           │
+├────────────────────────────────────────────────────────────────────┤
+│ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler │
+│         PA.query.get('profiling' | 'memory' | 'scheduler')         │
+├────────────────────────────────────────────────────────────────────┤
+│ query 层：core 总线 · host/pipeline · profiling · memory · scheduler │
+├────────────────────────────────────────────────────────────────────┤
+│ 数据层：IndexedDB（Profiling）· KVC.evaluate · VPE.simulate（浏览器内）│
+└────────────────────────────────────────────────────────────────────┘
 ```
 
 ## 三列壳
@@ -62,21 +46,23 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
          ├─ HEAD  /query/core.js + /query/host.js + shell.js + agent
-         ├─ 侧栏  #home / #workload-analysis / #kv-calculator
+         ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler
          ├─ 主区  按 hash 显示一个 .view
          │         ├─ 工作台  挂载 Profiling（query/host.js）
-         │         ├─ #frame-workload  → /workload-analysis/?embed=1
-         │         └─ #frame-kv        → /kv-calculator/?embed=1
+         │         ├─ #frame-workload   → /workload-analysis/?embed=1
+         │         ├─ #frame-kv         → /kv-calculator/?embed=1
+         │         └─ #frame-scheduler  → /vllm-scheduler/?embed=1
          └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
 ```
 
-Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload`）才赋值。
+Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload` / `paeEnsureScheduler`）才赋值。
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
 | `#home` | 工作台（挂载入口） | — | `profiling`（壳绑定） | — |
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
+| `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
@@ -108,8 +94,9 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 |------|-------|-----------------|------------|
 | 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `PA.query.get('profiling')` 对已导入 CSV 聚合 |
 | 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `PA.query.get('memory')` → `KVC.evaluate`（与屏幕同一套公式） |
+| 调度仿真 | `vllm-scheduler` | `get_scheduler_context`、`simulate_scheduler`、`skill_detect` | `PA.query.get('scheduler')` → `VPE.simulate`（与屏幕同一套引擎） |
 
-问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`。
+问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。问调度同样：`simulate_scheduler` 会先 `paeEnsureScheduler()`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`；TTFT/TPOT 只引用 `simulate_scheduler` 的 `metrics`。
 
 `catalog.json` 的 `hint`（如 `#workload-analysis`）给 `skill_detect` 指路，不算数。
 
@@ -147,6 +134,8 @@ Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js)
 | `get_overview` 等查询 | 已激活 `profiling-query` 且 catalog 声明了该名 | `PA.query.get('profiling').<name>(args)` |
 | `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.query.get('memory').get_context()`，不算 GiB |
 | `estimate_memory` | 已激活 `kv-calculator` | `PA.query.get('memory').estimate(overrides)`，可覆盖 tp / 卡数 / 长度 / 量化 |
+| `get_scheduler_context` | 已激活 `vllm-scheduler` | `paeEnsureScheduler()` 后 `PA.query.get('scheduler').get_context()` |
+| `simulate_scheduler` | 已激活 `vllm-scheduler` | `PA.query.get('scheduler').simulate(overrides)`，可覆盖 mnbt / mns / KV / 到达模式 |
 | `skill_detect` | 已激活且 catalog 声明了它的 Skill | 返回该 Skill 的 `hint` / `handler` / `description` |
 
 catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。
@@ -157,7 +146,8 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 
 1. 问热算子 → `activate_skill("profiling-query")` → （可选）`get_hot_ops`；已有快照则可直接答
 2. 问显存 → `activate_skill("kv-calculator")` → `get_memory_context` 看预填 → `estimate_memory` 取 GiB
-3. 需要 SKILL 里点名的长文档 → `read_skill_file`
+3. 问调度 / TTFT / mns → `activate_skill("vllm-scheduler")` → `get_scheduler_context` → `simulate_scheduler` 取 metrics
+4. 需要 SKILL 里点名的长文档 → `read_skill_file`
 
 单次最多 `maxTurns: 6`（激活 + 一两次查询 + 作答）。查询缺数据或估算失败时 `execute()` 返回 `{ error: "..." }`，模型应据实说明，不要补数字。
 
@@ -180,6 +170,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/` | Gradio 壳（内部把 `/` 改写成 `//` 才能命中 Gradio） |
 | `/workload-analysis/` | 负载分析 |
 | `/kv-calculator/` | 显存计算 |
+| `/vllm-scheduler/` | 调度仿真 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
 | `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
 | `/shell/` | `shell.js` / `shell.css` |
@@ -205,10 +196,12 @@ frontend/query/core.js               全平台查询总线（壳 PA.query）
 frontend/query/host.js               工作台挂载 / 恢复 / register
 frontend/query/pipeline.js           读目录写入 IndexedDB（无 UI）
 frontend/query/profiling.js          profiling 源（get_hot_ops 等）
-frontend/query/memory.js             memory 源（get_context / estimate）
+frontend/query/kv_calculator.js      memory 源（get_context / estimate）
+frontend/query/vllm_scheduler.js     scheduler 源（get_context / simulate）
 frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
 frontend/workload-analysis/          可视化（embed 不导入）
 frontend/kv-calculator/              显存计算界面（公式在页内 engine）
+frontend/vllm-scheduler/             调度仿真（V1 统一调度引擎在页内）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

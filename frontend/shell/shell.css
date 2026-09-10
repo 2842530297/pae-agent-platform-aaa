@@ -19,6 +19,7 @@ html.pae-theme-light {
   --btn-primary-bg:#dbeafe; --btn-primary-bd:#93c5fd; --btn-primary-fg:#1e40af;
   --home-icon-bg:#dbeafe; --home-icon-fg:#2563eb;
   --home-icon-mem-bg:#d1fae5; --home-icon-mem-fg:#059669;
+  --home-icon-sched-bg:#fef3c7; --home-icon-sched-fg:#b45309;
   --md-heading:#0f172a; --md-strong:#0f172a; --md-em:#475569;
   --md-th-fg:#475569; --md-pre-fg:#1e293b; --md-code-fg:#1d4ed8;
   --err-fg:#dc2626;
@@ -47,6 +48,7 @@ html.pae-theme-dark {
   --btn-primary-bg:#1b3a5c; --btn-primary-bd:#2b5c8f; --btn-primary-fg:#cfe6ff;
   --home-icon-bg:#12304e; --home-icon-fg:#7cc4ff;
   --home-icon-mem-bg:#132a22; --home-icon-mem-fg:#6ee7b7;
+  --home-icon-sched-bg:#3a2a10; --home-icon-sched-fg:#fbbf24;
   --md-heading:#eef4fb; --md-strong:#eef4fb; --md-em:#c5d6e8;
   --md-th-fg:#c5d6e8; --md-pre-fg:#dce8f4; --md-code-fg:#b8d4ff;
   --err-fg:#ff9ba0;
@@ -225,6 +227,7 @@ html.chat-collapsed #btnChatToggle { color:var(--acc2); border-color:var(--acc);
   background:var(--home-icon-bg); color:var(--home-icon-fg); font-size:12px; font-weight:700;
 }
 .home-icon.mem { background:var(--home-icon-mem-bg); color:var(--home-icon-mem-fg); }
+.home-icon.sched { background:var(--home-icon-sched-bg); color:var(--home-icon-sched-fg); }
 .home-badge { font-size:11px; color:var(--ok); }
 .home-name { font-size:16px; font-weight:700; margin-bottom:6px; }
 .home-card p { margin:0; color:var(--fg2); }

@@ -42,6 +42,7 @@
   <div class="nav-section" aria-hidden="true"></div>
   <a class="nav-btn" id="nav-workload-analysis" href="#workload-analysis">AI负载分析</a>
   <a class="nav-btn" id="nav-kv-calculator" href="#kv-calculator">显存计算</a>
+  <a class="nav-btn" id="nav-vllm-scheduler" href="#vllm-scheduler">调度仿真</a>
   <p class="nav-note">数据在浏览器本地解析，不上传。右侧助手跨页面常驻。</p>
 </aside>
 
@@ -60,7 +61,7 @@
       <div class="home-hero">
         <div class="kicker">WORKSPACE</div>
         <h1>工作台</h1>
-        <p>只保留两项能力。Profiling 在本页挂载，浏览器本地解析；显存计算嵌在右侧助手旁。切换页面不会关掉助手。</p>
+        <p>三项能力都在浏览器里算完。Profiling 在本页挂载；显存计算与调度仿真嵌在右侧助手旁。切换页面不会关掉助手。</p>
       </div>
       <div class="home-mount" id="homeMount">
         <div class="home-mount-head">
@@ -94,6 +95,15 @@
           <p>本地估算每 rank 可用 KV、权重与并发。导入 Profiling 后可预填模型与 DP/TP。公式离线，不访问外网。</p>
           <p class="home-open">打开页面 →</p>
         </a>
+        <a class="home-card" href="#vllm-scheduler" data-page="vllm-scheduler">
+          <div class="home-card-top">
+            <span class="home-icon sched">调度</span>
+            <span class="home-badge">内嵌工具</span>
+          </div>
+          <div class="home-name">调度仿真</div>
+          <p>导入 aisbench 分布图与服务化日志，调节 mnbt / mns 看 TTFT、TPOT 怎么变。仿真留在本机。</p>
+          <p class="home-open">打开页面 →</p>
+        </a>
       </div>
     </section>
     <section id="view-workload-analysis" class="view" data-page="workload-analysis" hidden>
@@ -101,6 +111,9 @@
     </section>
     <section id="view-kv-calculator" class="view" data-page="kv-calculator" hidden>
       <iframe id="frame-kv" title="显存计算" src="about:blank"></iframe>
+    </section>
+    <section id="view-vllm-scheduler" class="view" data-page="vllm-scheduler" hidden>
+      <iframe id="frame-scheduler" title="调度仿真" src="about:blank"></iframe>
     </section>
   </div>
 </div>

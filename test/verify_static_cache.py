@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient
 
 from frontend.static_cache import HASH_LEN, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
-from frontend.app import AGENT, KVAPP, QUERY, SHELL, WORKLOAD, app
+from frontend.app import AGENT, KVAPP, QUERY, SCHEDAPP, SHELL, WORKLOAD, app
 
 
 def _cc(resp) -> str:
@@ -27,6 +27,7 @@ def main() -> None:
             ("/query", QUERY),
             ("/workload-analysis", WORKLOAD),
             ("/kv-calculator", KVAPP),
+            ("/vllm-scheduler", SCHEDAPP),
         ]
     )
     assert cache.digest_for("/shell/shell.js")
@@ -35,9 +36,11 @@ def main() -> None:
     assert cache.digest_for("/query/host.js")
     assert cache.digest_for("/query/pipeline.js")
     assert cache.digest_for("/query/profiling.js")
-    assert cache.digest_for("/query/memory.js")
+    assert cache.digest_for("/query/kv_calculator.js")
+    assert cache.digest_for("/query/vllm_scheduler.js")
     assert cache.digest_for("/workload-analysis/js/main.js")
     assert cache.digest_for("/kv-calculator/js/app.js")
+    assert cache.digest_for("/vllm-scheduler/js/app.js")
     assert cache.digest_for("/agent/src/main.js") is None
 
     html = cache.rewrite_html(
@@ -77,7 +80,12 @@ def main() -> None:
         kv = client.get("/kv-calculator/")
         assert kv.status_code == 200
         assert f"js/app.js?{QUERY_KEY}=" in kv.text
-        assert f"../query/memory.js?{QUERY_KEY}=" in kv.text
+        assert f"../query/kv_calculator.js?{QUERY_KEY}=" in kv.text
+
+        sched = client.get("/vllm-scheduler/")
+        assert sched.status_code == 200
+        assert f"js/app.js?{QUERY_KEY}=" in sched.text
+        assert f"../query/vllm_scheduler.js?{QUERY_KEY}=" in sched.text
 
         hashed = cache.url("/shell/shell.js")
         hit = client.get(hashed)

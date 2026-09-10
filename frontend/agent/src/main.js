@@ -8,12 +8,13 @@ const SNAP_BYTES = 12 * 1024;
 const SKILL_BODY_CAP = 4000;
 
 const SYSTEM =
-  '你是昇启AI平台助手。用中文回答。平台只有两项能力：AI负载分析（浏览器本地解析 Profiling）和显存计算（本地 KV Cache 计算器）。' +
+  '你是昇启AI平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
   'Skill 按三级加载：系统只给出目录中的名称与描述；任务匹配后先 activate_skill(id) 读 SKILL.md，再用该 Skill 声明的 tools。' +
   '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
   '若已导入 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
+  '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
 
 let catalog = [];
@@ -68,6 +69,31 @@ function waitMemory(ms) {
       const api = memoryApi();
       if (api) return resolve(api);
       if (Date.now() - t0 > (ms || 10000)) return resolve(null);
+      setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
+function schedulerApi() {
+  if (typeof window.paeEnsureScheduler === 'function') window.paeEnsureScheduler();
+  const api = querySource('scheduler');
+  if (api) return api;
+  const frame = document.getElementById('frame-scheduler');
+  try {
+    const w = frame && frame.contentWindow;
+    if (w && w.PA && w.PA.scheduler) return w.PA.scheduler;
+  } catch (e) { /* not ready */ }
+  return null;
+}
+
+function waitScheduler(ms) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      const api = schedulerApi();
+      if (api) return resolve(api);
+      if (Date.now() - t0 > (ms || 15000)) return resolve(null);
       setTimeout(tick, 200);
     };
     tick();
@@ -224,8 +250,9 @@ function systemWithSnap(snap) {
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
+  if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
-  if (page === 'home') extra += '用户在工作台。可介绍两项能力，或请用户打开对应页。';
+  if (page === 'home') extra += '用户在工作台。可介绍三项能力，或请用户打开对应页。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
@@ -365,16 +392,57 @@ function makeTools() {
       isEnabled: enabled('estimate_memory'),
     }),
   ];
+  const sched = [
+    tool({
+      name: 'get_scheduler_context',
+      description: '读取调度仿真页当前状态：数据集、服务化参数、最近一次仿真指标。不算新的 what-if。',
+      parameters: z.object({}),
+      execute: async () => {
+        const api = await waitScheduler();
+        if (!api) return JSON.stringify({ error: '调度仿真页未加载' });
+        return JSON.stringify(api.get_context());
+      },
+      isEnabled: enabled('get_scheduler_context'),
+    }),
+    tool({
+      name: 'simulate_scheduler',
+      description: '用页面同一套本地引擎做调度 what-if。可覆盖 mnbt / mns / KV / 到达模式。失败则返回 error，不要编造 TTFT/TPOT。',
+      parameters: z.object({
+        mnbt: z.number().int().positive().optional().nullable(),
+        max_num_batched_tokens: z.number().int().positive().optional().nullable(),
+        mns: z.number().int().positive().optional().nullable(),
+        max_num_seqs: z.number().int().positive().optional().nullable(),
+        max_model_len: z.number().int().positive().optional().nullable(),
+        kvTokens: z.number().int().positive().optional().nullable(),
+        mode: z.enum(['closed', 'open', 'rate']).optional().nullable(),
+        rate: z.number().positive().optional().nullable(),
+        clientC: z.number().int().positive().optional().nullable(),
+        max_concurrency: z.number().int().positive().optional().nullable(),
+        policy: z.enum(['fcfs', 'srf']).optional().nullable(),
+      }),
+      execute: async (args) => {
+        const api = await waitScheduler();
+        if (!api) return JSON.stringify({ error: '调度仿真页未加载' });
+        const o = {};
+        ['mnbt', 'max_num_batched_tokens', 'mns', 'max_num_seqs', 'max_model_len',
+          'kvTokens', 'mode', 'rate', 'clientC', 'max_concurrency', 'policy'].forEach((k) => {
+          if (args[k] != null) o[k] = args[k];
+        });
+        return JSON.stringify(api.simulate(o));
+      },
+      isEnabled: enabled('simulate_scheduler'),
+    }),
+  ];
   const link = [
     tool({
       name: 'skill_detect',
-      description: '读取 Skill 入口。显存计算返回平台页 hash。',
+      description: '读取 Skill 入口。显存计算 / 调度仿真返回平台页 hash。',
       parameters: z.object({ skill_id: z.string().describe('如 kv-calculator') }),
       execute: async ({ skill_id }) => detectSkill({ skill_id }),
       isEnabled: () => skillDeclares('skill_detect'),
     }),
   ];
-  return local.concat(meta, mem, link);
+  return local.concat(meta, mem, sched, link);
 }
 
 function apiBase() {

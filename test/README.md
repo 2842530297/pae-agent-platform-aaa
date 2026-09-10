@@ -17,6 +17,9 @@ test/
     unit.mjs                    显存公式纯函数单测（离线 gate）
     golden.mjs                  与 Python 源仓库对拍（需 --src）
     fixtures/                   profiles + synthetic
+  vllm-scheduler/
+    parser.js                   服务化日志 / aisbench 文本解析
+    engine.js                   调度仿真引擎 what-if 方向
 ```
 
 ## 日常回归（仓库根）
@@ -25,6 +28,8 @@ test/
 node test/query/core.js
 node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
+node test/vllm-scheduler/parser.js
+node test/vllm-scheduler/engine.js
 PYTHONPATH=. python3 test/verify_api.py
 PYTHONPATH=. python3 test/verify_frontend.py
 PYTHONPATH=. python3 test/verify_static_cache.py

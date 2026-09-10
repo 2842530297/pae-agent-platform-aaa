@@ -23,6 +23,15 @@
       "status": "ready",
       "tools": ["get_memory_context", "estimate_memory", "skill_detect"],
       "hint": "#kv-calculator"
+    },
+    {
+      "id": "vllm-scheduler",
+      "name": "调度仿真",
+      "description": "本地 vllm-ascend 请求调度 what-if 仿真：调节 max-num-batched-tokens / max-num-seqs 等，观察 TTFT、TPOT、E2EL。用户问调度、排队、并发、mnbt、mns 时使用。数字只能来自 simulate_scheduler，不要编造时延。",
+      "handler": "local",
+      "status": "ready",
+      "tools": ["get_scheduler_context", "simulate_scheduler", "skill_detect"],
+      "hint": "#vllm-scheduler"
     }
   ]
 }

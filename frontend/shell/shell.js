@@ -4,11 +4,13 @@
   var PAGES = {
     home: { title: '工作台' },
     'workload-analysis': { title: 'AI负载分析' },
-    'kv-calculator': { title: '显存计算' }
+    'kv-calculator': { title: '显存计算' },
+    'vllm-scheduler': { title: '调度仿真' }
   };
   var KV_LOCAL = '/kv-calculator/';
+  var SCHED_LOCAL = '/vllm-scheduler/';
   var current = 'home';
-  var loaded = { workload: false, kv: false };
+  var loaded = { workload: false, kv: false, scheduler: false };
   var profilingCtx = null;
 
   var KEY = 'paeSid';
@@ -46,7 +48,7 @@
     if (document.body) document.body.classList.toggle('dark', dark);
     try { localStorage.setItem('paeTheme', dark ? 'dark' : 'light'); } catch (e) {}
     try {
-      ['frame-workload', 'frame-kv'].forEach(function (id) {
+      ['frame-workload', 'frame-kv', 'frame-scheduler'].forEach(function (id) {
         var frame = document.getElementById(id);
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
@@ -91,7 +93,7 @@
   }
 
   function markNav(page) {
-    ['home', 'workload-analysis', 'kv-calculator'].forEach(function (id) {
+    ['home', 'workload-analysis', 'kv-calculator', 'vllm-scheduler'].forEach(function (id) {
       var el = document.getElementById('nav-' + id);
       if (el) el.classList.toggle('is-active', id === page);
     });
@@ -161,6 +163,24 @@
     sendKvInit();
   }
 
+  function ensureScheduler() {
+    var frame = document.getElementById('frame-scheduler');
+    if (!frame) return;
+    if (!loaded.scheduler) {
+      frame.addEventListener('load', function () {
+        try {
+          frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+        } catch (e) {}
+      });
+      frame.src = SCHED_LOCAL + '?embed=1&theme=' + currentTheme();
+      loaded.scheduler = true;
+      return;
+    }
+    try {
+      frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+    } catch (e) {}
+  }
+
   window.paeEnsureWorkload = function () {
     ensureWorkload();
     return document.getElementById('frame-workload');
@@ -168,6 +188,10 @@
   window.paeEnsureKv = function () {
     ensureKv();
     return document.getElementById('frame-kv');
+  };
+  window.paeEnsureScheduler = function () {
+    ensureScheduler();
+    return document.getElementById('frame-scheduler');
   };
 
   function go(page, push) {
@@ -177,6 +201,7 @@
     showView(page);
     if (page === 'workload-analysis') ensureWorkload();
     if (page === 'kv-calculator') ensureKv();
+    if (page === 'vllm-scheduler') ensureScheduler();
     if (location.hash.replace(/^#/, '') !== page) {
       history.replaceState(null, '', '#' + page);
     }

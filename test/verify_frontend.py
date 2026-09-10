@@ -27,7 +27,7 @@ def main() -> None:
 
         home = client.get("/")
         # Gradio 把壳 HTML JSON 转义进页面，href 实际是 href=\"#…\"
-        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis")
+        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis", "nav-vllm-scheduler", "#vllm-scheduler")
         assert "nav-profiling-ai" not in home.text
 
         _ok(
@@ -37,7 +37,9 @@ def main() -> None:
             "/workload-analysis/",
             "frame-workload",
             "frame-kv",
+            "frame-scheduler",
             "/kv-calculator/",
+            "/vllm-scheduler/",
             "pae-query",
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
@@ -62,18 +64,30 @@ def main() -> None:
             "pae-embed",
         )
         _ok(client.get("/query/profiling.js"), "/query/profiling.js", "get_hot_ops")
-        _ok(client.get("/query/memory.js"), "/query/memory.js", "get_context", "estimate")
+        _ok(client.get("/query/kv_calculator.js"), "/query/kv_calculator.js", "get_context", "estimate")
+        _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate")
 
         _ok(
             client.get("/kv-calculator/"),
             "/kv-calculator/",
             "KV Cache",
-            "pae-embed",
-            "../query/memory.js",
+            "../query/kv_calculator.js",
         )
         _ok(
             client.get("/kv-calculator/?embed=1&theme=light"),
             "/kv-calculator/?embed=1",
+            "KV Cache",
+        )
+        _ok(
+            client.get("/vllm-scheduler/"),
+            "/vllm-scheduler/",
+            "pae-embed",
+            "请求调度",
+            "../query/vllm_scheduler.js",
+        )
+        _ok(
+            client.get("/vllm-scheduler/?embed=1&theme=light"),
+            "/vllm-scheduler/?embed=1",
             "pae-embed",
         )
 
@@ -84,13 +98,15 @@ def main() -> None:
             "frame-workload",
             "workload-analysis",
             "kv-calculator",
+            "vllm-scheduler",
             "profiling",
         )
 
         cat = client.get("/skills/catalog.json")
-        _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "#workload-analysis")
+        _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "vllm-scheduler", "#workload-analysis")
         _ok(client.get("/skills/profiling-query/SKILL.md"), "/skills/profiling-query/SKILL.md", "get_hot_ops")
         _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory")
+        _ok(client.get("/skills/vllm-scheduler/SKILL.md"), "/skills/vllm-scheduler/SKILL.md", "simulate_scheduler")
 
         old = client.get("/profiling-ai/?embed=1&theme=light", follow_redirects=False)
         assert old.status_code == 307, f"/profiling-ai/ -> {old.status_code} {old.text[:200]}"

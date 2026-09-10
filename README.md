@@ -1,9 +1,10 @@
 # 昇启AI agent平台
 
-平台只保留两项能力：
+平台只保留三项能力：
 
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
+- **调度仿真**：本地 vllm-ascend 请求调度 what-if（aisbench 分布图 + 服务化日志）
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
@@ -36,10 +37,11 @@ docker compose up -d --build
 
 ## 使用
 
-1. 工作台挂载本机 Profiling 目录，或侧栏切换 **AI负载分析** / **显存计算**
+1. 工作台挂载本机 Profiling 目录，或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真**
 2. 负载分析页（嵌在平台里）只看已挂载数据；单独打开 `index.html` 时仍可在页内导入。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
 3. 显存计算：同源本地计算器。挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。不访问外网
-4. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）
+4. 调度仿真：导入服务化日志与 aisbench 请求分布图，调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
+5. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）；问调度则 `activate_skill("vllm-scheduler")` 再用 `simulate_scheduler`
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 
@@ -51,15 +53,17 @@ docker compose up -d --build
 |-------|------|
 | `profiling-query` | 浏览器本地：热算子 / 模块 / chunk 对比 |
 | `kv-calculator` | 同源页 + `estimate_memory` 返回每 rank 预算链 GiB |
+| `vllm-scheduler` | 同源页 + `simulate_scheduler` 返回 TTFT / TPOT / E2EL |
 
 ## 文档与目录
 
-- 架构：`docs/architecture.md`（两项能力都在浏览器本地算，助手只调白名单 tool）
+- 架构：`docs/architecture.md`（三项能力都在浏览器本地算，助手只调白名单 tool）
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
-- Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/catalog.json`
+- Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/vllm-scheduler/`、`skills/catalog.json`
 - 负载分析：`frontend/workload-analysis/`
 - 分析助手：`frontend/agent/` → `npm run build` → `dist/agent.bundle.js`
 - 显存页：`frontend/kv-calculator/`（挂到 `/kv-calculator/`）
-- 查询层：`frontend/query/`（总线、挂载、`profiling.js` / `memory.js` 读数）
+- 调度仿真：`frontend/vllm-scheduler/`（挂到 `/vllm-scheduler/`）
+- 查询层：`frontend/query/`（总线、挂载、`profiling.js` / `kv_calculator.js` / `vllm_scheduler.js` 读数）
 - 平台壳：`frontend/shell/`（由 `frontend/app.py` 的 Gradio Blocks 挂到 `/`）
 - 测试：`test/`（`bash test/run.sh` 或见 `test/README.md`）

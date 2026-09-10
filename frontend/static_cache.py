@@ -31,6 +31,7 @@ _VITE_HASHED = re.compile(r"-[A-Za-z0-9_-]{8,}\.(js|css|mjs)$")
 _HTML_PREFIXES = (
     "/workload-analysis",
     "/kv-calculator",
+    "/vllm-scheduler",
     "/shell",
 )
 _STATIC_PREFIXES = _HTML_PREFIXES + ("/agent", "/query")

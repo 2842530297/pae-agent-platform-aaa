@@ -46,6 +46,11 @@ ok(typeof globalThis.PA.profiling.get_hot_ops === 'function', 'PA.profiling set'
 ok(globalThis.PA.query.has('profiling'), 'profiling registered on bus');
 ok(globalThis.PA.query.get('profiling').get_overview().error, 'unbound overview returns error');
 
+require(path.join(__dirname, '..', '..', 'frontend', 'query', 'vllm_scheduler.js'));
+ok(typeof globalThis.PA.query.register === 'function', 'vllm_scheduler.js does not clobber bus');
+ok(typeof globalThis.PA.scheduler === 'undefined' || typeof globalThis.PA.scheduler.get_context === 'function',
+  'scheduler api optional until VPA exists');
+
 var scanner = require(path.join(__dirname, '..', '..', 'frontend', 'workload-analysis', 'js', 'scanner.js'));
 ok(typeof scanner.virtualRootFromFiles === 'function', 'scanner.virtualRootFromFiles defined (HTTP 挂载回退)');
 ok(typeof scanner.pickAndScan === 'function', 'scanner.pickAndScan defined');

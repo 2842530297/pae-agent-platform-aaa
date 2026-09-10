@@ -86,7 +86,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 `path` 必须以 `references/` 开头，禁止 `..`。只有已激活的 Skill 能读。
 
-### 对照现有两项
+### 对照现有三项
 
 **负载查询（`profiling-query`）**
 
@@ -103,6 +103,14 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 3. `frontend/query/memory.js` 暴露 `PA.memory`（`get_context` / `estimate`）并 `register('memory')`。主题与预填在显存页 `app.js`。助手读 `PA.query.get('memory')`，先 `paeEnsureKv()`
 4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编
 5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-query` / `pae-profiling` → `pae-memory-init`
+
+**调度仿真（`vllm-scheduler`）**
+
+1. catalog：`tools` 含 `get_scheduler_context` / `simulate_scheduler`，`hint` 为 `#vllm-scheduler`
+2. 页在 `frontend/vllm-scheduler/`，引擎 `VPE.simulate` 离线内置
+3. `frontend/query/vllm_scheduler.js` 暴露 `PA.scheduler` 并 `register('scheduler')`
+4. TTFT / TPOT 只能来自 `simulate_scheduler` 的 `metrics`。失败返回 `error`，禁止手编
+5. 导入框留在能力页（日志 / aisbench HTML，不是 Profiling 目录）
 
 ### 助手文案
 

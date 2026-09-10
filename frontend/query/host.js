@@ -180,6 +180,9 @@
     setProg(0, '选择 Profiling 目录');
     return loadEngine().then(function () {
       var SCAN = root.PA.scanner;
+      if (!SCAN || typeof SCAN.pickAndScan !== 'function') {
+        throw new Error('扫描器未加载，无法挂载 Profiling');
+      }
       return SCAN.pickAndScan().then(function (r) {
         if (!r) return null;
         var cls = r.cls;

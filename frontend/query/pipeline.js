@@ -36,7 +36,10 @@
     return c;
   }
 
-  function resolveTargetFile(t, scanRes) {
+  /** 定位 target 的 kernel 明细 CSV（只取文件不读内容）。
+   * ASCEND_PROFILER_OUTPUT 下按文件名含 "kernel_detail" 模糊匹配（用户可能重命名，
+   * 如 kernel_details_1024.csv；精确名优先，详见 scanner.pickKernelName）。 */
+  async function resolveTargetFile(t, scanRes) {
     var SCAN = g.PA.scanner;
     var byName = {};
     (scanRes.entries || []).forEach(function (e) { if (e.handle) byName[e.name] = e.handle; });
@@ -46,20 +49,25 @@
     } else if (byName[t.dir]) {
       base = byName[t.dir];
     } else {
-      return Promise.resolve({ err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' });
+      return { err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' };
     }
-    var p = null;
-    try { p = base.getDirectoryHandle('ASCEND_PROFILER_OUTPUT'); }
-    catch (e) { return Promise.resolve({ err: SCAN.ERR_MSG.noKernelCsv, code: (e && e.name) || 'error' }); }
-    return p.then(function (asc) { return asc.getFileHandle('kernel_details.csv'); })
-      .then(function (fh) { return fh.getFile(); })
-      .then(function (f) { return { file: f }; })
-      .catch(function (e) {
-        var code = (e && e.name) || 'error';
-        var reason = code === 'NotFoundError' ? SCAN.ERR_MSG.noKernelCsv
-          : (SCAN.handleError(e) || ('读取失败：' + ((e && e.message) || code)));
-        return { err: reason, code: code };
-      });
+    try {
+      var asc = await base.getDirectoryHandle('ASCEND_PROFILER_OUTPUT');
+      var names = [];
+      for await (const entry of asc.values()) {
+        if (entry.kind === 'file') names.push(entry.name);
+      }
+      var matched = SCAN.pickKernelName(names);
+      if (!matched) return { err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' };
+      var fh = await asc.getFileHandle(matched);
+      var f = await fh.getFile();
+      return { file: f, fileName: matched };
+    } catch (e) {
+      var code = (e && e.name) || 'error';
+      var reason = code === 'NotFoundError' ? SCAN.ERR_MSG.noKernelCsv
+        : (SCAN.handleError(e) || ('读取失败：' + ((e && e.message) || code)));
+      return { err: reason, code: code };
+    }
   }
 
   function readFileText(file, onBytes) {
@@ -132,6 +140,8 @@
           onProgress((i + 1) / n, '读取失败：' + L);
           continue;
         }
+        L = t.dir + '/' + (tf.fileName || 'kernel_details.csv');
+        labelOf[t.key] = L;
         var size = tf.file.size || 0, accB = 0, lastT = 0, closed = false;
         var rd;
         try {

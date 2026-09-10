@@ -46,5 +46,12 @@ ok(typeof globalThis.PA.profiling.get_hot_ops === 'function', 'PA.profiling set'
 ok(globalThis.PA.query.has('profiling'), 'profiling registered on bus');
 ok(globalThis.PA.query.get('profiling').get_overview().error, 'unbound overview returns error');
 
+var scanner = require(path.join(__dirname, '..', '..', 'frontend', 'workload-analysis', 'js', 'scanner.js'));
+ok(typeof scanner.virtualRootFromFiles === 'function', 'scanner.virtualRootFromFiles defined (HTTP 挂载回退)');
+ok(typeof scanner.pickAndScan === 'function', 'scanner.pickAndScan defined');
+require(path.join(__dirname, '..', '..', 'frontend', 'query', 'pipeline.js'));
+ok(typeof globalThis.PA.pipeline.targetsFromScan === 'function', 'pipeline.targetsFromScan');
+ok(typeof globalThis.PA.pipeline.run === 'function', 'pipeline.run');
+
 console.log(fail ? ('FAIL ' + fail + '  pass ' + pass) : ('ok  ' + pass + ' pass'));
 process.exit(fail ? 1 : 0);

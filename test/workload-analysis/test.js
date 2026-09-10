@@ -2139,6 +2139,15 @@ secA('scanner: HTTP 回退虚拟目录句柄可定位 kernel_details.csv', async
   ]);
   var wEntries = await SC.scanDir(whole, 2, []);
   eq(SC.classify(wEntries).form, 'whole', '自身含 ASCEND → whole');
+  var renamed = SC.virtualRootFromFiles([
+    { name: 'kernel_details_1024.csv', webkitRelativePath: 'model_pt/ASCEND_PROFILER_OUTPUT/kernel_details_1024.csv' }
+  ]);
+  var rAsc = await renamed.getDirectoryHandle('ASCEND_PROFILER_OUTPUT');
+  var rNames = [];
+  for await (const entry of rAsc.values()) {
+    if (entry.kind === 'file') rNames.push(entry.name);
+  }
+  eq(SC.pickKernelName(rNames), 'kernel_details_1024.csv', '虚拟句柄可模糊匹配重命名 csv');
 });
 
 sec('parse.worker: parseText 精简核心与错误路径', function () {

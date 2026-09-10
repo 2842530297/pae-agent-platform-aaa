@@ -604,7 +604,7 @@ function () {
         perPass: s2._perPass || [],
         passPhases: s2._phases || [],   // 各模型遍相位（'prefill'|'decode'|null，与 perPass 同序）
         commOnly: !rp,
-        altKeys: rp ? s2.ranks.filter(function (x) { return x !== rep; })
+        altKeys: rp ? s2.ranks.filter(function (x) { return x !== rp; })
                           .map(function (x) { return { key: x.key, dir: x.dir, mode: x.seg ? x.seg.mode : 'error' }; })
                     : []
       });

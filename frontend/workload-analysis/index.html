@@ -31,7 +31,8 @@
     --fg:#1e293b; --fg2:#475569; --fg3:#64748b;
     --acc:#2563eb; --acc2:#1d4ed8;
     --ok:#16a34a; --warn:#b45309; --bad:#dc2626;
-    --c-swa:#2563eb; --c-c4a:#059669; --c-c128:#db2777; --c-moe:#d97706; --c-comm:#7c3aed;
+    --c-swa:#2563eb; --c-c4a:#059669; --c-c128:#db2777; --c-dense:#65a30d; --c-dsa:#0891b2;
+    --c-la:#c026d3; --c-fa:#ca8a04; --c-sa:#c2410c; --c-moe:#d97706; --c-comm:#7c3aed;
     --c-cast:#ea580c; --c-arg:#e11d48; --c-mark:#64748b; --c-other:#64748b;
     --nav-bg0:#f8fafc; --nav-bg1:#ffffff; --nav-bd:rgba(15,23,42,.08);
     --nav-logo:#059669; --nav-sub:#64748b; --nav-hover-fg:#1e293b;
@@ -66,7 +67,8 @@
     --fg:#d7e2ec; --fg2:#9fb2c3; --fg3:#64788c;
     --acc:#4da3ff; --acc2:#7cc4ff;
     --ok:#41c464; --warn:#e5b13d; --bad:#f2555a;
-    --c-swa:#4da3ff; --c-c4a:#43d9a3; --c-c128:#ff7bb8; --c-moe:#e3b341; --c-comm:#a678ff;
+    --c-swa:#4da3ff; --c-c4a:#43d9a3; --c-c128:#ff7bb8; --c-dense:#a3e635; --c-dsa:#22d3ee;
+    --c-la:#d946ef; --c-fa:#fde047; --c-sa:#fb923c; --c-moe:#e3b341; --c-comm:#a678ff;
     --c-cast:#ff8f5e; --c-arg:#ff5d7e; --c-mark:#51627a; --c-other:#6e8296;
     --nav-bg0:#0d1524; --nav-bg1:#0a101c; --nav-bd:rgba(148,163,184,.14);
     --nav-logo:#6ee7b7; --nav-sub:#64788c; --nav-hover-fg:#d7e2ec;
@@ -356,11 +358,14 @@
   #archMeta { margin-left:auto; font-size:11.5px; color:var(--fg3); overflow:hidden;
     text-overflow:ellipsis; white-space:nowrap; }
   #arch { display:flex; align-items:stretch; gap:3px; padding:3px 2px; }
+  /* 超深模型（>48 层，如 GLM5.1 78 层）单行溢出 → JS 切网格多行均分（层序逐行） */
+  #arch.multi { display:grid; row-gap:3px; align-items:stretch; }
   .arch-cell { flex:1 1 0; min-width:2px; height:36px; border-radius:4px;
     cursor:pointer; opacity:.9; transition:opacity .12s; }
   .arch-cell:hover { opacity:1; outline:1px solid var(--acc); outline-offset:1px; }
   .arch-cell.on { box-shadow:0 0 0 2px var(--acc) inset; opacity:1; }
   .arch-cell.no { cursor:not-allowed; }
+  .arch-cell.na { cursor:default; opacity:.16; } /* PP 分片未覆盖层（单卡 whole）*/
   #archNote { margin-top:6px; font-size:10.5px; color:var(--fg3); line-height:1.55; }
   #archNote b { color:var(--fg2); font-weight:600; }
   #tree { flex:1; overflow:auto; padding:6px 4px 20px; }
@@ -896,7 +901,7 @@
 <script src="js/models.js?v=3"></script>
 <script src="js/seg.js?v=3"></script>
 <script src="js/stats.js?v=3"></script>
-<script src="js/dataset.js?v=3"></script>
+<script src="js/dataset.js?v=4"></script>
 <script src="js/scanner.js?v=3"></script>
 <script src="js/store.js?v=3"></script>
 <script src="js/parse.worker.js?v=3"></script>

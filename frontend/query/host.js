@@ -1,5 +1,5 @@
-/* host.js — 查询层宿主：工作台挂载、从 IndexedDB 恢复、register 到 PA.query。
- * 懒加载解析脚本与 /query/profiling.js（不加载 ui.js / main.js）。
+/* host.js — 查询层宿主：工作台挂载 Profiling 与调度三源、IndexedDB 恢复、register 到 PA.query。
+ * Profiling 懒加载 scanner；调度懒加载 /vllm-scheduler/js/parser.js（不加载 ui.js / app.js）。
  */
 (function (root) {
   'use strict';
@@ -21,6 +21,7 @@
     '/query/pipeline.js'
   ];
   var engineP = null;
+  var schedHostP = null;
   var currentMeta = null;
   var listeners = [];
   var busy = false;
@@ -51,6 +52,17 @@
       return p.then(function () { return loadScript(src); });
     }, Promise.resolve());
     return engineP;
+  }
+
+  function loadSchedHost() {
+    if (schedHostP) return schedHostP;
+    schedHostP = loadScript('/query/scheduler_host.js').then(function () {
+      if (root.PA && root.PA.host && root.PA.schedHost) {
+        root.PA.host.notifyScheduler = function () { root.PA.schedHost.notify(); };
+        root.PA.host.currentScheduler = function () { return root.PA.schedHost.current(); };
+      }
+    });
+    return schedHostP;
   }
 
   function parallelOf(rec) {
@@ -250,7 +262,7 @@
   }
 
   function restore() {
-    return loadEngine().then(function () {
+    var prof = loadEngine().then(function () {
       var STORE = root.PA.store;
       return STORE.list().then(function (ls) {
         renderList(ls);
@@ -262,6 +274,15 @@
         });
       });
     }).catch(function () { return null; });
+    var sched = loadSchedHost().then(function () {
+      var bind = (root.PA.schedHost && root.PA.schedHost.bindUi)
+        ? Promise.resolve(root.PA.schedHost.bindUi())
+        : Promise.resolve();
+      return bind.then(function () {
+        if (root.PA.schedHost && root.PA.schedHost.restore) return root.PA.schedHost.restore();
+      });
+    }).catch(function () { return null; });
+    return Promise.all([prof, sched]).then(function (xs) { return xs[0]; });
   }
 
   function $(id) { return document.getElementById(id); }
@@ -305,7 +326,7 @@
       if (!ls || !ls.length) {
         var empty = document.createElement('p');
         empty.className = 'home-mount-empty';
-        empty.textContent = '尚未挂载。选择本机昇腾 Profiling 输出目录（含 ASCEND_PROFILER_OUTPUT）。';
+        empty.textContent = '尚未挂载。选择本机昇腾 Profiling 输出目录。';
         box.appendChild(empty);
         return;
       }
@@ -353,6 +374,9 @@
       mountProfiling();
     });
     renderList([]);
+    loadSchedHost().then(function () {
+      if (root.PA.schedHost && root.PA.schedHost.bindUi) root.PA.schedHost.bindUi();
+    });
   }
 
   root.PA = root.PA || {};
@@ -365,7 +389,13 @@
     current: function () { return currentMeta; },
     on: on,
     bindUi: bindUi,
-    notifyCurrent: function () { if (currentMeta) notify(currentMeta); }
+    notifyCurrent: function () { if (currentMeta) notify(currentMeta); },
+    notifyScheduler: function () {
+      if (root.PA.schedHost) root.PA.schedHost.notify();
+    },
+    currentScheduler: function () {
+      return root.PA.schedHost ? root.PA.schedHost.current() : null;
+    }
   };
 
   function bootUi() {

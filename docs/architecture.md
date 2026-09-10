@@ -35,7 +35,7 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ├────────────────────────────────────────────────────────────────────┤
 │ query 层：core 总线 · host/pipeline · profiling · memory · scheduler │
 ├────────────────────────────────────────────────────────────────────┤
-│ 数据层：IndexedDB（Profiling）· KVC.evaluate · VPE.simulate（浏览器内）│
+│ 数据层：IndexedDB（Profiling + 调度三源）· KVC.evaluate · VPE.simulate │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -48,18 +48,18 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
          ├─ HEAD  /query/core.js + /query/host.js + shell.js + agent
          ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler
          ├─ 主区  按 hash 显示一个 .view
-         │         ├─ 工作台  挂载 Profiling（query/host.js）
+         │         ├─ 工作台  挂载 Profiling + 调度三源（query/host.js）
          │         ├─ #frame-workload   → /workload-analysis/?embed=1
          │         ├─ #frame-kv         → /kv-calculator/?embed=1
          │         └─ #frame-scheduler  → /vllm-scheduler/?embed=1
          └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
 ```
 
-Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload` / `paeEnsureScheduler`）才赋值。
+Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload` / `paeEnsureScheduler`）才赋值。`gr.HTML` 在进程启动时读入 `shell/index.html`；工作台若看不到新挂载块，重启前端进程。调度挂载框也会从 `/shell/index.html` 补进 DOM，不单依赖这份启动快照。
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
-| `#home` | 工作台（挂载入口） | — | `profiling`（壳绑定） | — |
+| `#home` | 工作台（Profiling 目录 + 调度三源） | — | `profiling` / `scheduler`（壳绑定） | — |
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
 | `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
@@ -104,7 +104,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD。
 
-Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。负载分析页只负责可视化：embed 不再提供导入；打开时用当前选中再 bind 一次。显存页加载 [`memory.js`](../frontend/query/memory.js) 后 `register('memory')`。
+Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。调度三源同样在工作台挂载：host 懒加载 [`parser.js`](../frontend/vllm-scheduler/js/parser.js) 写入 `pa:sched:*`，再 `pae-query source=scheduler` 转给 `#frame-scheduler`。负载分析页与调度页在 embed 里只负责可视化，不再提供导入。显存页加载 [`kv_calculator.js`](../frontend/query/kv_calculator.js) 后 `register('memory')`。
 
 ```
 工作台选目录 → query/pipeline.js 写入 IndexedDB（pa-prof-agent）
@@ -193,7 +193,8 @@ frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
 frontend/shell/                      三列壳与 postMessage 总线
 frontend/query/core.js               全平台查询总线（壳 PA.query）
-frontend/query/host.js               工作台挂载 / 恢复 / register
+frontend/query/host.js               工作台挂载 Profiling / 调度三源 / 恢复 / register
+frontend/query/scheduler_host.js     调度三源解析与 IndexedDB（pa:sched:*）
 frontend/query/pipeline.js           读目录写入 IndexedDB（无 UI）
 frontend/query/profiling.js          profiling 源（get_hot_ops 等）
 frontend/query/kv_calculator.js      memory 源（get_context / estimate）
@@ -201,7 +202,7 @@ frontend/query/vllm_scheduler.js     scheduler 源（get_context / simulate）
 frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
 frontend/workload-analysis/          可视化（embed 不导入）
 frontend/kv-calculator/              显存计算界面（公式在页内 engine）
-frontend/vllm-scheduler/             调度仿真（V1 统一调度引擎在页内）
+frontend/vllm-scheduler/             调度仿真（embed 只消费工作台 payload）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

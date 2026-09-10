@@ -5,12 +5,12 @@ description: "本地 vllm-ascend 请求调度 what-if 仿真：调节 max-num-ba
 
 # 调度仿真
 
-工具在浏览器跑，与中间「调度仿真」页同一套 V1 统一调度引擎。内置 aisbench 示例；用户可再导入服务化日志与实测结果。
+工具在浏览器跑，与中间「调度仿真」页同一套 V1 统一调度引擎。请用户先在**工作台**挂载 aisbench 请求分布图（仿真负载，必选）；服务化日志与实测结果可按需另挂，不必一次挂齐。平台内嵌页不导入；缺分布图时 `simulate_scheduler` 会返回 error。
 
 ## tool_call
 
 1. `get_scheduler_context`：看当前数据集、服务化参数、最近一次仿真指标
 2. `simulate_scheduler`：覆盖 mnbt / mns / KV / 到达模式等后重仿真，取 TTFT / TPOT / E2EL / 吞吐
-3. 若返回 `error`：请用户打开中间页导入数据或改参数，不要编数字
+3. 若返回 `error`：请用户去工作台挂载请求分布图或改参数，不要编数字
 
 口径：`max_num_seqs` 是服务端 RUNNING 上限；压测 `-c` / Max Concurrency 是客户端在途上限。详见 `read_skill_file` → `references/concurrency.md`。配置项见 `references/config.md`。

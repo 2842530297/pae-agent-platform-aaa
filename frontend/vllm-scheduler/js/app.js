@@ -22,11 +22,9 @@
     dataVer: 0,          // 数据版本（Gantt carpet 缓存键）
     logBase: null,       // 服务化日志导入的基准参数 {mnbt, mns, mml}
     obsStats: null,      // 文本导入的 aisbench 实测统计 {data, name}
-    condLib: null,       // 工况库（第 4 框）{csvName, rows, svcs, entries}
-    joint: null,         // 多工况联合校准结果 {params:{F,pd,ppRef,beta}, refMnbt, speedCalib, report}
-    logSvc: null,        // 主基准服务日志的时间轴项 {startTime, mnbt, mns, name}
-    jointRunning: false, // 联合校准进行中（防重入 / 按钮禁用）
   };
+  const IS_EMBED = document.documentElement.classList.contains('pae-embed');
+  const hostApplied = { log: null, plot: null, stats: null };
 
   // =====================================================================
   // 数据集加载 / 标定
@@ -36,7 +34,6 @@
     ds.requests.sort((a, b) => a[0] - b[0]);
     S.obsTriple = ds.requests.map(r => [r[0], r[0] + r[1], r[0] + r[1] + r[2]]);
     S.baseline = null;
-    S.joint = null;      // 联合校准的基准工况绑定原数据集负载形状，切换数据集后失效
     // 重置工作负载假设（ISL/OSL 属于测试参数配置区）
     $('p_isl').value = '3500';
     $('p_osl').value = '';
@@ -98,15 +95,6 @@
       const obsTtft = st.ttft.mean * (st.ttft.unit === 's' ? 1 : 0.001);
       const obsTpot = st.tpot.mean * (st.tpot.unit === 's' ? 1 : 0.001);
       VPE.calibrateSpeed(cal, readParams(), { ttftMean: obsTtft, tpotMean: obsTpot });
-    }
-    // 多工况联合校准结果重放：速度参数 (F, pd, ppRef, β) 是硬件属性，负载锚不变时
-    // 覆盖单工况校准（what-if 调 mnbt/mns 自动启用 pp(mnbt) 幂律批效应）；
-    // 清除工况库 / 实测锚 / 切换数据集后自动回退单工况校准
-    if (S.joint && anchorOk(cal, st)) {
-      const jp = S.joint.params;
-      cal.fixed = jp.F; cal.perTokenDec = jp.pd; cal.perToken = jp.pd; cal.perTokenPre = jp.ppRef;
-      cal.ppRefMnbt = S.joint.refMnbt; cal.ppBeta = jp.beta;
-      cal.speedCalib = Object.assign({}, S.joint.speedCalib);
     }
     S.cal = cal;
     S.dataVer++;
@@ -195,12 +183,14 @@
     const el = $('statsPanel');
     if (!el) return;
     if (!S.obsStats) {
-      el.innerHTML = '<div class="stEmpty">尚未导入<br>' +
-        '用顶部「<b>导入 aisbench 实测结果</b>」拖入 aisbench.log / .md / .txt 文本<br>' +
-        '（打屏 Performance Parameters 表 / 汇总表 / markdown 表格 / 键值行）—— 提取每请求<br>' +
-        'E2EL / TTFT / TPOT / 输入·输出 Tokens 统计与总体吞吐；含 TPOT / Input·Output Tokens 时<br>' +
-        '自动锚定步时与 ISL / OSL，含 request rate 时锚定 Request Rate。<br>' +
-        '图片格式无法提取数值（无 OCR）</div>';
+      el.innerHTML = IS_EMBED
+        ? '<div class="stEmpty">尚未在工作台挂载 aisbench 实测结果<br>可在工作台单独挂载，不必与分布图一次挂齐</div>'
+        : '<div class="stEmpty">尚未导入<br>' +
+          '用顶部「<b>导入 aisbench 实测结果</b>」拖入 aisbench.log / .md / .txt 文本<br>' +
+          '（打屏 Performance Parameters 表 / 汇总表 / markdown 表格 / 键值行）—— 提取每请求<br>' +
+          'E2EL / TTFT / TPOT / 输入·输出 Tokens 统计与总体吞吐；含 TPOT / Input·Output Tokens 时<br>' +
+          '自动锚定步时与 ISL / OSL，含 request rate 时锚定 Request Rate。<br>' +
+          '图片格式无法提取数值（无 OCR）</div>';
       return;
     }
     const st = S.obsStats.data;
@@ -433,7 +423,7 @@
       const stN = S.obsStats.data.common && S.obsStats.data.common.n != null
         ? S.obsStats.data.common.n : S.obsStats.data.n;
       if (stN != null && Math.round(stN) !== cal.nReqs)
-        out.push(`分布图请求数 ${fmtInt(cal.nReqs)} ≠ 实测结果 Total Requests ${fmtInt(stN)}：两者可能<b>非同轮</b>压测（负载形状与校准锚来自不同轮次，09 篇 §5）—— 请核对同轮数据，或导入 CSV 工况库用时间轴交叉验证`);
+        out.push(`分布图请求数 ${fmtInt(cal.nReqs)} ≠ 实测结果 Total Requests ${fmtInt(stN)}：两者可能<b>非同轮</b>压测（负载形状与校准锚来自不同轮次，09 篇 §5）—— 请核对同轮数据`);
     }
     $('warnings').innerHTML = out.length ? out.map(s => '<div class="warn">⚠ ' + s + '</div>').join('') : '';
   }
@@ -968,8 +958,8 @@
   }
 
   function setupDrop(dropEl, fileEl, handler) {
+    if (!dropEl || !fileEl) return;
     dropEl.addEventListener('click', () => fileEl.click());
-    // fileEl 带 multiple（工况库框）→ handler 收文件数组，否则收单文件
     const dispatch = fl => handler(fileEl.multiple ? Array.from(fl) : fl[0]);
     fileEl.addEventListener('change', () => { if (fileEl.files.length) dispatch(fileEl.files); fileEl.value = ''; });
     ['dragover', 'dragenter'].forEach(ev => dropEl.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.add('over'); }));
@@ -1009,45 +999,74 @@
     }
   }
 
+  function summarizeLog(found, stats, fname) {
+    const keys = Object.keys(found);
+    const rows = [];
+    if (found.model) rows.push(['模型', found.model]);
+    if (found.tp || found.pp || found.nnodes)
+      rows.push(['部署', `${found.tp || 1}×${found.pp || 1} TP×PP` + (found.nnodes ? ` · ${found.nnodes} 节点` : '') + (found.quantization ? ` · ${found.quantization}` : '')]);
+    const defs = [
+      ['mnbt', 'max-num-batched-tokens'], ['mns', 'max-num-seqs'], ['mml', 'max-model-len'],
+      ['kvTokens', 'KV cache (tokens)'], ['blockSize', 'block-size'],
+      ['longTh', 'long-prefill-threshold'], ['maxPP', 'max-num-partial-prefills'],
+      ['chunked', 'chunked prefill'], ['prefixCaching', 'prefix-caching'],
+      ['gpuMemUtil', 'gpu-memory-utilization'], ['maxConc', '最大并发 / 256 tok'],
+    ];
+    for (const [k, lb] of defs) {
+      if (found[k] == null) continue;
+      const v = typeof found[k] === 'boolean' ? (found[k] ? '开启' : '关闭')
+        : (k === 'gpuMemUtil' || k === 'maxConc' ? found[k] : fmtInt(found[k]));
+      rows.push([lb, v]);
+    }
+    if (stats) rows.push(['日志峰值 Running / Waiting', stats.maxRunning + ' / ' + stats.maxWaiting]);
+    markImported('Log', fname);
+    const sum = $('logSummary');
+    if (sum) {
+      sum.innerHTML = '<b>' + escapeHtml(fname) + '</b>：识别 ' + keys.length + ' 项参数，已填入左侧面板<br>' +
+        rows.map(r => `<span class="lg"><i>${r[0]}</i>${escapeHtml(String(r[1]))}</span>`).join('');
+    }
+  }
+
+  function ingestParsedLog(found, stats, fname) {
+    const keys = Object.keys(found || {});
+    if (!keys.length) return false;
+    applyLogParams(found);
+    summarizeLog(found, stats, fname);
+    scheduleSim(0);
+    return true;
+  }
+
+  function ingestParsedPlot(r, fname) {
+    const ds = { name: '导入: ' + String(fname || '分布图').replace(/\.html?$/i, ''), requests: r.requests, conc: r.conc || [] };
+    const sel = $('dsSelect');
+    Object.keys(S.impDs).forEach(k => delete S.impDs[k]);
+    if (sel) Array.from(sel.options).forEach(o => { if (o.value.indexOf('imp') === 0) o.remove(); });
+    const opt = document.createElement('option');
+    opt.value = 'imp1';
+    opt.textContent = ds.name;
+    if (sel) sel.appendChild(opt);
+    S.impDs.imp1 = ds;
+    if (sel) sel.value = opt.value;
+    loadDataset(ds);
+    markImported('Plot', fname);
+    const sum = $('logSummary');
+    if (sum) {
+      sum.innerHTML = '<b>' + escapeHtml(fname) + '</b>：解析出 <b>' + fmtInt(r.nParsed != null ? r.nParsed : r.requests.length) + '</b> 个请求' +
+        (ds.conc.length ? '、' + fmtInt(ds.conc.length) + ' 个并发采样点' : '') + '，已加载';
+    }
+    setSchedWaiting(false);
+  }
+
   function bindImport() {
+    if (!$('dropLog')) return;
     setupDrop($('dropLog'), $('fileLog'), f => {
       const rd = new FileReader();
       rd.onload = () => {
         try {
           const { found, stats } = VPP.parseServiceLog(rd.result);
-          const keys = Object.keys(found);
-          if (!keys.length) {
+          if (!ingestParsedLog(found, stats, f.name)) {
             $('logSummary').innerHTML = '<span class="err">未识别到服务化参数（需要包含 max_num_batched_tokens 等行的 vllm / vllm-ascend 启动日志）</span>';
-            return;
           }
-          applyLogParams(found);
-          // 工况库时间轴：主基准服务日志的启动时刻 + 配置（第 4 框 CSV 行归属用）
-          if (found.startTime && (found.mnbt != null || found.mns != null)) {
-            S.logSvc = { startTime: found.startTime, mnbt: found.mnbt, mns: found.mns, name: f.name };
-            if (S.condLib) { rebuildCondEntries(); renderCondPanel(); }
-          }
-          const rows = [];
-          if (found.model) rows.push(['模型', found.model]);
-          if (found.tp || found.pp || found.nnodes)
-            rows.push(['部署', `${found.tp || 1}×${found.pp || 1} TP×PP` + (found.nnodes ? ` · ${found.nnodes} 节点` : '') + (found.quantization ? ` · ${found.quantization}` : '')]);
-          const defs = [
-            ['mnbt', 'max-num-batched-tokens'], ['mns', 'max-num-seqs'], ['mml', 'max-model-len'],
-            ['kvTokens', 'KV cache (tokens)'], ['blockSize', 'block-size'],
-            ['longTh', 'long-prefill-threshold'], ['maxPP', 'max-num-partial-prefills'],
-            ['chunked', 'chunked prefill'], ['prefixCaching', 'prefix-caching'],
-            ['gpuMemUtil', 'gpu-memory-utilization'], ['maxConc', '最大并发 / 256 tok'],
-          ];
-          for (const [k, lb] of defs) {
-            if (found[k] == null) continue;
-            const v = typeof found[k] === 'boolean' ? (found[k] ? '开启' : '关闭')
-              : (k === 'gpuMemUtil' || k === 'maxConc' ? found[k] : fmtInt(found[k]));
-            rows.push([lb, v]);
-          }
-          rows.push(['日志峰值 Running / Waiting', stats.maxRunning + ' / ' + stats.maxWaiting]);
-          markImported('Log', f.name);
-          $('logSummary').innerHTML = '<b>' + escapeHtml(f.name) + '</b>：识别 ' + keys.length + ' 项参数，已填入左侧面板<br>' +
-            rows.map(r => `<span class="lg"><i>${r[0]}</i>${escapeHtml(String(r[1]))}</span>`).join('');
-          scheduleSim(0);
         } catch (err) {
           $('logSummary').innerHTML = '<span class="err">' + escapeHtml(err.message) + '</span>';
         }
@@ -1055,7 +1074,6 @@
       rd.readAsText(f);
     });
 
-    // aisbench 请求分布图（Plotly HTML）→ 每请求到达/TTFT/Decode + 并发曲线 → 新数据集
     setupDrop($('dropPlot'), $('filePlot'), f => {
       if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name) || /^image\//.test(f.type)) {
         $('logSummary').innerHTML = '<span class="err">' + escapeHtml(f.name) +
@@ -1070,27 +1088,11 @@
           $('logSummary').innerHTML = '<span class="err">' + escapeHtml(f.name) + '：' + escapeHtml(err.message) + '</span>';
           return;
         }
-        const ds = { name: '导入: ' + f.name.replace(/\.html?$/i, ''), requests: r.requests, conc: r.conc };
-        const sel = $('dsSelect');
-        const opt = document.createElement('option');
-        let k = 1;
-        while (S.impDs['imp' + k]) k++;
-        opt.value = 'imp' + k;
-        opt.textContent = ds.name;
-        sel.appendChild(opt);
-        S.impDs[opt.value] = ds;
-        sel.value = opt.value;
-        loadDataset(ds);
-        markImported('Plot', Object.keys(S.impDs).length > 1
-          ? f.name + '（共 ' + Object.keys(S.impDs).length + ' 个导入数据集）' : f.name);
-        $('logSummary').innerHTML = '<b>' + escapeHtml(f.name) + '</b>：解析出 <b>' + fmtInt(r.nParsed) + '</b> 个请求' +
-          (r.conc.length ? '、' + fmtInt(r.conc.length) + ' 个并发采样点' : '') + '，已加载';
+        ingestParsedPlot(r, f.name);
       };
       rd.readAsText(f);
     });
 
-    // aisbench 实测结果（文本 .md/.txt/.log/.csv）→ 聚合统计 → 「aisbench 测试结果」面板 + 实测锚定；
-    // 图片无法提取数值数据（无 OCR），给出明确提示
     setupDrop($('dropStats'), $('fileStats'), f => {
       if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name) || /^image\//.test(f.type)) {
         $('logSummary').innerHTML = '<span class="err">' + escapeHtml(f.name) +
@@ -1111,98 +1113,80 @@
       };
       rd.readAsText(f);
     });
-
-    // 工况库（第 4 框，多选）：aisbench_result.csv 历史轮次 + 各轮服务化启动日志
-    // → 时间轴归属 → 多工况联合校准（09 篇 §8）
-    setupDrop($('dropCond'), $('fileCond'), handleCondFiles);
   }
 
-  // 三个导入框的「✕ 清除」：各自回到未导入状态（stopPropagation 避免触发文件选择）
-  function bindImportClear() {
-    // 服务化日志 → 参数基准失效，服务化/高级参数回建议值（等价未导入日志时的复位）
-    $('clearLog').addEventListener('click', e => {
-      e.stopPropagation();
-      if (!S.logBase) return;
-      S.logBase = null;
-      resetServiceParams();      // logBase=null → 建议参数
-      resetAdvancedParams();
-      unmarkImported('Log');
-      $('logSummary').innerHTML = '已清除服务化日志导入 —— 参数基准失效，服务化参数回到建议值';
-      scheduleSim(0);            // runSim 内刷新徽标（回「基准 未导入」）
-      // 工况库时间轴失去主基准锚点 → 重新归属（CSV 行只按剩余服务日志归属）
-      if (S.logSvc) {
-        S.logSvc = null;
-        if (S.condLib) { rebuildCondEntries(); renderCondPanel(); }
-      }
-    });
-    // 请求分布图 → 移除全部导入数据集；当前正在看的若是导入数据集则回第一个内置示例
-    $('clearPlot').addEventListener('click', e => {
-      e.stopPropagation();
-      const keys = Object.keys(S.impDs);
-      if (!keys.length) return;
-      const sel = $('dsSelect');
-      const wasImp = sel.value.indexOf('imp') === 0;   // 移除选项前判断（移除后 value 会被浏览器重置）
-      keys.forEach(k => delete S.impDs[k]);
-      Array.from(sel.options).forEach(o => { if (o.value.indexOf('imp') === 0) o.remove(); });
-      unmarkImported('Plot');
-      if (wasImp && sel.options.length) {
-        sel.value = sel.options[0].value;
-        const ds = sel.value.indexOf('imp') === 0 ? S.impDs[sel.value] : window.DEMO_DATASETS[+sel.value];
-        if (ds) loadDataset(ds);
-      }
-      $('logSummary').innerHTML = '已清除导入的请求分布图数据集' +
-        (wasImp ? '，回到内置示例（' + escapeHtml(sel.options[0].textContent) + '）' : '');
-    });
-    // 实测结果 → 面板回占位；本次导入锚定的参数回默认假设并重标定
-    $('clearStats').addEventListener('click', e => {
-      e.stopPropagation();
-      if (!S.obsStats) return;
-      const an = S.obsStats.anchored || {};
-      if (an.tpot) $('w_tpot').value = '';
-      if (an.isl) $('p_isl').value = '3500';
-      if (an.osl) $('p_osl').value = '';
-      if (an.rate && S.cal) setRateField(S.cal);   // Request Rate 回数据集观测 λ
-      if (an.conc && S.cal) $('p_clientC').value = S.cal.C0;   // 并发回观测峰值 C0
-      if (an.reqnum) $('p_reqnum').value = '';     // Request Num 回数据集全部
-      S.obsStats = null;
-      renderStatsPanel();
-      unmarkImported('Stats');
-      const back = [];
-      if (an.tpot) back.push('TPOT 锚回自动');
-      if (an.isl) back.push('ISL 回 3500');
-      if (an.osl) back.push('OSL 回自动');
-      if (an.rate) back.push('Request Rate 回数据集 λ');
-      if (an.conc) back.push('Concurrency 回观测 C0');
-      if (an.reqnum) back.push('Request Num 回全部');
-      $('logSummary').innerHTML = '已清除 aisbench 实测结果导入' +
+  function clearLogState() {
+    if (!S.logBase) { unmarkImported('Log'); return; }
+    S.logBase = null;
+    resetServiceParams();
+    resetAdvancedParams();
+    unmarkImported('Log');
+    const sum = $('logSummary');
+    if (sum) sum.innerHTML = '已清除服务化日志导入 —— 参数基准失效，服务化参数回到建议值';
+    scheduleSim(0);
+  }
+
+  function clearPlotState(fromHost) {
+    const keys = Object.keys(S.impDs);
+    const sel = $('dsSelect');
+    const wasImp = sel && sel.value && sel.value.indexOf('imp') === 0;
+    keys.forEach(k => delete S.impDs[k]);
+    if (sel) Array.from(sel.options).forEach(o => { if (o.value.indexOf('imp') === 0) o.remove(); });
+    unmarkImported('Plot');
+    if (fromHost || IS_EMBED) {
+      S.ds = null; S.cal = null; S.sim = null; S.obsTriple = null;
+      setSchedWaiting(true);
+      return;
+    }
+    if (wasImp && sel && sel.options.length) {
+      sel.value = sel.options[0].value;
+      const ds = sel.value.indexOf('imp') === 0 ? S.impDs[sel.value] : window.DEMO_DATASETS[+sel.value];
+      if (ds) loadDataset(ds);
+    }
+    const sum = $('logSummary');
+    if (sum) {
+      sum.innerHTML = '已清除导入的请求分布图数据集' +
+        (wasImp && sel && sel.options[0] ? '，回到内置示例（' + escapeHtml(sel.options[0].textContent) + '）' : '');
+    }
+  }
+
+  function clearStatsState() {
+    if (!S.obsStats) { unmarkImported('Stats'); return; }
+    const an = S.obsStats.anchored || {};
+    if (an.tpot) $('w_tpot').value = '';
+    if (an.isl) $('p_isl').value = '3500';
+    if (an.osl) $('p_osl').value = '';
+    if (an.rate && S.cal) setRateField(S.cal);
+    if (an.conc && S.cal) $('p_clientC').value = S.cal.C0;
+    if (an.reqnum) $('p_reqnum').value = '';
+    S.obsStats = null;
+    renderStatsPanel();
+    unmarkImported('Stats');
+    const back = [];
+    if (an.tpot) back.push('TPOT 锚回自动');
+    if (an.isl) back.push('ISL 回 3500');
+    if (an.osl) back.push('OSL 回自动');
+    if (an.rate) back.push('Request Rate 回数据集 λ');
+    if (an.conc) back.push('Concurrency 回观测 C0');
+    if (an.reqnum) back.push('Request Num 回全部');
+    const sum = $('logSummary');
+    if (sum) {
+      sum.innerHTML = '已清除 aisbench 实测结果导入' +
         (back.length ? ' —— ' + back.join(' · ') : '') + '（「aisbench 测试结果」面板回占位）';
-      if (an.tpot || an.isl || an.osl || an.rate || an.conc || an.reqnum) scheduleRecal(0);
-      // 联合校准的基准工况观测来自实测结果；同轮标记也依赖实测 (n, cc, TPOT)
-      if (S.joint) {
-        S.joint = null;
-        scheduleRecal(0);   // 回退单工况校准
-      }
-      if (S.condLib) { rebuildCondEntries(); renderCondPanel(); }
-    });
-    // 工况库 → 面板收起、联合校准结果作废（回单工况校准）
-    $('clearCond').addEventListener('click', e => {
-      e.stopPropagation();
-      if (!S.condLib) return;
-      S.condLib = null;
-      const hadJoint = !!S.joint;
-      S.joint = null;
-      $('condBlock').hidden = true;
-      unmarkImported('Cond');
-      $('logSummary').innerHTML = '已清除工况库导入' +
-        (hadJoint ? ' —— 联合校准结果作废，回退单工况校准' : '');
-      if (hadJoint) scheduleRecal(0);
-    });
+    }
+    if (an.tpot || an.isl || an.osl || an.rate || an.conc || an.reqnum) scheduleRecal(0);
   }
 
-  // 文本实测统计落地：「aisbench 测试结果」面板 + 实测锚定。
-  // 含 TPOT 时按实测值锚定步时（消除自由度假设）；含 Input / Output Tokens 时按实测值锚定 ISL / OSL
+  function bindImportClear() {
+    const cl = $('clearLog');
+    if (cl) cl.addEventListener('click', e => { e.stopPropagation(); clearLogState(); });
+    const cp = $('clearPlot');
+    if (cp) cp.addEventListener('click', e => { e.stopPropagation(); clearPlotState(false); });
+    const cs = $('clearStats');
+    if (cs) cs.addEventListener('click', e => { e.stopPropagation(); clearStatsState(); });
+  }
+
   function applyObsStats(st, fname) {
-    // anchored 记录本次导入锚定了哪些参数（清除时只回退这些字段）
     S.obsStats = { data: st, name: fname, anchored: {} };
     const parts = [];
     if (st.n != null) parts.push(['请求', fmtInt(st.n)]);
@@ -1214,8 +1198,6 @@
       if (s && s.mean != null) parts.push([pair[1] + ' 均值', +(+s.mean).toFixed(2) + (s.unit ? ' ' + s.unit : '')]);
     });
     if (st.throughput != null) parts.push(['吞吐', f2(st.throughput) + ' tok/s']);
-    // 实测锚定：TPOT → 步时锚（工作负载假设）；Input / Output Tokens → ISL / OSL、
-    // request rate → Request Rate（测试参数配置；= 用户配置 rr，闭环 rr=0 = 不限速，如实取 0）
     const anch = [];
     if (st.tpot && st.tpot.mean != null) {
       $('w_tpot').value = Math.round(st.tpot.mean * (st.tpot.unit === 's' ? 1000 : 1));
@@ -1238,14 +1220,13 @@
       const rr = +st.requestRate.toFixed(4);
       $('p_rate').value = String(rr);
       const er = $('p_rate_r');
-      if (er && rr > 0) {   // rr=0（闭环不限速）不进滑杆（min 0.1）
-        if (rr > (parseFloat(er.max) || 0)) er.max = String(Math.ceil(rr * 2 * 10) / 10);   // 超出滑杆范围时扩容
+      if (er && rr > 0) {
+        if (rr > (parseFloat(er.max) || 0)) er.max = String(Math.ceil(rr * 2 * 10) / 10);
         er.value = String(rr);
       }
       S.obsStats.anchored.rate = true;
       anch.push('Rate=' + rr + (rr === 0 ? '（闭环不限速）' : ' req/s'));
     }
-    // Max Concurrency ← 实测 Max Concurrency（aisbench -c / max_cc）
     const mc = st.common && st.common.maxConc;
     if (mc != null && mc > 0) {
       const v = Math.round(mc);
@@ -1253,7 +1234,6 @@
       S.obsStats.anchored.conc = true;
       anch.push('Concurrency=' + fmtInt(v));
     }
-    // Request Num ← 实测 Total Requests（number of dataset；截断数据集前 N 个）
     const nObs = st.common && st.common.n != null ? st.common.n : st.n;
     if (nObs != null && nObs > 0) {
       const v = Math.round(nObs);
@@ -1263,258 +1243,83 @@
     }
     renderStatsPanel();
     markImported('Stats', fname);
-    $('logSummary').innerHTML = '<b>' + escapeHtml(fname) + '</b>：识别 aisbench 实测统计，已加入「aisbench 测试结果」面板' +
-      (anch.length ? '，并按实测锚定 <b>' + anch.join(' · ') + '</b>' : '') + '<br>' +
-      parts.map(p => `<span class="lg"><i>${p[0]}</i>${escapeHtml(String(p[1]))}</span>`).join('');
+    const sum = $('logSummary');
+    if (sum) {
+      sum.innerHTML = '<b>' + escapeHtml(fname) + '</b>：识别 aisbench 实测统计，已加入「aisbench 测试结果」面板' +
+        (anch.length ? '，并按实测锚定 <b>' + anch.join(' · ') + '</b>' : '') + '<br>' +
+        parts.map(p => `<span class="lg"><i>${p[0]}</i>${escapeHtml(String(p[1]))}</span>`).join('');
+    }
     if (anch.length) scheduleRecal(0);
-    // 同轮标记依赖实测 (n, cc, TPOT)；换测结果后重新归属工况库
-    if (S.condLib) { rebuildCondEntries(); renderCondPanel(); }
   }
   function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
-  // =====================================================================
-  // 多工况校准（第 4 框：CSV 工况库 × 服务日志时间轴，09 篇 §8 改进路线落地）
-  // =====================================================================
-  // aisbench_result.csv 是客户端按时间累积的历史轮次表；服务化启动日志给出
-  // 「启动时刻 → (mnbt, mns) 配置」时间轴。CSV 行按时间归属配置后，每行成为一个
-  // 工况观测点 (mnbt, mns, cc, n → 实测 TTFT/TPOT)。基准工况（主导入三件套）+
-  // 勾选的 CSV 工况一起进 VPE.calibrateJoint 四参数 (F, pd, ppRef, β) 联合拟合，
-  // 修复单工况校准在 what-if（调 mnbt / mns 离开基准工况）上的外推误差。
-  // 异负载行（ISL/OSL 偏离当前锚 >10%，如 8k1k 测试）与基准同轮行默认不勾选。
-
-  function handleCondFiles(files) {
-    files = Array.from(files || []);
-    if (!files.length) return;
-    const texts = [];
-    let pending = files.length;
-    const done = () => { if (!--pending) ingestCondFiles(texts); };
-    for (const f of files) {
-      if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name) || /^image\//.test(f.type)) { done(); continue; }
-      const rd = new FileReader();
-      rd.onload = () => { texts.push({ name: f.name, text: rd.result }); done(); };
-      rd.onerror = done;
-      rd.readAsText(f);
-    }
+  function setSchedWaiting(on) {
+    const charts = $('charts');
+    if (charts) charts.classList.toggle('is-waiting', !!on);
+    const empty = $('schedEmpty');
+    if (empty) empty.hidden = !on;
   }
 
-  function ingestCondFiles(texts) {
-    let csvText = null, csvName = null;
-    const newSvcs = [];
-    for (const t of texts) {
-      if (/\.csv$/i.test(t.name)) { if (csvText == null) { csvText = t.text; csvName = t.name; } }
-      else {
-        const found = VPP.parseServiceLog(t.text).found;
-        if (found.mnbt != null || found.mns != null)
-          newSvcs.push({ startTime: found.startTime, mnbt: found.mnbt, mns: found.mns, name: t.name });
-      }
-    }
-    if (!csvText && !newSvcs.length) {
-      $('logSummary').innerHTML = '<span class="err">未识别到工况库数据 —— 需要 aisbench_result.csv（表头含 current_time / TPOT avg）或含 max_num_batched_tokens / max_num_seqs 的服务化启动日志</span>';
-      return;
-    }
-    if (!S.condLib) S.condLib = { csvName: null, rows: [], svcs: [], entries: [] };
-    const msgs = [];
-    if (csvText != null) {
-      const parsed = VPP.parseCsvRows(csvText);
-      if (!parsed) {
-        msgs.push('<span class="err">' + escapeHtml(csvName) + '：未识别到 CSV 工况表（需表头含 current_time 与 TPOT 列）</span>');
+  function slotKey(slot) {
+    if (!slot) return '';
+    if (slot.name) return String(slot.name) + ':' + (slot.nParsed != null ? slot.nParsed : (slot.requests ? slot.requests.length : (slot.found ? Object.keys(slot.found).length : 0)));
+    return JSON.stringify(slot).slice(0, 80);
+  }
+
+  function applyHostBundle(d) {
+    if (!d || d.source !== 'scheduler') return;
+    if (d.plot && d.plot.requests && d.plot.requests.length) {
+      const k = slotKey(d.plot);
+      if (hostApplied.plot !== k) {
+        ingestParsedPlot(d.plot, d.plot.name || '请求分布图');
+        hostApplied.plot = k;
+        hostApplied.log = null;
+        hostApplied.stats = null;
       } else {
-        S.condLib.csvName = csvName;
-        S.condLib.rows = parsed.rows;
-        msgs.push('<b>' + escapeHtml(csvName) + '</b>：解析出 ' + fmtInt(parsed.rows.length) + ' 轮历史压测' +
-          (parsed.skipped ? '（跳过 ' + parsed.skipped + ' 个 99999 占位行）' : ''));
+        setSchedWaiting(false);
       }
+    } else if (hostApplied.plot || S.ds) {
+      clearPlotState(true);
+      hostApplied.plot = null;
+    } else if (IS_EMBED) {
+      setSchedWaiting(true);
     }
-    for (const s of newSvcs) {
-      if (!S.condLib.svcs.some(x => x.name === s.name)) S.condLib.svcs.push(s);
+    if (d.log && d.log.found) {
+      const k = slotKey(d.log);
+      if (hostApplied.log !== k) {
+        ingestParsedLog(d.log.found, d.log.stats, d.log.name || '服务化日志');
+        hostApplied.log = k;
+      }
+    } else if (hostApplied.log || S.logBase) {
+      clearLogState();
+      hostApplied.log = null;
     }
-    if (newSvcs.length) {
-      msgs.push('服务日志时间轴 +' + newSvcs.length + '：' +
-        newSvcs.map(s => escapeHtml(s.name) + (s.startTime ? '（启动 ' + escapeHtml(String(s.startTime)) + '）' : '（无启动时间戳，不能归属）')).join(' · '));
+    if (d.stats && d.stats.data) {
+      const k = slotKey(d.stats);
+      if (hostApplied.stats !== k) {
+        applyObsStats(d.stats.data, d.stats.name || '实测结果');
+        hostApplied.stats = k;
+      }
+    } else if (hostApplied.stats || S.obsStats) {
+      clearStatsState();
+      hostApplied.stats = null;
     }
-    rebuildCondEntries();
-    renderCondPanel();
-    markImported('Cond', (S.condLib.csvName || '工况库') +
-      (S.condLib.svcs.length ? ' + ' + S.condLib.svcs.length + ' 个服务日志' : ''));
-    $('logSummary').innerHTML = msgs.join('<br>');
   }
 
-  // 归属 + 标记（保留用户已做的勾选 / mnbt·mns 编辑）。
-  // 基准同轮 = (n, cc) 匹配主导入实测且 TPOT 相符（<2%）——该轮已是基准工况，跳过；
-  // 异负载 = ISL/OSL 偏离当前锚 >10%；无归属 = 行时刻早于全部服务启动（前次部署）。
-  function rebuildCondEntries() {
-    const cl = S.condLib;
-    if (!cl) return;
-    const tl = [];
-    if (S.logSvc && S.logSvc.startTime) tl.push(S.logSvc);
-    for (const s of cl.svcs) if (s.startTime) tl.push(s);
-    const attr = VPP.attributeCsvRows(cl.rows, tl);
-    const st = S.obsStats && S.obsStats.data;
-    const islNow = S.cal ? S.cal.isl : null;
-    const oslNow = S.cal ? (S.cal.oslFixed > 0 ? S.cal.oslFixed : (st && st.osl && st.osl.mean != null ? st.osl.mean : null)) : null;
-    const nObs = st && st.common && st.common.n != null ? st.common.n : (st ? st.n : null);
-    const ccObs = st && st.common ? st.common.maxConc : null;
-    const tpotObs = st && st.tpot && st.tpot.mean != null ? st.tpot.mean * (st.tpot.unit === 's' ? 1000 : 1) : null;
-    const prev = cl.entries || [];
-    cl.entries = attr.map(a => {
-      const r = a.row, svc = a.svc;
-      const sameRound = nObs != null && Math.round(nObs) === r.n && ccObs != null && Math.abs(ccObs - r.cc) <= 2 &&
-        (tpotObs == null || Math.abs(tpotObs - r.tpot * 1000) / tpotObs < 0.02);
-      const diffLoad = islNow != null && (Math.abs(r.isl - islNow) / islNow > 0.1 ||
-        (oslNow != null && r.osl != null && Math.abs(r.osl - oslNow) / oslNow > 0.1));
-      const old = prev.find(e => e.row.time === r.time);
-      return {
-        row: r, svc: svc,
-        mnbt: old && old.mnbt != null ? old.mnbt : (svc && svc.mnbt != null ? svc.mnbt : (S.params ? S.params.mnbt : null)),
-        mns: old && old.mns != null ? old.mns : (svc && svc.mns != null ? svc.mns : (S.params ? S.params.mns : null)),
-        use: old ? old.use : (!!svc && !sameRound && !diffLoad),
-        flags: { noSvc: !svc, sameRound: !!sameRound, diffLoad: !!diffLoad },
-        res: old ? old.res : null, tag: old ? old.tag : null,
-      };
+  function bindHostConsume() {
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin) return;
+      var d = e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.source === 'scheduler') applyHostBundle(d);
     });
-  }
-
-  function renderCondPanel() {
-    const cl = S.condLib;
-    $('condBlock').hidden = !cl;
-    if (!cl) return;
-    const tl = [];
-    if (S.logSvc && S.logSvc.startTime) tl.push(S.logSvc);
-    for (const s of cl.svcs) if (s.startTime) tl.push(s);
-    tl.sort((a, b) => (String(a.startTime) < String(b.startTime) ? -1 : 1));
-    const nUse = cl.entries.filter(e => e.use).length;
-    let html = '<div class="condMeta">' +
-      (tl.length ? '服务时间轴：' + tl.map(s =>
-        `<b>${escapeHtml(String(s.startTime))}</b> → mnbt ${s.mnbt != null ? fmtInt(s.mnbt) : '?'} / mns ${s.mns != null ? fmtInt(s.mns) : '?'}（${escapeHtml(s.name)}）`).join(' → ') + '<br>' : '') +
-      `CSV：${cl.csvName ? escapeHtml(cl.csvName) : '未导入'} · ${fmtInt(cl.entries.length)} 轮（勾选 <b>${nUse}</b> 参与拟合）· 勾选工况与基准工况一起做四参数 (F, pd, ppRef, β) 联合校准</div>`;
-    if (!cl.entries.length) {
-      html += '<div class="condMeta">CSV 还未导入或无有效轮次 —— 拖入 aisbench_result.csv（可连同各轮服务化启动日志多选导入）</div>';
-    } else {
-      html += '<table class="obTable"><tr><th></th><th>时刻</th><th>cc</th><th>请求数</th><th>ISL/OSL</th><th>TTFT 实测</th><th>TPOT 实测</th><th>mnbt</th><th>mns</th><th>状态</th><th>拟合残差</th></tr>';
-      cl.entries.forEach((e, i) => {
-        const f = e.flags;
-        const flag = f.sameRound ? '<span class="condFlag off">基准同轮 · 跳过</span>'
-          : f.noSvc ? '<span class="condFlag warn">无归属（早于首个服务启动）</span>'
-          : f.diffLoad ? `<span class="condFlag warn">异负载（ISL ${fmtInt(e.row.isl)} / OSL ${fmtInt(e.row.osl)}）</span>`
-          : '<span class="condFlag off">已归属</span>';
-        let res = '';
-        if (e.res) {
-          if (e.res.dropped) res = '<span class="condRes bad">离群剔除</span>';
-          else if (e.res.simfail) res = '<span class="condRes bad">仿真失败</span>';
-          else {
-            const pT = (e.res.errTtft * 100), pP = (e.res.errTpot * 100);
-            res = `<span class="condRes${Math.abs(pT) > 10 || Math.abs(pP) > 10 ? ' bad' : ' ok'}">TTFT ${pT >= 0 ? '+' : ''}${pT.toFixed(1)}% · TPOT ${pP >= 0 ? '+' : ''}${pP.toFixed(1)}%</span>`;
-          }
-        }
-        html += `<tr>
-          <td><input type="checkbox" data-ci="${i}" ${e.use ? 'checked' : ''}></td>
-          <td class="num">${escapeHtml(e.row.time.slice(5))}</td>
-          <td class="num">${Math.round(e.row.cc)}</td>
-          <td class="num">${fmtInt(e.row.n)}</td>
-          <td class="num">${fmtInt(e.row.isl)}/${fmtInt(e.row.osl)}</td>
-          <td class="num">${f2(e.row.ttft)}s</td>
-          <td class="num">${(e.row.tpot * 1000).toFixed(1)}ms</td>
-          <td><input type="number" data-mi="${i}" min="256" step="256" value="${e.mnbt != null ? e.mnbt : ''}"></td>
-          <td><input type="number" data-si="${i}" min="1" step="1" value="${e.mns != null ? e.mns : ''}"></td>
-          <td>${flag}</td><td>${res}</td></tr>`;
-      });
-      html += '</table>';
-    }
-    html += '<div class="btnRow"><button id="btnJoint" class="primary"' + (S.jointRunning ? ' disabled' : '') + '>联合校准（多工况）</button>' +
-      '<span id="jointProgress" style="font-size:11px;color:#6b7075;align-self:center;line-height:1.6"></span></div>' +
-      '<div id="jointOut">' + jointOutHtml() + '</div>';
-    $('condPanel').innerHTML = html;
-    $('condPanel').querySelectorAll('input[type=checkbox][data-ci]').forEach(el =>
-      el.addEventListener('change', () => {
-        const e = cl.entries[+el.dataset.ci];
-        e.use = el.checked;
-        renderCondPanel();
-      }));
-    $('condPanel').querySelectorAll('input[data-mi]').forEach(el =>
-      el.addEventListener('change', () => {
-        const v = parseInt(el.value, 10);
-        const e = cl.entries[+el.dataset.mi];
-        e.mnbt = isFinite(v) && v > 0 ? v : (e.svc && e.svc.mnbt != null ? e.svc.mnbt : null);
-        e.res = null;
-      }));
-    $('condPanel').querySelectorAll('input[data-si]').forEach(el =>
-      el.addEventListener('change', () => {
-        const v = parseInt(el.value, 10);
-        const e = cl.entries[+el.dataset.si];
-        e.mns = isFinite(v) && v > 0 ? v : (e.svc && e.svc.mns != null ? e.svc.mns : null);
-        e.res = null;
-      }));
-    const bj = $('btnJoint');
-    if (bj) bj.addEventListener('click', runJointCal);
-  }
-
-  function jointOutHtml() {
-    const j = S.joint;
-    if (!j) {
-      return '<div class="stNote" style="font-size:11px;color:#9aa0a6;line-height:1.8">联合校准说明：单工况校准只有 TTFT/TPOT 两个观测目标，(F, pd) 拆分欠定（F 被钉死在 TPOT 锚上）、pp 视为常数——离开基准工况做 what-if（调 mnbt / mns）误差放大（三组 2k2k 实测 TTFT +21% / +30%）。联合校准用 CSV 历史轮次的多工况观测同时拟合四个速度参数，并把 pp(mnbt) 幂律批效应带入 what-if。前提：已在「导入 aisbench 实测结果」导入含 TTFT/TPOT 的结果（基准工况），且工况库覆盖 ≥2 个不同 mnbt（β 可辨识）与不同批宽。</div>';
-    }
-    const rp = j.report;
-    const nKeep = rp.conds.filter(c => !c.dropped && !c.simfail).length;
-    const nDrop = rp.conds.filter(c => c.dropped).length;
-    const nFail = rp.conds.filter(c => c.simfail).length;
-    return `<div class="jp">✓ 联合校准完成：F = ${(rp.params.F * 1000).toFixed(1)}ms · pd = ${(rp.params.pd * 1e6).toFixed(0)}µs/tok · pp = ${(rp.params.ppRef * 1e6).toFixed(0)}µs/tok @mnbt=${fmtInt(rp.refMnbt)} · β = ${rp.params.beta.toFixed(2)}（pp(mnbt) = ppRef×(${fmtInt(rp.refMnbt)}/mnbt)^β）</div>` +
-      `<div class="jp">保留 ${nKeep} 工况 · 平均误差 ${(rp.err * 100).toFixed(1)}%/指标${nDrop ? ' · 稳健剔除 ' + nDrop + ' 个离群工况（第一遍残差 >20%，退化轮/混轮）' : ''}${nFail ? ' · ' + nFail + ' 个工况仿真失败已排除' : ''} · ${fmtInt(rp.evals)} 次仿真评估（${(rp.ms / 1000).toFixed(0)}s）${rp.fitBeta ? '' : ' · β 不可辨识（保留工况仅一个 mnbt，幂律批效应未锁定——补测其它 mnbt 工况可解锁）'}</div>` +
-      `<div class="jp">已应用到当前仿真：what-if 调 mnbt / mns 的 TTFT/TPOT 外推使用拟合速度模型（工作负载假设面板可见校准状态；改 ISL/OSL/TPOT 锚或清除工况库后回退单工况校准）</div>`;
-  }
-
-  async function runJointCal() {
-    if (S.jointRunning) return;
-    if (!S.condLib || !S.ds) return;
-    const st = S.obsStats && S.obsStats.data;
-    if (!(st && st.ttft && st.ttft.mean != null && st.tpot && st.tpot.mean != null)) {
-      $('jointOut').innerHTML = '<span class="err">需要先在「导入 aisbench 实测结果」导入含 TTFT 与 TPOT 均值的结果（基准工况的观测目标）</span>';
-      return;
-    }
-    const use = S.condLib.entries.filter(e => e.use && e.mnbt > 0 && e.mns > 0);
-    if (!use.length) {
-      $('jointOut').innerHTML = '<span class="err">请至少勾选 1 个工况（基准工况 + 其它 (mnbt, mns) 或批宽 cc 的工况才能约束四参数）</span>';
-      return;
-    }
-    const obsTtft = st.ttft.mean * (st.ttft.unit === 's' ? 1 : 0.001);
-    const obsTpot = st.tpot.mean * (st.tpot.unit === 's' ? 1 : 0.001);
-    const p0 = readParams();
-    const conds = [{ tag: '基准（主导入）', params: p0, obs: { ttftMean: obsTtft, tpotMean: obsTpot } }];
-    use.forEach(e => {
-      e.tag = e.row.time.slice(5) + ' · ' + fmtInt(e.mnbt) + '/' + fmtInt(e.mns) + ' · cc' + Math.round(e.row.cc);
-      conds.push({
-        tag: e.tag,
-        params: Object.assign({}, p0, { mnbt: e.mnbt, mns: e.mns, clientC: Math.round(e.row.cc), reqNum: e.row.n }),
-        obs: { ttftMean: e.row.ttft, tpotMean: e.row.tpot },
-      });
-    });
-    // 干净标定初值出发（单工况 calibrateSpeed 的 (F, pd) 欠定拆分会把坐标下降
-    // 拉向锚的等效值——联合拟合自己决定四个参数）
-    const cal0 = VPE.calibrate(S.ds, readCalOpts());
-    S.jointRunning = true;
-    renderCondPanel();
-    const t0 = Date.now();
     try {
-      const res = await VPE.calibrateJoint(cal0, conds, {
-        onProgress: info => {
-          const el = $('jointProgress');
-          if (el) el.textContent = `第 ${info.phase === 'pass1' ? '一' : '二'}遍 · 第 ${info.round} 轮 · 当前平均误差 ${(info.loss * 100).toFixed(1)}%/指标 · 已用 ${((Date.now() - t0) / 1000).toFixed(0)}s`;
-        },
-      });
-      if (!res.ok) {
-        $('jointOut').innerHTML = '<span class="err">联合校准失败：' +
-          (res.reason === 'need_conditions' ? '有效工况不足（需 ≥2 个可仿真工况）' : '全部工况仿真无法完成——检查 mnbt ≥ ISL / mml / KV 约束后重试') + '</span>';
-      } else {
-        S.joint = { params: res.report.params, refMnbt: res.report.refMnbt, speedCalib: res.cal.speedCalib, report: res.report };
-        for (const c of res.report.conds) {
-          const e = use.find(x => x.tag === c.tag);
-          if (e) e.res = c;
-        }
-        scheduleRecal(0);   // recalibrate 重放 joint 参数 → runSim（指标卡立即用新模型）
+      var host = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.host;
+      if (host && typeof host.currentScheduler === 'function') {
+        var cur = host.currentScheduler();
+        if (cur) applyHostBundle(cur);
       }
-    } finally {
-      S.jointRunning = false;
-      renderCondPanel();
-    }
+    } catch (err) { /* 独立打开 */ }
   }
 
   // =====================================================================
@@ -1591,16 +1396,20 @@
   // =====================================================================
   function init() {
     const sel = $('dsSelect');
-    (window.DEMO_DATASETS || []).forEach((d, i) => {
-      const o = document.createElement('option');
-      o.value = String(i);
-      o.textContent = d.name;
-      sel.appendChild(o);
-    });
+    if (!IS_EMBED) {
+      (window.DEMO_DATASETS || []).forEach((d, i) => {
+        const o = document.createElement('option');
+        o.value = String(i);
+        o.textContent = d.name;
+        sel.appendChild(o);
+      });
+    }
     bindPanel();
     bindBase();
-    bindImport();
-    bindImportClear();
+    if (!IS_EMBED) {
+      bindImport();
+      bindImportClear();
+    }
     bindGantt();
     bindDatasetSelect();
     let rz = null;
@@ -1608,10 +1417,13 @@
       clearTimeout(rz);
       rz = setTimeout(renderAll, 150);
     });
-    if (window.DEMO_DATASETS && window.DEMO_DATASETS.length) {
+    if (IS_EMBED) {
+      setSchedWaiting(true);
+      bindHostConsume();
+    } else if (window.DEMO_DATASETS && window.DEMO_DATASETS.length) {
       loadDataset(window.DEMO_DATASETS[0]);
     }
-    renderStatsPanel();   // 「aisbench 测试结果」初始占位（无 obsStats 时显示导入引导）
+    renderStatsPanel();
   }
 
   function slimMetrics(m) {
@@ -1636,6 +1448,7 @@
       isl: S.cal && S.cal.isl,
       hasLog: !!S.logBase,
       hasObsStats: !!S.obsStats,
+      mounted: { log: !!S.logBase, plot: !!S.ds, stats: !!S.obsStats },
       params: S.params,
       metrics: slimMetrics(m),
       error: (m && m.breakReason && m.breakReason !== 'all_done') ? m.breakReason : null
@@ -1643,6 +1456,9 @@
   }
   function applyParams(over) {
     over = over || {};
+    if (!S.ds) {
+      return { error: "请先在工作台挂载请求分布图", ready: false, mounted: { log: !!S.logBase, plot: false, stats: !!S.obsStats } };
+    }
     if (over.mnbt != null || over.max_num_batched_tokens != null) {
       setPair('p_mnbt', 'p_mnbt_r', over.mnbt != null ? over.mnbt : over.max_num_batched_tokens);
     }
@@ -1673,6 +1489,7 @@
     if (e.origin !== location.origin) return;
     var d = e.data;
     if (!d || typeof d !== 'object') return;
+    if (d.source === 'scheduler') applyHostBundle(d);
     if (d.type === 'pae-theme' && d.theme) {
       var dark = d.theme === 'dark';
       document.documentElement.classList.remove('pae-theme-light', 'pae-theme-dark');

@@ -1,9 +1,9 @@
 # vllm-ascend 请求调度可视化平台
 
-平台页：`/vllm-scheduler/?embed=1`，侧栏 hash `#vllm-scheduler`。助手经 `PA.query.get('scheduler')` 读数。也可单独打开本目录 `index.html`。
+平台页：`/vllm-scheduler/?embed=1`，侧栏 hash `#vllm-scheduler`。助手经 `PA.query.get('scheduler')` 读数。三源（服务化日志 / aisbench 请求分布图 / 实测结果）在**工作台**挂载；本页在平台里只做仿真。也可单独打开本目录 `index.html`，页内仍可导入前三源。
 
 基于 **vLLM V1 统一调度语义**（昇腾平台约束）的请求调度 what-if 仿真平台。
-面向昇腾 NPU 性能测试场景：导入服务化日志与 aisbench 请求分布图后，调节 vllm-ascend
+面向昇腾 NPU 性能测试场景：在工作台挂载服务化日志与 aisbench 请求分布图后，调节 vllm-ascend
 服务化参数，实时观察请求分布 / 调度行为的变化，以及 **TTFT、TPOT 如何优化或劣化**，
 指导性能优化。
 
@@ -26,64 +26,14 @@
 
 ## 工作流
 
-1. **导入数据**（四个独立导入框）
-   - **导入服务化日志**（拖放或点击，`.log` / `.txt` 等任意文本）：支持两种日志形态——
-     `non-default args: {...}` 启动参数字典（Python repr 格式，含嵌套 dict 与
-     `KVTransferConfig(...)` 等对象构造）与逐行 `key=value`（config.py 打印）。
-     自动识别 `max_num_batched_tokens`、`max_num_seqs`、`max_model_len`、
-     `block_size`、`enable_prefix_caching`、`# NPU KV cache size`、
-     `long_prefill_token_threshold`、`gpu_memory_utilization`、模型名与部署形态
-     （TP×PP×节点、量化）与**启动时刻**（时间戳行），填入左侧参数面板并作为**基准徽标**；
-     同时统计日志中 `Running / Waiting` 峰值。两种形态并存时以
-     non-default args 为权威（它就是实际生效的非默认参数）。
-   - **导入 aisbench 请求分布图**（`.html`）：解析 Plotly 分布图中每请求的到达时间 /
-     TTFT / Decode 时长与并发曲线，作为仿真负载（观测基准）。内置两个真实示例：
-     plot_128（8124 请求 · 并发 960 · 无排队）与 plot_2（2000 请求 · 并发 1024 · 重排队）。
-   - **导入 aisbench 实测结果**（`.md` / `.txt` / `.log` / `.csv` 文本）：提取压测聚合统计
-     → 右侧「**aisbench 测试结果**」面板。支持四种形态：
-     - **aisbench.log 打屏 box 表**（│ 分隔 + ╒╞╘ 边框，"Performance Results of task:"
-       之后的 Performance Parameters 表与 Common Metric 表首尾相接）：E2EL / TTFT /
-       TPOT / ITL / InputTokens / OutputTokens / OutputTokenThroughput ×
-       Average / Min / Max / Median / P75 / P90 / P99 / N；
-     - **aisbench 汇总表**（转置表，与 aisbench 原始输出同构）：表头 = 指标列
-       （E2E / TPOT / InputTokens / OutputTokens / OutputTokenThroughput 及
-       Benchmark Duration / Total Requests / Request Throughput / 各类 Token
-       Throughput 等 Common Metrics），首列 = 统计量（Average / Min / Median /
-       P75 / P90 / P99 / value）；
-     - **常规 markdown 表格**：`| TTFT(s) | 0.76 | 0.72 | … |`（表头含 mean/P50/…）；
-     - **键值行**：`TTFT mean=0.76 p50=0.72 …` / `Throughput: 2150.45 token/s`。
-     **自动锚定**：含实测 TPOT → 锚定步时（消除观测无法确定的自由度假设）；含实测
-     Input / Output Tokens → 直接锚定 ISL / OSL（替代业务负载假设，重新标定）；含
-     request rate → 锚定 Request Rate（= 用户配置 rr；闭环压测 rr=0 表示客户端不限速，
-     **如实取 0**，不用实测 QPS / Request Throughput 冒充——配置速率与实测吞吐是两个
-     概念；无 rr 字段的形态如汇总表 / markdown 表格不锚定）。
-     图片格式无法提取数值（纯前端离线、无 OCR），导入时明确报错提示。
-   - **导入多工况历史（工况库）**（多选：`aisbench_result.csv` + 各轮服务化启动日志）：
-     客户端按时间累积的历史压测轮次表（CSV，每行一轮：时刻 / 并发 / 请求数 / ISL /
-     OSL / TTFT / TPOT）+ 服务化启动日志给出的「启动时刻 → (mnbt, mns) 配置」时间轴。
-     CSV 行按时间归属到配置，每行成为一个工况观测点；图片跳过。面板给出逐轮状态：
-     **无归属**（早于首个服务启动）/ **异负载**（ISL/OSL 偏离当前锚 >10%，如 8k1k
-     测试混入）/ **基准同轮**（n、cc、TPOT 与主导入实测匹配——与基准工况重复，跳过），
-     其余默认勾选参与联合校准（mnbt / mns 归属值可逐行手工修正）。**同轮校验**：
-     分布图请求数 ≠ 实测 Total Requests 时顶部警示「非同轮」（分布图与实测结果
-     来自不同轮次，对比口径不一致——真实数据常见，如实提示而非掩盖）。
-   - **清除**：每个导入框在导入成功后显示「已导入：文件名」标记与右上角 **✕ 清除**
-     按钮，点击回到该框的未导入状态（不影响另外三框）：
-     - 清除服务化日志 → 参数基准失效（徽标回「未导入」），服务化 / 高级参数回建议值；
-     - 清除请求分布图 → 移除下拉中全部导入数据集，正在看导入数据集时回第一个内置示例；
-     - 清除实测结果 → 「aisbench 测试结果」面板回占位，本次导入锚定的参数回默认假设
-       （TPOT 锚回自动 · ISL 回 3500 · OSL 回自动 · Request Rate 回数据集 λ ·
-       Max Concurrency 回观测 C0 · Request Num 回全部）并重新标定；
-       指标卡的「vs 实测」对比行随之移除（回观测参照）；
-     - 清除工况库 → 多工况校准结果作废（回退单工况校准），面板隐藏。
-       清除实测结果同样使联合校准失效（基准工况观测目标没了）。
-     清除失败 / 未识别的导入不会出现按钮（未改变任何状态）。
-2. **核对工作负载假设**（面板底部，可折叠）：ISL 变异系数、TPOT 锚（默认自动 =
-   TTFT P50 × 0.5，文本导入实测 TPOT 后自动填入）、步时固定开销占比。
-   面板显示步时模型（F + P_dec×decode + P_pre×prefill）与标定自检；导入含
-   TTFT/TPOT 的实测结果后自动做**速度模型校准**（基准复现 TTFT/TPOT，见下文），
-   并显示校准状态行。导入工况库后可点「**联合校准（多工况）**」升级为四参数
-   联合拟合（见下文「多工况联合校准」）。
+1. **挂载三源**（互相独立，不必一次挂齐）。平台内在**工作台**「调度数据」拖放；单独打开本页时用顶部三个导入框。embed 页不导入，无分布图时图表区提示「请先在工作台挂载 aisbench 请求分布图」。
+   - **服务化日志**（`.log` / `.txt`）：支持两种日志形态——
+     `non-default args: {...}` 启动参数字典与逐行 `key=value`。识别
+     `max_num_batched_tokens`、`max_num_seqs`、`max_model_len`、KV cache 等，填入左侧面板作为基准徽标。
+   - **aisbench 请求分布图**（`.html`）：解析每请求到达 / TTFT / Decode，作为仿真负载。单独打开时内置 plot_128 / plot_2 示例。
+   - **aisbench 实测结果**（`.md` / `.txt` / `.log` / `.csv`）：提取 TTFT / TPOT / ISL / OSL 等，锚定步时与测试参数。图片无法提取数值。
+   - **清除**：各源独立；清除分布图时平台内回到「请先在工作台挂载」，单独打开则回内置示例。
+2. **核对工作负载假设**（面板底部，可折叠）：ISL 变异系数、TPOT 锚、步时固定开销占比。导入含 TTFT/TPOT 的实测后自动做速度模型校准。
 3. **调节参数**：修改任意参数后 400ms 自动重仿真（ISL/OSL/工作负载假设触发重标定）；
    左侧出现 ⚠ 警示（如 mnbt 小于 ISL 将停滞）、顶部出现红色告警条（仿真停滞 /
    队列不收敛）时按提示调整。
@@ -94,9 +44,8 @@
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  数据导入（4 个独立框：服务化日志 + aisbench 请求分布图           │
-│           + aisbench 实测结果 + 多工况历史（工况库），             │
-│           拖放/点击 · 导入后各带 ✕ 清除）                        │
+│  数据：工作台挂载三源（日志 / 分布图 / 实测）；embed 不导入         │
+│        单独打开时顶部三框（拖放/点击 · 导入后各带 ✕ 清除）         │
 ├──────────────┬───────────────────────────────────────────────┤
 │ ▢ 测试参数配置 │  仿真结果指标（单行 8 卡：TTFT/TPOT/E2EL/输出吞吐   │
 │  ISL / OSL   │    ——四张关键指标高亮—— + 总时长                    │
@@ -107,7 +56,7 @@
 │  Arrival Mode│  │ 矩阵表(E2EL 口径) ││ Parameters 同构表    │ │
 │ ▢ 服务化参数   │  │ + TPOT/OSL 来源   ││ + Common Metrics 总体│ │
 │  max-num-    │  └───────────────────┘│ + 实测锚定徽标        │ │
-│  batched-    │  多工况联合校准（工况库导入后显示：工况表+拟合）   │
+│  batched-    │  请求时间线 Gantt                                  │
 │  tokens …    │  请求时间线 Gantt（与 aisbench 原图同向：        │
 │ ▢ 高级参数/    │    X = Relative Time(s)，Y = Request Index，   │
 │ ▢ 工作负载假设 │    #0 在底部向上增大）                          │
@@ -204,30 +153,9 @@
 
 修改参数 → 400ms 自动重仿真 → 指标卡的仿真值与「观测」参照（及设基线后的 Δ）对比。
 
-### 多工况联合校准面板（工况库）
+### 多工况联合校准（引擎 API）
 
-导入多工况历史后，图表区出现「多工况校准」面板（工况表 + 联合校准按钮）。
-单工况速度校准只有 TTFT/TPOT 两个观测目标，(F, pd) 拆分欠定、pp 视为常数——
-离开基准工况做 what-if（调 mnbt / mns）误差放大。联合校准用 CSV 历史轮次的
-多工况观测同时拟合**四个速度参数**：
-
-- **拟合对象**：F（步时固定开销）、pd（decode 每 token 成本）、ppRef（基准 mnbt 下
-  prefill 每 token 成本）、β（**pp(mnbt) 幂律批效应指数**：pp(mnbt) =
-  ppRef×(refMnbt/mnbt)^β——mnbt 越大 prefill 每 token 越便宜，真实 2k2k 数据
-  β≈0.23）。基准工况（主导入三件套的实测）+ 勾选的 CSV 工况一起进拟合；
-- **稳健拟合**：第一遍修剪损失（每次评估剔掉最差 25% 残差再平均，退化轮不参与
-  梯度）→ 按 20% 残差阈值剔除离群工况（退化轮 / 混轮，真实数据剔 4 个
-  TPOT~90ms 轮）→ 第二遍在保留工况上精拟。基准工况永不剔除；工况数 <3 不剔；
-  结构性失败工况（mnbt < ISL 停滞等，速度参数改不动调度死锁）在可行性预检排除；
-- **β 可辨识条件**：保留工况覆盖 ≥2 个不同 mnbt（补测 16384 可进一步收紧）；
-  不足时如实提示「β 不可辨识」；
-- **结果应用**：四参数 + 幂律写入速度模型，what-if 调 mnbt/mns 的 TTFT/TPOT 外推
-  自动启用批效应（工作负载假设面板显示「多工况联合校准」状态与参数）；改
-  ISL/OSL/TPOT 锚（负载 what-if）或清除工况库 / 实测结果后自动回退单工况校准。
-  真实三组 2k2k 数据全流程：拟合 err 4.1%/指标，基准复现 +0.5%/+0.7%，
-  what-if mnbt=8192 → +3.7%/+2.8%、mns=16 → +10.0%/+9.8%；
-- **耗时**：真实 12 工况约 1.5~2 分钟（数百次仿真评估，进度实时显示），期间按钮
-  防重入；合成小数据集数秒完成。
+页面不再提供工况库导入与联合校准入口。`engine.js` 仍导出 `calibrateJoint`，供 `test/vllm-scheduler/engine.js` 回归。
 
 ### 仿真结果指标卡与「vs 实测」对比
 
@@ -343,7 +271,7 @@ msedge --headless=new --disable-gpu --allow-file-access-from-files \
        --virtual-time-budget=300000 --dump-dom "file:///<tools 绝对路径>/e2e_real.html"
 ```
 
-- `ui_test.html`：合成数据全交互回归（4 导入框 + 四锚定 + 工况库 + 清除，数秒完成）
+- `ui_test.html`：合成数据全交互回归（三源导入 + 四锚定 + 清除；工况库 UI 已删除）
 - `e2e_real.html`：真实三组 2k2k 数据端到端——导入 → 联合校准 → what-if 对照实测
   （约 3-4 分钟真实 CPU）
 

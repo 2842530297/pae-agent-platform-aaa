@@ -148,22 +148,6 @@
   #statsPanel .stNote { font-size: 11px; color: #9aa0a6; margin-top: 8px; line-height: 1.7; }
   .chart-row { display: flex; gap: 12px; }
   .chart-row .chart-block { flex: 1; }
-  /* ---- 多工况校准面板（CSV 工况库）---- */
-  #condPanel { font-size: 12px; }
-  #condPanel .condMeta { font-size: 11px; color: #6b7075; margin: 2px 0 8px; line-height: 1.8; }
-  #condPanel .condMeta b { color: #3c4043; }
-  #condPanel table.obTable th, #condPanel table.obTable td { padding: 3px 7px; font-size: 11.5px; }
-  #condPanel td input[type=number] { width: 68px; padding: 2px 5px; font-size: 11.5px; }
-  #condPanel td input:disabled { background: #f1f3f5; color: #b6bcc4; }
-  .condFlag { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
-  .condFlag.warn { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; }
-  .condFlag.off { background: #f1f3f5; border: 1px solid #d8dde3; color: #6b7075; }
-  .condRes { font-size: 11px; white-space: nowrap; }
-  .condRes.bad { color: #c2410c; font-weight: 600; }
-  .condRes.ok { color: #1a7a2e; }
-  #jointOut { font-size: 12px; margin-top: 4px; line-height: 1.8; }
-  #jointOut .err { color: #c62828; }
-  #jointOut .jp { color: #4e6a8f; }
   canvas { display: block; width: 100%; }
   #gantt { height: 430px; cursor: crosshair; }
   #conc { height: 210px; }
@@ -187,6 +171,17 @@
   }
   html.pae-theme-dark button.primary { background:#2563eb; border-color:#2563eb; color:#fff; }
   html.pae-embed body { background: transparent; }
+  html.pae-embed #importBar { display: none !important; }
+  #schedEmpty {
+    display: none; margin: 36px 16px; padding: 36px 24px; text-align: center;
+    background: #fff; border: 1px dashed #c5cad2; border-radius: 12px; color: #6b7075;
+  }
+  #schedEmpty h2 { margin: 0 0 8px; font-size: 18px; color: #1f2328; }
+  #schedEmpty p { margin: 0; font-size: 13px; }
+  html.pae-embed #charts.is-waiting #schedEmpty { display: block; }
+  html.pae-embed #charts.is-waiting .chart-block { display: none; }
+  html.pae-theme-dark #schedEmpty { background:#0f151c; border-color:#2d4054; color:#9fb2c3; }
+  html.pae-theme-dark #schedEmpty h2 { color:#f3f8ff; }
 </style>
 </head>
 <body>
@@ -222,13 +217,6 @@
       <div class="dzFile" id="dzFileStats" hidden></div>
     </div>
     <input type="file" id="fileStats" hidden accept=".txt,.log,.md,.markdown,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp">
-    <div class="dropzone" id="dropCond">
-      <button type="button" class="dzClear" id="clearCond" hidden title="清除已导入的工况库：CSV 轮次与服务日志时间轴移除，联合校准结果回退单工况校准">✕ 清除</button>
-      <b>导入工况库</b>（拖放或点击 · 可多选 .csv + 服务化日志 .log）
-      <div class="hint">aisbench_result.csv 历史轮次 + 各轮服务化启动日志 · 按服务启动时间轴归属 (mnbt, mns) 配置 → 多工况联合校准（what-if TTFT 误差 21~30% → ±3~10%，见专项 09 篇）</div>
-      <div class="dzFile" id="dzFileCond" hidden></div>
-    </div>
-    <input type="file" id="fileCond" multiple hidden accept=".csv,.log,.txt">
   </div>
   <div id="logSummary"></div>
 </div>
@@ -398,6 +386,10 @@
 
   <!-- 右侧：请求可视化 -->
   <section id="charts">
+    <div id="schedEmpty" hidden>
+      <h2>请先在工作台挂载 aisbench 请求分布图</h2>
+      <p>服务化日志与实测结果可按需另挂，不必一次挂齐。</p>
+    </div>
     <div id="banner" hidden></div>
 
     <div class="chart-block">
@@ -414,11 +406,6 @@
         <h3>aisbench 测试结果<span class="tag">「导入 aisbench 实测结果」文本解析（与 aisbench.log 打屏同构）· 含 Input / Output Tokens / TPOT / request rate 时自动锚定 ISL / OSL / 步时 / Request Rate</span></h3>
         <div id="statsPanel"></div>
       </div>
-    </div>
-
-    <div class="chart-block" id="condBlock" hidden>
-      <h3>多工况校准<span class="tag">CSV 工况库 × 服务日志时间轴 → 四参数 (F, pd, ppRef, β) 联合拟合 · pp(mnbt) 幂律批效应 · what-if 外推精度修复（09 篇 §6/§8）</span></h3>
-      <div id="condPanel"></div>
     </div>
 
     <div class="chart-block">

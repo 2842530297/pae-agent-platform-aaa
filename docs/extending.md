@@ -110,7 +110,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 2. 页在 `frontend/vllm-scheduler/`，引擎 `VPE.simulate` 离线内置
 3. `frontend/query/vllm_scheduler.js` 暴露 `PA.scheduler` 并 `register('scheduler')`
 4. TTFT / TPOT 只能来自 `simulate_scheduler` 的 `metrics`。失败返回 `error`，禁止手编
-5. 导入框留在能力页（日志 / aisbench HTML，不是 Profiling 目录）
+5. 三源在工作台挂载（日志 / aisbench HTML / 实测文本）；embed 页只消费 `pae-query`，单独打开仍可导入。不要把 ingest 写进调度页 `app.js`
 
 ### 助手文案
 

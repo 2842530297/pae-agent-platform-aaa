@@ -34,6 +34,7 @@ def main() -> None:
     assert cache.digest_for("/agent/dist/agent.bundle.js")
     assert cache.digest_for("/query/core.js")
     assert cache.digest_for("/query/host.js")
+    assert cache.digest_for("/query/scheduler_host.js")
     assert cache.digest_for("/query/pipeline.js")
     assert cache.digest_for("/query/profiling.js")
     assert cache.digest_for("/query/kv_calculator.js")

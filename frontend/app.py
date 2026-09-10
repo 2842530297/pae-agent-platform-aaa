@@ -97,6 +97,11 @@ footer, .footer, .built-with { display: none !important; }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md * {
   color: var(--fg) !important;
 }
+.gradio-container .prose a,
+.gradio-container .prose #pae-html a,
+.gradio-container .prose #pae-html #pae-shell a {
+  text-decoration: none !important;
+}
 .gradio-container .prose #pae-html #pae-shell #topTitle,
 .gradio-container .prose #pae-html #pae-shell .chat-head,
 .gradio-container .prose #pae-html #pae-shell .home-hero h1,

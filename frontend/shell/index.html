@@ -61,8 +61,9 @@
       <div class="home-hero">
         <div class="kicker">WORKSPACE</div>
         <h1>工作台</h1>
-        <p>三项能力都在浏览器里算完。Profiling 在本页挂载；显存计算与调度仿真嵌在右侧助手旁。切换页面不会关掉助手。</p>
+        <p>三项能力都在浏览器里算完。Profiling 与调度数据在本页挂载；显存计算与调度仿真嵌在右侧助手旁。切换页面不会关掉助手。</p>
       </div>
+      <div class="home-mounts">
       <div class="home-mount" id="homeMount">
         <div class="home-mount-head">
           <h2>Profiling 数据</h2>
@@ -76,6 +77,36 @@
         <pre id="mountLog" class="home-mount-log"></pre>
         <div id="mountList" class="home-mount-list"></div>
       </div>
+      <div class="home-mount" id="homeMountSched">
+        <div class="home-mount-head">
+          <h2>调度数据</h2>
+        </div>
+        <div class="home-dz-row">
+          <div class="home-dz" id="dropSchedLog">
+            <button type="button" class="dzClear" id="clearSchedLog" hidden title="清除已挂载的服务化日志">✕ 清除</button>
+            <b>服务化日志</b>
+            <div class="hint">拖放或点击 · 服务化启动日志（.log / .txt）</div>
+            <div class="dzFile" id="dzFileSchedLog" hidden></div>
+          </div>
+          <input type="file" id="fileSchedLog" hidden>
+          <div class="home-dz" id="dropSchedPlot">
+            <button type="button" class="dzClear" id="clearSchedPlot" hidden title="清除已挂载的请求分布图">✕ 清除</button>
+            <b>请求分布图</b>
+            <div class="hint">拖放或点击 · aisbench 请求分布图（.html）</div>
+            <div class="dzFile" id="dzFileSchedPlot" hidden></div>
+          </div>
+          <input type="file" id="fileSchedPlot" hidden accept=".html,.htm">
+          <div class="home-dz" id="dropSchedStats">
+            <button type="button" class="dzClear" id="clearSchedStats" hidden title="清除已挂载的实测结果">✕ 清除</button>
+            <b>实测结果</b>
+            <div class="hint">拖放或点击 · aisbench 实测结果（.log / .md / .txt）</div>
+            <div class="dzFile" id="dzFileSchedStats" hidden></div>
+          </div>
+          <input type="file" id="fileSchedStats" hidden accept=".txt,.log,.md,.markdown,.csv">
+        </div>
+        <p id="schedMountStatus" class="home-mount-status"></p>
+      </div>
+      </div>
       <div class="home-grid">
         <a class="home-card" href="#workload-analysis" data-page="workload-analysis">
           <div class="home-card-top">
@@ -83,8 +114,8 @@
             <span class="home-badge">本地解析</span>
           </div>
           <div class="home-name">AI负载分析</div>
-          <p>查看已挂载的 Profiling：模型分层与算子耗时。CSV 留在本机。</p>
-          <p class="home-open">打开页面 →</p>
+          <p>查看已挂载的 Profiling：模型分层与算子耗时。</p>
+          <p class="home-open">打开</p>
         </a>
         <a class="home-card" href="#kv-calculator" data-page="kv-calculator">
           <div class="home-card-top">
@@ -92,8 +123,8 @@
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">显存计算</div>
-          <p>本地估算每 rank 可用 KV、权重与并发。导入 Profiling 后可预填模型与 DP/TP。公式离线，不访问外网。</p>
-          <p class="home-open">打开页面 →</p>
+          <p>本地估算每 rank 可用 KV、权重与并发。挂载 Profiling 后可预填模型。</p>
+          <p class="home-open">打开</p>
         </a>
         <a class="home-card" href="#vllm-scheduler" data-page="vllm-scheduler">
           <div class="home-card-top">
@@ -101,8 +132,8 @@
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">调度仿真</div>
-          <p>导入 aisbench 分布图与服务化日志，调节 mnbt / mns 看 TTFT、TPOT 怎么变。仿真留在本机。</p>
-          <p class="home-open">打开页面 →</p>
+          <p>工作台挂载分布图后，调节 mnbt / mns 看 TTFT、TPOT。</p>
+          <p class="home-open">打开</p>
         </a>
       </div>
     </section>

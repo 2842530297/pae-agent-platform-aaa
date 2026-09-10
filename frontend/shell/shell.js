@@ -171,6 +171,9 @@
         try {
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
+        if (window.PA && window.PA.host && window.PA.host.notifyScheduler) {
+          window.PA.host.notifyScheduler();
+        }
       });
       frame.src = SCHED_LOCAL + '?embed=1&theme=' + currentTheme();
       loaded.scheduler = true;
@@ -179,6 +182,9 @@
     try {
       frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
     } catch (e) {}
+    if (window.PA && window.PA.host && window.PA.host.notifyScheduler) {
+      window.PA.host.notifyScheduler();
+    }
   }
 
   window.paeEnsureWorkload = function () {
@@ -210,7 +216,7 @@
   }
 
   function applyProfilingCtx(d) {
-    if (!d) return;
+    if (!d || d.source === 'scheduler') return;
     if (d.action === 'cleared') {
       profilingCtx = null;
       var agentOff = window.PA && window.PA.agent;
@@ -241,6 +247,7 @@
     if (e.origin !== location.origin) return;
     var d = e.data;
     if (!d) return;
+    if (d.source === 'scheduler') return;
     if (d.type === 'pae-query' || d.type === 'pae-profiling') applyProfilingCtx(d);
   });
 

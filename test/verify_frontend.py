@@ -44,11 +44,17 @@ def main() -> None:
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
-        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query")
+        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "notifyScheduler")
+        _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "pa:sched:log", "parseAisbenchHtml", "source: 'scheduler'")
         _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan")
         assert "/query/core.js" in home.text
         assert "/query/host.js" in home.text
         assert "挂载目录" in home.text
+        assert "homeMountSched" in home.text
+        assert "dropSchedLog" in home.text
+        assert "dropSchedPlot" in home.text
+        assert "dropSchedStats" in home.text
+        assert "调度数据" in home.text
 
         _ok(
             client.get("/workload-analysis/"),
@@ -65,7 +71,7 @@ def main() -> None:
         )
         _ok(client.get("/query/profiling.js"), "/query/profiling.js", "get_hot_ops")
         _ok(client.get("/query/kv_calculator.js"), "/query/kv_calculator.js", "get_context", "estimate")
-        _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate")
+        _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate", "请先在工作台挂载请求分布图")
 
         _ok(
             client.get("/kv-calculator/"),
@@ -85,11 +91,22 @@ def main() -> None:
             "请求调度",
             "../query/vllm_scheduler.js",
         )
+        embed_sched = client.get("/vllm-scheduler/?embed=1&theme=light")
         _ok(
-            client.get("/vllm-scheduler/?embed=1&theme=light"),
+            embed_sched,
             "/vllm-scheduler/?embed=1",
             "pae-embed",
+            "请先在工作台挂载 aisbench 请求分布图",
         )
+        assert "dropCond" not in embed_sched.text
+        assert "导入工况库" not in embed_sched.text
+        assert "fileCond" not in embed_sched.text
+        standalone = client.get("/vllm-scheduler/")
+        assert "dropLog" in standalone.text
+        assert "dropPlot" in standalone.text
+        assert "dropStats" in standalone.text
+        assert "dropCond" not in standalone.text
+        assert "导入工况库" not in standalone.text
 
         _ok(client.get("/agent/md.js"), "/agent/md.js")
         _ok(

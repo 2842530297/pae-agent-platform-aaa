@@ -1,6 +1,6 @@
 /* parse.worker.js — classic Web Worker：kernel_details.csv → seg 精简核心
  *
- * 为什么 classic：file:// 下 ES module worker 被禁（CORS），importScripts 可用。
+ * 为什么 classic：file://下 ES module worker 被禁（CORS），importScripts 可用。
  * 主线程 <script> 载入 util→csv→models→seg→stats 后，再 new Worker('parse.worker.js')，
  * 本文件用 importScripts 相对路径再载入同一批公共脚本（浏览器按需去重执行）。
  *
@@ -40,15 +40,19 @@ function slimSeg(seg) {
     nWithTime: seg.nWithTime,
     minStart: seg.minStart,
     mode: seg.mode,
+    scheme: seg.scheme || null,
+    probe: seg.probe || null,
     unpairedPre: seg.unpairedPre,
     unpairedPost: seg.unpairedPost,
     warnings: seg.warnings || [],
     windows: seg.windows.map(function (w) {
-      return { k: w.k, s: w.s, e: w.e, d: w.d, short: w.short, kind: w.kind || null };
+      return { k: w.k, s: w.s, e: w.e, d: w.d, short: w.short, kind: w.kind || null,
+               role: w.role || null, moe: !!w.moe, fa: !!w.fa, brk: !!w.brk, tail: !!w.tail };
     }),
     passes: seg.passes.map(function (p) {
       return { k: p.k, s: p.s, e: p.e, d: p.d, nWin: p.nWin, nShort: p.nShort,
-               sampling: !!p.sampling, winLo: p.winLo, winHi: p.winHi };
+               sampling: !!p.sampling, winLo: p.winLo, winHi: p.winHi,
+               phase: p.phase || null };
     }),
     markers: {
       cast: seg.markers.cast.map(function (m) { return { s: m.s, e: m.e }; }),

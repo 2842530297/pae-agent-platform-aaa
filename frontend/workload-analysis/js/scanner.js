@@ -8,9 +8,8 @@
  *     （整模型输出，通常目录名为 <模型>_<…>_ascend_pt 或 rank 名单目录）→ form 'whole'
  *   - 都不满足 → 错误（UI 原文提示「此份Profiling未解析，请解析后导入」）
  *
- * 浏览器文件句柄层：优先 File System Access API（HTTPS / localhost），
- * 否则回退 <input webkitdirectory>（普通 http://IP 部署也可用）。
- * Node 下仅纯函数可用。 */
+ * 浏览器文件句柄层（File System Access API）在末尾独立提供，
+ * 需要 window.showDirectoryPicker；Node 下仅纯函数可用。 */
 (function (root, factory) {
   var api = factory();
   root.PA = root.PA || {};
@@ -31,37 +30,6 @@ function () {
     var m = RANK_RE.exec(String(name || ''));
     if (!m) return null;
     return { dp: +m[1], pp: +m[2], tp: +m[3], dcp: +m[4], ep: +m[5], rn: +m[6] };
-  }
-
-  /** rank 上是 0-based 索引时，用不同取值的个数当并行 size；全为 0 则保持 null。 */
-  function summarizeParallel(ranks) {
-    var ok = (ranks || []).filter(function (r) { return r && !r.err; });
-    if (!ok.length) ok = ranks || [];
-    function dim(key) {
-      var vals = [];
-      for (var i = 0; i < ok.length; i++) {
-        var v = ok[i][key];
-        if (typeof v === 'number' && isFinite(v) && v >= 0) vals.push(v);
-      }
-      if (!vals.length) return null;
-      var uniq = {};
-      var min = vals[0];
-      for (var j = 0; j < vals.length; j++) {
-        uniq[vals[j]] = (uniq[vals[j]] || 0) + 1;
-        if (vals[j] < min) min = vals[j];
-      }
-      var keys = Object.keys(uniq);
-      if (min === 0 && keys.length > 1) return keys.length;
-      if (min === 0) return null;
-      var best = +keys[0];
-      var bestN = 0;
-      for (var k = 0; k < keys.length; k++) {
-        var n = uniq[keys[k]];
-        if (n > bestN) { bestN = n; best = +keys[k]; }
-      }
-      return best > 0 ? best : null;
-    }
-    return { dp: dim('dp'), tp: dim('tp'), pp: dim('pp'), ep: dim('ep') };
   }
 
   /** 分类输入：所选目录的直接子项 [{name, isDir}]（扫描由调用方完成）。
@@ -90,22 +58,58 @@ function () {
     return out;
   }
 
+  /** kernel 明细 CSV 模糊匹配（用户可能重命名导出文件，如 kernel_details_1024.csv）：
+   *  文件名含 "kernel_detail"（大小写不敏感）即候选；多个候选按
+   *  0 = 精确名 kernel_details.csv > 1 = *.csv 后缀 > 2 = 其他 排序，
+   *  同级取字典序最小（结果确定）。无候选 → null。 */
+  var KERNEL_CSV_TOKEN = 'kernel_detail';
+  var KERNEL_CSV_NAME = 'kernel_details.csv';
+  function pickKernelName(names) {
+    var best = null, bestRank = 9;
+    (names || []).forEach(function (n) {
+      if (!n) return;
+      var lc = String(n).toLowerCase();
+      if (lc.indexOf(KERNEL_CSV_TOKEN) < 0) return;
+      var rank = n === KERNEL_CSV_NAME ? 0 : (lc.slice(-4) === '.csv' ? 1 : 2);
+      if (rank < bestRank || (rank === bestRank && n < best)) { best = n; bestRank = rank; }
+    });
+    return best;
+  }
+
+  /** rank 并行维度汇总（平台 embed / KV 计算器预填上下文用，纯函数可单测）。
+   *  输入 rec.ranks（dataset 组装后的 [{key,dir,dp,pp,tp,dcp,ep,rn,…}]，
+   *  兼容 classify 输出的 [{name, rank}] 原始形态）。目录坐标为 0 起索引：
+   *  某轴「不同取值个数」即该轴并行规模（run 目录通常含完整并行组）；
+   *  全部同值（含单卡 whole）→ 该轴 null（消费方按未知处理，不预填）。 */
+  function summarizeParallel(ranks) {
+    var out = { dp: null, tp: null, pp: null, ep: null };
+    if (!ranks || !ranks.length) return out;
+    var vals = { dp: {}, tp: {}, pp: {}, ep: {} };
+    for (var i = 0; i < ranks.length; i++) {
+      var c = ranks[i] && ranks[i].rank ? ranks[i].rank : ranks[i];
+      if (!c) continue;
+      vals.dp[c.dp || 0] = true; vals.tp[c.tp || 0] = true;
+      vals.pp[c.pp || 0] = true; vals.ep[c.ep || 0] = true;
+    }
+    ['dp', 'tp', 'pp', 'ep'].forEach(function (a) {
+      var n = Object.keys(vals[a]).length;
+      if (n > 1) out[a] = n;
+    });
+    return out;
+  }
+
   /** 导入对象必含 ASCEND_PROFILER_OUTPUT；精确错误码文案（UI 使用原文） */
   var ERR_MSG = {
     notParsed: '此份Profiling未解析，请解析后导入',
-    noKernelCsv: '该目录缺少 kernel_details.csv，无法解析',
+    noKernelCsv: '该目录缺少 kernel_detail*.csv，无法解析',
     noPermission: '无法读取目录（无权限）'
   };
 
   /* ================= 浏览器文件句柄层 =================
    * 仅浏览器：scanDir(dirHandle) → 复用 classify 的 entries 结构（带 ascend 检测）
-   * pickAndScan()：选目录后扫描并分类（一次调用完成导入入口）
-   * HTTP 非安全上下文没有 showDirectoryPicker，用 webkitdirectory 拼出同样的 handle 接口。 */
+   * pickAndScan()：showDirectoryPicker 后扫描并分类（一次调用完成导入入口） */
   function isHandleApi() {
     return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
-  }
-  function canPickDirectory() {
-    return isHandleApi() || (typeof document !== 'undefined');
   }
   function handleError(e) {
     if (!e) return '未知错误';
@@ -113,110 +117,6 @@ function () {
     if (e.name === 'NotAllowedError' || e.name === 'SecurityError') return ERR_MSG.noPermission;
     if (e.name === 'NotFoundError') return ERR_MSG.notParsed;
     return (e.message || String(e));
-  }
-  function notFoundErr() {
-    var e = new Error('NotFoundError');
-    e.name = 'NotFoundError';
-    return e;
-  }
-  function makeFileHandle(name, file) {
-    return {
-      name: name,
-      kind: 'file',
-      getFile: function () { return Promise.resolve(file); }
-    };
-  }
-  function makeDirHandle(node) {
-    return {
-      name: node.name,
-      kind: 'directory',
-      values: async function* () {
-        var i, k;
-        var dirs = Object.keys(node.dirs).sort();
-        for (i = 0; i < dirs.length; i++) {
-          k = dirs[i];
-          yield makeDirHandle(node.dirs[k]);
-        }
-        var files = Object.keys(node.files).sort();
-        for (i = 0; i < files.length; i++) {
-          k = files[i];
-          yield makeFileHandle(k, node.files[k]);
-        }
-      },
-      getDirectoryHandle: function (name) {
-        if (!node.dirs[name]) return Promise.reject(notFoundErr());
-        return Promise.resolve(makeDirHandle(node.dirs[name]));
-      },
-      getFileHandle: function (name) {
-        if (!node.files[name]) return Promise.reject(notFoundErr());
-        return Promise.resolve(makeFileHandle(name, node.files[name]));
-      }
-    };
-  }
-  /** FileList / 伪文件数组（webkitRelativePath）→ 与 DirectoryHandle 同形的根句柄 */
-  function virtualRootFromFiles(fileList) {
-    var root = { name: '', dirs: {}, files: {} };
-    var n = fileList && fileList.length ? fileList.length : 0;
-    var i, j, f, rel, parts, start, node, d, fname;
-    for (i = 0; i < n; i++) {
-      f = fileList[i];
-      rel = (f && (f.webkitRelativePath || f.name)) || '';
-      parts = String(rel).split(/[/\\]/).filter(Boolean);
-      if (!parts.length) continue;
-      if (!root.name) root.name = parts[0];
-      start = parts[0] === root.name ? 1 : 0;
-      node = root;
-      for (j = start; j < parts.length - 1; j++) {
-        d = parts[j];
-        if (!node.dirs[d]) node.dirs[d] = { name: d, dirs: {}, files: {} };
-        node = node.dirs[d];
-      }
-      fname = parts[parts.length - 1];
-      node.files[fname] = f;
-    }
-    if (!root.name) root.name = 'profiling';
-    return makeDirHandle(root);
-  }
-  function pickRootViaInput() {
-    return new Promise(function (resolve, reject) {
-      if (typeof document === 'undefined') {
-        reject(new Error('当前环境无法选择文件夹'));
-        return;
-      }
-      var input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = true;
-      input.setAttribute('webkitdirectory', '');
-      input.setAttribute('directory', '');
-      input.style.display = 'none';
-      var done = false;
-      function finish(fn, val) {
-        if (done) return;
-        done = true;
-        input.removeEventListener('change', onChange);
-        input.removeEventListener('cancel', onCancel);
-        if (input.parentNode) input.parentNode.removeChild(input);
-        fn(val);
-      }
-      function onCancel() {
-        var e = new Error('AbortError');
-        e.name = 'AbortError';
-        finish(reject, e);
-      }
-      function onChange() {
-        var files = input.files;
-        if (!files || !files.length) {
-          onCancel();
-          return;
-        }
-        try { finish(resolve, virtualRootFromFiles(files)); }
-        catch (err) { finish(reject, err); }
-      }
-      input.addEventListener('change', onChange);
-      input.addEventListener('cancel', onCancel);
-      document.documentElement.appendChild(input);
-      input.click();
-    });
   }
 
   /** 扫描目录直接子项；每项附带 isDir/handle；对 rank 目录探测其内 ASCEND */
@@ -247,34 +147,35 @@ function () {
     return out;
   }
 
-  function pickRoot() {
-    if (isHandleApi()) {
-      return window.showDirectoryPicker({ mode: 'read', id: 'pa-prof-root' });
+  async function pickRoot() {
+    if (!isHandleApi()) {
+      throw new Error('当前浏览器不支持 File System Access API（请用 Chrome/Edge 双击 index.html 打开）');
     }
-    return pickRootViaInput();
+    var dir = await window.showDirectoryPicker({ mode: 'read', id: 'pa-prof-root' });
+    return dir;
   }
 
-  function pickAndScan() {
-    return Promise.resolve(pickRoot()).then(function (dir) {
-      return scanDir(dir, 2, []).then(function (entries) {
-        return { rootName: dir.name, rootHandle: dir, entries: entries, cls: classify(entries) };
-      });
-    });
+  async function pickAndScan() {
+    var dir = await pickRoot();
+    var entries = await scanDir(dir, 2, []);
+    var cls = classify(entries);
+    return { rootName: dir.name, rootHandle: dir, entries: entries, cls: cls };
   }
 
   return {
     RANK_RE: RANK_RE,
     ASCEND_DIR: ASCEND_DIR,
     ERR_MSG: ERR_MSG,
+    KERNEL_CSV_TOKEN: KERNEL_CSV_TOKEN,
+    pickKernelName: pickKernelName,
     parseRankName: parseRankName,
-    summarizeParallel: summarizeParallel,
     classify: classify,
+    summarizeParallel: summarizeParallel,
     scanDir: scanDir,
+    virtualRootFromFiles: virtualRootFromFiles,
     pickRoot: pickRoot,
     pickAndScan: pickAndScan,
     isHandleApi: isHandleApi,
-    canPickDirectory: canPickDirectory,
-    virtualRootFromFiles: virtualRootFromFiles,
     handleError: handleError
   };
 });

@@ -18,8 +18,13 @@
    *     Pro:   SWA×2 + (C4A,C128A)×29 + C4A = C4A×30 + C128A×29 + SWA×2 = 61 层
    * typeHints 仅供「未知模型」时对层窗 body 内算子做类型灰字猜测，不参与结构断言 */
   var PA_MODELS = [
+    /* chain：该模型的层窗来自哪条算子链（seg.scheme 同族词）——'hc'（HcPre/HcPost）
+     * / 'glm'（GLM 算子链）/ 'qwen'（GemmaRmsNorm 模块链）。PP 前缀分片匹配
+     * （dataset.ppPrefixMatch）按此门控：单卡分片层数撞别的族时不算命中
+     * （如 20 层 GLM 分片 = ceil(78/4)，也落在 DeepSeek-Pro 的 ceil(61/3) 区间内）。 */
     {
       id: 'DeepSeek-V4-Flash',
+      chain: 'hc',
       layers: 43,
       blocks: [
         { repeat: 2,  parts: [['SWA', 1]] },
@@ -35,6 +40,7 @@
     },
     {
       id: 'DeepSeek-V4-Pro',
+      chain: 'hc',
       layers: 61,
       blocks: [
         { repeat: 2,  parts: [['SWA', 1]] },
@@ -46,6 +52,124 @@
         C4A: ['C4A', 'C4', 'FusedAttention', 'Mla', 'DecodeAttn'],
         C128A: ['C128A', 'C128', 'FusedAttention', 'Mla', 'DecodeAttn'],
         MoE: ['Moe', 'MoE', 'MegaMoe', 'Experts', 'GatedFFN', 'FFN']
+      }
+    },
+    /* GLM5.1：78 层 = 前 3 层 Dense（稠密 FFN，整层单窗）+ 75 层 DSA+MoE
+     * （DSA 注意半层 + MoE 半层，对窗）。singleTypes 声明「整层单窗」的层型，
+     * 匹配时除层数外还校验单位形态（3 单窗 + 75 对窗），详见 dataset.matchModel。
+     * 层窗边界来自 GLM 算子链（RmsNorm/AddRmsNormBias/QuantBatchMatmulV3/
+     * MatmulCommon_MatMulV2，见 SEMANTICS.markers.glm），非 HcPre/HcPost。 */
+    {
+      id: 'GLM5.1',
+      chain: 'glm',
+      layers: 78,
+      blocks: [
+        { repeat: 3, parts: [['Dense', 1]] },
+        { repeat: 75, parts: [['DSA', 1]] }
+      ],
+      singleTypes: ['Dense'],
+      typeHints: {
+        Dense: ['SwiGLU', 'Gelu'],
+        DSA: ['LightningIndexer', 'SparseFlashAttention'],
+        MoE: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
+      }
+    },
+    /* Qwen3.5-27B：48 层 Dense 混合注意（12 周期 × [LA×3 + FA×1] = 线性注意 LA×36 +
+     * 全注意 FA×12）。层窗来自 Qwen 算子链（GemmaRmsNorm 起链 / AddRmsNormBias 模块
+     * 边界，见 SEMANTICS.markers.qwen）：每层 = 注意模块（LA 层 GDN / FA 层 GQA，
+     * 后者窗内含 FusedInferAttentionScore）+ FFN 模块，恒为对窗 —— unitForm:'pair'
+     * 声明实测须全对窗；denseFFN 声明后半层为 FFN（非 MoE，UI 阶段名/模块标签用，
+     * 匹配时要求对窗 w1 无 MoE 证据算子）。
+     * 35B/122B/397B 为同链 MoE 变体（后半模块换成 MoE），见下方注释。 */
+    {
+      id: 'Qwen3.5-27B',
+      chain: 'qwen',
+      layers: 48,
+      blocks: [
+        { repeat: 12, parts: [['LA', 3], ['FA', 1]] }
+      ],
+      unitForm: 'pair',
+      denseFFN: true,
+      typeHints: {
+        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        FA: ['FusedInferAttentionScore'],
+        FFN: ['FFN', 'SwiGLU', 'Gelu'],
+        MoE: []
+      }
+    },
+    /* Qwen3.5-35B/122B/397B（MoE 结构）：与 27B 同一套 GemmaRmsNorm/AddRmsNormBias
+     * 模块链、同一周期 [LA×3 + FA×1]，差异仅在后半模块由 FFN 换成 MoE（窗内含
+     * MoeGatingTopK 及 MoeTokenUnpermute / DispatchFFNCombine（旧版 Dispatch+Combine
+     * 两算子）/ MegaMoE 全融合，见 markers.qwen.moeHints）——moeFFN 声明，匹配时按
+     * 对窗 w1 的 MoE 证据多数表决：27B 与 122B 同为 48 层，正靠此区分 Dense/MoE。
+     * 层数：35B = 10 周期 40 层、122B = 12 周期 48 层、397B = 15 周期 60 层
+     * （15×4=60；需求原文「15*4=48层」为笔误——122B 已占 48 层，397B 以周期数为准）。 */
+    {
+      id: 'Qwen3.5-35B',
+      chain: 'qwen',
+      layers: 40,
+      blocks: [
+        { repeat: 10, parts: [['LA', 3], ['FA', 1]] }
+      ],
+      unitForm: 'pair',
+      moeFFN: true,
+      typeHints: {
+        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        FA: ['FusedInferAttentionScore'],
+        MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
+      }
+    },
+    {
+      id: 'Qwen3.5-122B',
+      chain: 'qwen',
+      layers: 48,
+      blocks: [
+        { repeat: 12, parts: [['LA', 3], ['FA', 1]] }
+      ],
+      unitForm: 'pair',
+      moeFFN: true,
+      typeHints: {
+        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        FA: ['FusedInferAttentionScore'],
+        MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
+      }
+    },
+    {
+      id: 'Qwen3.5-397B',
+      chain: 'qwen',
+      layers: 60,
+      blocks: [
+        { repeat: 15, parts: [['LA', 3], ['FA', 1]] }
+      ],
+      unitForm: 'pair',
+      moeFFN: true,
+      typeHints: {
+        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        FA: ['FusedInferAttentionScore'],
+        MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
+      }
+    },
+    /* MiniMax-M3：60 层 = 前 3 层 FullAttention（GQA + Partial RoPE + SwiGLU，
+     * 整层单窗）+ 57 层 SparseAttention+MoE（注意半层 + MoE 半层，对窗）——
+     * 与 GLM5.1 同构的混合形态（3 单窗 + 57 对窗），matchModel 形态逐位校验。
+     * 层窗来自 mm3 链（连续 GemmaRmsNorm 对 = FA 层起 / AddRmsNormBias = SA 半层界，
+     * 见 SEMANTICS.markers.mm3）。Qwen3.5-397B 同为 60 层 MoE 但全对窗（LA+FA 周期），
+     * 靠单位形态 + 链族门控（chain:'mm3'）双向区分。moeFFN 声明后半为 MoE
+     * （run 路径 Dense/MoE 表决 + UI 阶段名）。 */
+    {
+      id: 'MiniMax-M3',
+      chain: 'mm3',
+      layers: 60,
+      blocks: [
+        { repeat: 3,  parts: [['FA', 1]] },
+        { repeat: 57, parts: [['SA', 1]] }
+      ],
+      singleTypes: ['FA'],
+      moeFFN: true,
+      typeHints: {
+        FA: ['FusedInferAttentionScore', 'ClippedSwiglu', 'SwiGLU', 'Swiglu'],
+        SA: ['MsaIndexScore', 'SparseAttentionScore', 'split_qkv_rmsnorm_rope'],
+        MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
     }
   ];
@@ -62,14 +186,90 @@
       layerEnd:   { kind: 'exact', value: 'HcPost' },
       mainStart:  { kind: 'contains', value: 'GeScalar_CastAiCore_Cast' },
       mainEnd:    { kind: 'contains', value: 'ArgMaxV2AiCore_ArgMaxV2' },
-      mainEndAlt: { kind: 'contains', value: 'ArgMax' } // 旧工具链回退（命中时 warning）
+      mainEndAlt: { kind: 'contains', value: 'ArgMax' }, // 旧工具链回退（命中时 warning）
+      /* GLM 工具链层结构标记（kernel_details.csv 算子链；均为 Name 子串包含）。
+       * 两代工具链（seg.js 按事件结构自动判别，A3 优先）：
+       *   A2（单 ANB 层）：Dense 层（整层单窗）  = [Slice(可选)|RmsNorm 起 → AddRmsNormBias 之后的
+       *     MatmulCommon_MatMulV2 止]；DSA+MoE 层（对窗） = DSA 半层 [Slice(可选)|RmsNorm 起 →
+       *     QuantBatchMatmulV3 止] + MoE 半层 [AddRmsNormBias 起 → MatmulCommon_MatMulV2 止]。
+       *   A3（双 ANB 层，实测【GLM5.1】Prefill-PP4DP1TP8-A3双机）：每层 2 个 AddRmsNormBias
+       *     （后注意 #1 / 后 FFN·MoE #2）；MM2 改名 MatMulCommon_MatMulV2 且只在注意半层内
+       *     出现、QBM3 每层多个、Slice 层中间也有 —— 三者均不再作边界。切窗：
+       *     注意半层 [RmsNorm 起 → ANB#1 起) + 后半 [ANB#1 → ANB#2 止]；后半含 MoE 提示
+       *     算子 → DSA 对窗，否则 Dense 整层单窗；每遍末层实测无 ANB#2 → 兜底封窗。
+       *   norm.exclude：AddRmsNormBias 名内含 RmsNorm，须排除以免误判层起点
+       *   （层内 KvRmsNormRopeCache 亦含 RmsNorm——A3 以「首个 RmsNorm 为准」吸收，无需排除）。
+       *   moeHints：AddRmsNormBias 之后出现这些算子 → 该层后半为 MoE（区分 Dense 单窗
+       *   与 QBM3 缺失的 DSA 回退）；Dispatch/Combine 兼容新旧版本（旧版 Dispatch+Combine
+       *   两算子 / 新版 MegaMoE 全融合）。 */
+      glm: {
+        slice:   { kind: 'contains', value: 'Contiguous_Slice' },
+        norm:    { kind: 'contains', value: 'RmsNorm', exclude: 'AddRmsNormBias' },
+        addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
+        attnEnd: { kind: 'contains', value: 'QuantBatchMatmulV3' },
+        tailEnd: { kind: 'contains', value: 'MatmulCommon_MatMulV2' },
+        moeHints: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
+      },
+      /* Qwen 工具链层结构标记（kernel_details.csv 算子链；均为 Name 子串包含）：
+       *   gemma：GemmaRmsNorm —— 链起点（主模型首层 & 每轮投机推理草模型首层）；
+       *   addNorm：AddRmsNormBias —— 模块边界。相邻边界之间为一个模块：注意模块
+       *     （GDN 线性注意 / GQA 全注意）与 FFN/MoE 模块严格交替成对；模块终点 =
+       *     边界算子前一行的 Start+Duration（前序行结束时刻的最大值，不越过
+       *     下一边界起点）；
+       *   faHint：FusedInferAttentionScore —— 注意模块内出现 → 该模块为
+       *     FullAttention 的 GQA（否则为 LinearAttention 的 GDN）；
+       *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe 标记，区分 27B Dense FFN
+       *     与 35B/122B/397B MoE 后半模块）——MoeGatingTopK 典型特征 + vllm-ascend
+       *     各版本变体：MoeTokenUnpermute / DispatchFFNCombine（旧版 Dispatch+Combine
+       *     两算子）/ MegaMoE 全融合。
+       *   ArgMaxV2（mainEnd）出现即断链：主模型止 / 一次投机推理止。 */
+      qwen: {
+        gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
+        addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
+        faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
+        moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
+      },
+      /* MiniMax-M3 工具链层结构标记（markers.mm3；Name 子串包含）：
+       *   gemma/addNorm/faHint/moeHints 与 Qwen 工具链同源（vllm-ascend 推理引擎
+       *   共性算子族），差异在结构语义：
+       *   gemma = GemmaRmsNorm —— 连续 2 个（事件流相邻，中间无边界/证据算子）=
+       *     FullAttention 层起点（q/k norm 对）；链首 run 长 3 = embedding norm +
+       *     q/k 对（需求规则 3/4），层起点取 run 倒数第 2 个。SA 层内 split_qkv
+       *     之后的 Gemma 对是 q/k norm（吸收，不作层起）。
+       *   addNorm = AddRmsNormBias —— SA 层两半层起点（注意/MoE）；FA 层内的
+       *     后注意/后 FFN 残差 norm 不是边界（证据段判别：ANB 到下一边界间含
+       *     saHints/moeHints 算子 → SA 半层起点，否则 FA 层内吸收）。
+       *   faHint = FusedInferAttentionScore —— FullAttention（GQA）特征（投机段亦有）；
+       *   saHints = SparseAttention 层特征（split_qkv_rmsnorm_rope_kernel /
+       *     MsaIndexScore / SparseAttentionScore）——方案判别证据（Qwen 链无此类
+       *     算子，mm3 方案优先于 qwen）+ FA 层内 ANB 证据段判别；
+       *   moeHints = MoE 证据（MoeGatingTopK + vllm-ascend 各版本变体，同 Qwen）。
+       *   Partial RoPE（_triton_rope，名称含 rope 字样模糊识别）与 SwiGLU
+       *   （ClippedSwiglu / 名称含 Swiglu 字样）为 FA 层窗内特征算子——FA 层为
+       *     整层单窗，两者不参与切窗（需求规则 5.2/5.4 的模糊识别仅影响算子分类
+       *     配色 typeHints，不做边界）。
+       *   ArgMaxV2（mainEnd）= 主采样（实测为连续双 ArgMax：主采样 + 投机验证）
+       *   → 断链；其后首个普通 RmsNorm（非 Gemma/ANB 族，MTP 层输入 norm）起 =
+       *   一次投机推理前向（单窗 short 不计层，止于下一个 ArgMaxV2；实测 decode
+       *   每主遍 3 个投机窗 / modelEnd 后 4 个 ArgMaxV2——首个 ArgMax 为投机
+       *   验证采样，先于投机窗出现）。 */
+      mm3: {
+        gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
+        addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
+        faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
+        saHints: ['split_qkv_rmsnorm_rope', 'MsaIndexScore', 'SparseAttentionScore'],
+        moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
+      }
     },
     splitProfile: {
       /* 阶段0 探测校准（probe-report.md 结论段）定稿，勿随意改：
        * K1/K2 — 遍(处理片)切分：层窗边界间隙(前一 HcPost 结束→后一 HcPre 起点)样本
        *   T = max(p90×K1, p50+K2) µs；间隙 > T → 遍界。
        *   实测 pp0-2: p50≈32/p90≈42 → T≈132；pp3: p50≈34/p90≈132 → T≈330，
-       *   每 stage 12 遍、cv=0.000（pp3 切成 12×(20 层窗 + 6 采样窗)）。 */
+       *   每 stage 12 遍、cv=0.000（pp3 切成 12×(20 层窗 + 6 采样窗)）。
+       *   混含 prefill/decode 遍的文件窗间间隙双峰（decode 遍内可达 prefill 的 5-7×，
+       *   GLM A3 双机实测 42µs vs 205-295µs），T 被占多数的 prefill 间隙标定过低时
+       *   decode 遍会被切碎 —— 由 seg.js 的 Cast 锚定合并修正（非本配置项）。 */
       K1: 2.5,
       K2: 100,
       /* shortWindowFrac — 窗级短窗判定：窗耗时 < 文件众数窗耗时 × 此系数 → 「采样/投机解码窗」
@@ -78,11 +278,41 @@
       /* samplingPassFrac — 遍级兜底：遍总耗时 < 中位遍总耗时 × 此系数 → 整遍采样遍
        *   （个别采样窗可超过窗级阈值，遍级修正）。cc192 pp3：层遍 100-160ms vs 采样遍 3-4ms。 */
       samplingPassFrac: 0.5,
+      /* ppStages — PP 前缀分片匹配的级数候选（dataset.ppPrefixMatch）：单卡 whole
+       *   实测层数 L ∈ [floor(layers/s), ceil(layers/s)] 且单位形态为该模型前 L 层
+       *   → 命中整模型（s 取首个命中级数，记录推断 PP≥s）。覆盖 1/2、1/3、1/4、
+       *   1/6、1/8、1/16（需求指定 1/2、1/4、1/8；3 = cc192 DeepSeek 实测；
+       *   6/16 覆盖更深切分，形态/链族门控防误报）。 */
+      ppStages: [2, 3, 4, 6, 8, 16],
+      /* ppSlack — PP 前缀分片的层数容差：均分区间两侧各放宽此层数。vLLM 除均分外
+       *   还有按层型配载的不均切分（实测 MiniMax-M3 PP2 = 28+32 ≠ 30+30，FA 全注意
+       *   力层重于 SA 稀疏层）；链族 + 前缀形态双重门控下小容差不引入跨族误报。 */
+      ppSlack: 2,
       /* 模型层匹配：整模型一遍的层窗对数、或分卡 Σ_s(各 stage 层遍的层窗对数) == 模型层数 → exact；
        * 也接受一遍恰为 layers 个层窗（单窗=整层形态）。与层数不符 → unknown 实测 N 层；
        * 遍间漂移 → weak。层区间按连续切分假设重建（pp0→1..n1, pp1→n1+1..n2, …）。 */
       altClusterFactor: 2,
       exactTime: false
+    },
+    /* 遍相位（Prefill/Decode）判定：遍时间域内算子名子串证据计数 —— prefill 证据
+     * 命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取 prefill 优先）；
+     * 否则 decode 证据 → 'decode'；皆无 → null（不标注）。
+     * Qwen3.5 实测（35B, 20260903）：prefill 遍 = GDN 分块扫描 ChunkGatedDeltaRule+
+     * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode 遍 = RecurrentGatedDeltaRule
+     * （每 LA 层 1，11-45ms）；混合遍（chunked prefill 携带 decode token）两者并存。
+     * GLM5.1 实测（A3 双机 Prefill-PP4DP1TP8, 20260610）：prefill 遍 = DSA 稀疏注意
+     * SparseFlashAttention + LightningIndexer（每层各 1）；纯 Prefill 压测（25 遍 =
+     * 25 个 chunk），decode 证据未实测。
+     * DeepSeek-V4 实测（P-3.5K_1.5K-cc192, 20260825）：prefill 遍 = SparseAttnSharedkv
+     * + VllmQuantLightningIndexer（'LightningIndexer' 子串与 GLM 通吃）；12 遍全为
+     * prefill chunk（Input Shapes 首维 1094-2024 token、KV 33144 恒定），无 decode 遍。
+     * PromptFlashAttention/PagedAttention 为其余工具链常见相位算子（保守兜底）。
+     * GLM/DeepSeek 的 decode 注意算子名待含 decode 遍的实测补充（若 decode 复用同名
+     * 稀疏注意算子，prefill 优先规则会将其归为 prefill——届时按实测修订此处）。 */
+    phaseHints: {
+      prefill: ['ChunkGatedDeltaRule', 'ChunkFwdO', 'PromptFlashAttention',
+                'SparseFlashAttention', 'SparseAttnSharedkv', 'LightningIndexer'],
+      decode: ['RecurrentGatedDeltaRule', 'PagedAttention']
     },
     headers: {
       /* kernel_details.csv 目标列别名（按 exact→fuzzy 优先级查找） */
@@ -185,7 +415,11 @@
     return spec;
   }
 
-  /* 预展开 + 块边界（Flash: [0,2,22,43]；Pro: [0,2,32,61]） */
+  /* 预展开 + 块边界（Flash: [0,2,22,43]；Pro: [0,2,32,61]）+ 单位形态表
+   * _unitKinds：声明 singleTypes 的模型（如 GLM5.1 = 3 单窗 Dense + 75 对窗 DSA）
+   * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5-27B，每层恒
+   * 注意+FFN 对窗）给出全 'pair'；供 dataset.matchModel 形态校验；未声明者保持
+   * null（仅按层数匹配，兼容整模型单窗/对窗两种实测形态）。 */
   for (var i = 0; i < PA_MODELS.length; i++) {
     var m = PA_MODELS[i];
     m._expanded = expandModel(m);
@@ -195,6 +429,18 @@
       acc.push(cur);
     }
     m.blockBoundaries = acc;
+    m._unitKinds = null;
+    if (m.singleTypes && m.singleTypes.length) {
+      var uk = [];
+      for (var L = 1; L <= m._expanded.layers; L++) {
+        uk.push(m.singleTypes.indexOf(m._expanded[L].type) >= 0 ? 'single' : 'pair');
+      }
+      m._unitKinds = uk;
+    } else if (m.unitForm === 'pair') {
+      var uk2 = [];
+      for (var L2 = 1; L2 <= m._expanded.layers; L2++) uk2.push('pair');
+      m._unitKinds = uk2;
+    }
   }
 
   root.PA = root.PA || {};

@@ -10,8 +10,8 @@
  *     第 k 遍全模型层窗总数 Σ_s == 模型层数 → exact；恒定但不等 → unknown(实测 N)；
  *     随 k 漂移 / 层窗奇偶破坏 → weak（放弃整模型重建，仅逐卡逐遍视图）。
  *   - 层区间按「连续切分假设」分配全局层号：stage0 起 1..n1、stage1 n1+1..n1+n2 …
- *   - 采样/投机遍（seg.passes[].sampling）不贡献模型层；整模型形态下 primary 之后每个
- *     ArgMax = 1 次投机推理。
+ *   - 采样/投机遍（seg.passes[].sampling）不贡献模型层；整模型形态下 primary 主采样
+ *     锚点之后、下一主模型遍之前的每个 ArgMax = 1 次投机推理（多遍不跨遍累计）。
  */
 (function (root, factory) {
   var api = factory();
@@ -25,6 +25,23 @@
 function () {
   'use strict';
 
+  /** 组装引擎版本戳：解析/组装语义升级（如 Qwen 模型尾窗剔除、遍相位）时 +1。
+   *  记录在导入时刻由当时的引擎组装并固化进 IndexedDB——旧记录不会自动重组装，
+   *  打开时按 _ver 比对，不符则用缓存 CSV 重解析迁移（main.js migrateRecord）。
+   *  1 = 无版本戳时代（尾窗/相位修复前，35B 会组出 41 单位/未知模型）；
+   *  2 = Qwen 模型尾窗 tail 剔除 + 遍相位 phase + 版本戳引入；
+   *  3 = GLM A3 双 ANB 层链识别（此前 A3 工具链 GLM 数据退化 noMarkers）+
+   *      退化 whole 记录 schema 补全（passes/layerRefs/markers/primaryIdx）；
+   *  4 = PP 前缀分片模型识别（单卡 whole 实测层数 = 整模型前 ceil(layers/s) 层
+   *      且形态/链族吻合 → 命中整模型，此前一律 unknown）；
+   *  5 = 遍相位证据扩充（phaseHints 补 GLM/DeepSeek 实测 prefill 算子：
+   *      SparseFlashAttention/SparseAttnSharedkv/LightningIndexer——此前仅 Qwen
+   *      算子，GLM/DeepSeek 遍全部无相位）；
+   *  6 = MiniMax-M3 模块链（mm3 方案）接入 + 模型匹配链族门控（MiniMax-M3 与
+   *      Qwen3.5-397B 同为 60 层 MoE，run/whole 两路按 seg.scheme 隔离，此前跨族
+   *      误报）+ 投机计数上界（多遍文件 specCount 只数到下一主模型遍起点）。 */
+  var ENGINE_VER = 6;
+
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
     // rank: { key, dir, dp,pp,tp,dcp,ep,rn, seg } 或 { key, dir, seg, err }
@@ -32,25 +49,46 @@ function () {
     return rank;
   }
 
-  /** 取一遍内「模型窗」（非采样遍、非短窗） */
+  /** 取一遍内「模型窗」（非采样遍、非短窗、非模型尾窗）。
+   *  tail 窗 = Qwen 链末奇数模块（主模型 final norm + lm_head，seg 置标记）——
+   *  不算层结构，耗时归后处理（buildWhole postUs 用同口径末窗）。 */
   function modelWindowsOfPass(seg, pass) {
     var out = [];
     for (var i = pass.winLo; i <= pass.winHi; i++) {
-      if (!seg.windows[i].short) out.push(seg.windows[i]);
+      var w = seg.windows[i];
+      if (!w.short && !w.tail) out.push(w);
     }
     return out;
   }
 
-  /** 遍内模型窗 → 层单位。pair 形态：2 窗/层；single 形态：1 窗/层。
-   * 返回 { units: [{ kind:'pair', w0, w1 } | { kind:'single', w0 }], nPair, nWin, altOk } */
+  /** 遍内模型窗 → 层单位。带 role 的窗（GLM/Qwen 方案）：'single' 独立成层，
+   *  'attn'+'moe' 相邻配对成层，孤窗降级单窗层；无 role（Hc 方案）走奇偶
+   *  交替校验：pair 形态 2 窗/层；single 形态 1 窗/层。
+   *  返回 { units: [{ kind:'pair', w0, w1 } | { kind:'single', w0 }], nPair, nWin, altOk } */
   function unitsOfWindows(ws) {
     var units = [];
-    // 交替校验（pair 形态前提）：相邻窗 kind 应 (attn|moe|?)(moe|attn|?) 相异或未知
     var n = ws.length;
+    if (ws.some(function (w) { return w.role; })) {
+      // GLM 形态感知路径：role 逐窗定形（Dense 单窗层 + DSA+MoE 对窗层可混排）
+      for (var i = 0; i < n; i++) {
+        var w = ws[i];
+        if (w.role === 'attn') {
+          var nxt = i + 1 < n ? ws[i + 1] : null;
+          if (nxt && nxt.role === 'moe') { units.push({ kind: 'pair', w0: w, w1: nxt }); i++; }
+          else units.push({ kind: 'single', w0: w }); // MoE 半层缺失/被剔 → 孤立注意窗
+        } else {
+          // 'single'（Dense 整层）或孤立 'moe' → 单窗层
+          units.push({ kind: 'single', w0: w });
+        }
+      }
+      var nPairR = units.filter(function (u) { return u.kind === 'pair'; }).length;
+      return { units: units, nPair: nPairR, nWin: n, pairForm: nPairR > 0 };
+    }
+    // 交替校验（pair 形态前提）：相邻窗 kind 应 (attn|moe|?)(moe|attn|?) 相异或未知
     var allPair = n % 2 === 0;
     var alt = true;
-    for (var i = 0; i + 1 < n && allPair; i += 2) {
-      var a = ws[i].kind, b = ws[i + 1].kind;
+    for (var i2 = 0; i2 + 1 < n && allPair; i2 += 2) {
+      var a = ws[i2].kind, b = ws[i2 + 1].kind;
       if (a && b && a === b) { alt = false; break; }
     }
     var pairForm = allPair && (alt || ws.every(function (w) { return !w.kind; }));
@@ -64,13 +102,167 @@ function () {
     return { units: units, nPair: pairForm ? units.length : 0, nWin: n, pairForm: pairForm };
   }
 
-  /** 模型匹配（整模型一遍 或 run 的第 k 遍 Σ） */
-  function matchModel(unitCount, models) {
-    // unitCount: 层单位总数（pair 或 single 的层数）
+  /** 模型匹配（整模型一遍 或 run 的第 k 遍 Σ）
+   *  - matchModel(count, models, ffnForm)：仅按层数（run 路径 / 兼容旧调用）；
+   *    ffnForm='moe'|'dense'（run 路径按各 stage 对窗 w1 的 MoE 证据多数表决）可
+   *    跳过后半模块形态矛盾的模型（48 层 Qwen3.5-27B Dense vs 122B MoE）；
+   *  - matchModel(units, models)：数组形态 → 层数 + 单位形态双重校验（whole 路径）。
+   *    声明了 _unitKinds 的模型须形态吻合：GLM5.1 = 3 单窗 Dense + 75 对窗 DSA
+   *    （混合形态逐位置校验）；Qwen3.5 系列 = 全对窗（unitForm:'pair'，实测须全
+   *    对窗）且 denseFFN/moeFFN 模型按对窗 w1 的 MoE 证据算子多数表决（27B Dense
+   *    FFN vs 35B/122B/397B MoE；27B 与 122B 同为 48 层，正靠此区分）。
+   *    未声明形态的模型（DeepSeek 系列）仅按层数命中（兼容整模型单窗/对窗两种实测形态）；
+   *  - matchModel(units, models, ffnForm, { scheme, sem })：整模型未命中且给了
+   *    seg 方案 → PP 前缀分片回退（ppPrefixMatch，单卡 whole 开 PP 场景）。
+   *    命中时 layers 返回整模型层数并附 ppPrefix: { stage, layers, total }。 */
+  function matchModel(unitCount, models, ffnForm, opts) {
+    opts = opts || {};
+    var units = null;
+    if (Array.isArray(unitCount)) { units = unitCount; unitCount = units.length; }
     for (var i = 0; i < models.length; i++) {
-      if (models[i].layers === unitCount) return { model: models[i], layers: unitCount };
+      var m = models[i];
+      if (m.layers !== unitCount) continue;
+      if (opts.scheme && m.chain && m.chain !== opts.scheme) continue; // 链族门控（count/units 两路；MiniMax-M3 与 Qwen3.5-397B 同为 60 层 MoE，仅凭层数+形态会跨族误报）
+      if (ffnForm === 'moe' && m.denseFFN) continue;   // 实测 MoE 证据过半 → 排除 Dense 模型
+      if (ffnForm === 'dense' && m.moeFFN) continue;   // 实测无 MoE 证据 → 排除 MoE 模型
+      if (units && !formMatches(m, units)) continue;
+      return { model: m, layers: unitCount };
+    }
+    // 整模型未命中 → PP 前缀分片回退（仅数组形态 = whole 路径，且需 seg 方案做链族门控）
+    if (units && opts.scheme) {
+      var pp = ppPrefixMatch(units, models, ffnForm, opts);
+      if (pp) return pp;
     }
     return { model: null, layers: unitCount };
+  }
+  /** PP 前缀/末段分片匹配（matchModel 整模型未命中后的回退；单卡 whole 开 PP 场景）：
+   *  单卡 profiling 只含一个 stage 的层。首 stage（pp0）= 整模型前缀：实测
+   *  L ∈ [floor(layers/s)-slack, ceil(layers/s)+slack]（覆盖均分 / 首段多一层两种
+   *  切分 + 按层型配载的不均切分——MiniMax-M3 PP2 = 28+32 ≠ 30+30，slack 取
+   *  splitProfile.ppSlack）且单位形态与模型前 L 层一致 → 命中整模型；
+   *  末 stage（卡内含 ArgMax＝采样头所在）= 整模型后缀：形态与模型末 L 层一致 →
+   *  命中并标记 tail（形态声明的模型方可区分前后缀）。
+   *  候选择优：同一 L 可落多个 (模型, 级数) 容差区（20 层同时在 DeepSeek-Pro 的
+   *  61/3 与 Flash 的 43/2 区内）→ 取 |L − layers/s| 最贴近均分者；同偏差保序，
+   *  后缀候选先入列（末段卡优先尾形态）。
+   *  链族门控：模型声明 chain 时须与 seg.scheme 同族（DeepSeek=hc / GLM=glm /
+   *  Qwen=qwen / MiniMax=mm3）——仅靠层数会跨族误报。中段 stage 不做猜测（无
+   *  ArgMax 时只试前缀；全对窗中段与前缀形态不可区分）。返回
+   *  { model, layers: 整模型层数, ppPrefix: { stage, layers, total, tail? } } 或 null。 */
+  function ppPrefixMatch(units, models, ffnForm, opts) {
+    var L = units.length;
+    if (L <= 0) return null;
+    var sp = (opts.sem && opts.sem.splitProfile) || {};
+    var stages = sp.ppStages || [2, 3, 4, 6, 8, 16];
+    var slack = sp.ppSlack != null ? sp.ppSlack : 2;
+    var best = null; // { dev, model, s, tail }
+    function offer(m, s, tail) {
+      var dev = Math.abs(L - m.layers / s);
+      if (!best || dev < best.dev - 1e-9) best = { dev: dev, model: m, s: s, tail: tail };
+    }
+    for (var i = 0; i < models.length; i++) {
+      var m = models[i];
+      if (!(m.layers > L)) continue;                   // 分片层数必须少于整模型
+      if (m.chain && m.chain !== opts.scheme) continue; // 链族门控
+      if (ffnForm === 'moe' && m.denseFFN) continue;
+      if (ffnForm === 'dense' && m.moeFFN) continue;
+      // 末段（卡内含 ArgMax）且模型声明了形态且末 L 层逐位吻合 → 后缀候选
+      var canTail = !!(opts.tailCard && m._unitKinds && suffixFormMatches(m, units));
+      for (var si = 0; si < stages.length; si++) {
+        var s = stages[si];
+        if (L < Math.floor(m.layers / s) - slack || L > Math.ceil(m.layers / s) + slack) continue;
+        if (canTail) offer(m, s, true);
+        if (prefixFormMatches(m, units)) offer(m, s, false);
+      }
+    }
+    if (!best) return null;
+    return { model: best.model, layers: best.model.layers,
+             ppPrefix: best.tail ? { stage: best.s, layers: L, total: best.model.layers, tail: true }
+                                 : { stage: best.s, layers: L, total: best.model.layers } };
+  }
+  function formMatches(m, units) {
+    var uk = m._unitKinds;
+    if (!uk) return true; // 模型未声明形态 → 仅层数匹配
+    var nS = 0, nP = 0, i;
+    for (i = 0; i < units.length; i++) units[i].kind === 'pair' ? nP++ : nS++;
+    var mS = 0, mP = 0;
+    for (i = 0; i < uk.length; i++) uk[i] === 'single' ? mS++ : mP++;
+    if (mS > 0 && mP > 0) { // 混合形态模型（GLM5.1）
+      if (nS === 0 || nP === 0) return false;      // 齐整形态实测 → 不匹配
+      if (units.length !== uk.length) return false;
+      for (var j = 0; j < uk.length; j++) {
+        if (uk[j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
+      }
+    } else if (mP > 0) { // 全对窗声明（Qwen3.5 系列：每层恒注意+FFN/MoE 对窗）
+      if (nS > 0) return false;                    // 实测含单窗单位 → 不匹配
+      if (!ffnEvidenceOk(m, units)) return false;
+    } else if (mS > 0) { // 全单窗声明 → 实测须全单窗
+      if (nP > 0) return false;
+    }
+    return true;
+  }
+  /** 前缀形态校验（ppPrefixMatch 用）：与 formMatches 同口径，但只校验前 units.length 位
+   *  ——分片是模型的前缀，后段未覆盖不参与。FFN 形态证据同样按分片内的对窗表决。 */
+  function prefixFormMatches(m, units) {
+    var uk = m._unitKinds;
+    if (!uk) return true; // 未声明形态 → 仅层数
+    var nS = 0, nP = 0, i;
+    for (i = 0; i < units.length; i++) units[i].kind === 'pair' ? nP++ : nS++;
+    var mS = 0, mP = 0;
+    for (i = 0; i < uk.length; i++) uk[i] === 'single' ? mS++ : mP++;
+    if (mS > 0 && mP > 0) { // 混合形态（GLM5.1）：前 L 位逐位校验
+      if (units.length > uk.length) return false;
+      for (var j = 0; j < units.length; j++) {
+        if (uk[j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
+      }
+    } else if (mP > 0) { // 全对窗声明：分片须全对窗 + 后半模块形态证据
+      if (nS > 0) return false;
+      if (!ffnEvidenceOk(m, units)) return false;
+    } else if (mS > 0) {
+      if (nP > 0) return false;
+    }
+    return true;
+  }
+  /** 后缀形态校验（ppPrefixMatch 末段分片用）：分片须与模型「末 L 层」逐位一致
+   *  （MiniMax-M3 末段 = 全对窗 SA 层；与任何前缀形态不同）。FFN 形态证据按分片
+   *  内对窗表决（同前缀口径）。 */
+  function suffixFormMatches(m, units) {
+    var uk = m._unitKinds;
+    if (!uk) return true; // 未声明形态 → 仅层数（与前缀不可区分，由前缀路径处理）
+    var L = units.length;
+    if (L > uk.length) return false;
+    for (var j = 0; j < L; j++) {
+      if (uk[uk.length - L + j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
+    }
+    return ffnEvidenceOk(m, units);
+  }
+  /** 对窗 w1 的 MoE 证据表决（Qwen 系 Dense FFN vs MoE 变体判别；整模型/前缀两路复用）：
+   *  seg 置 w.moe（MoeGatingTopK/DispatchFFNCombine…），MoE 声明 → 证据须过半；
+   *  Dense 声明 → 证据须不过半；无 w1（非链方案合成单位）视为无证据。 */
+  function ffnEvidenceOk(m, units) {
+    if (!(m.moeFFN || m.denseFFN)) return true;
+    var ev = 0, wtot = 0;
+    for (var q = 0; q < units.length; q++) {
+      if (!units[q].w1) continue;
+      wtot++;
+      if (units[q].w1.moe) ev++;
+    }
+    if (m.moeFFN && ev * 2 <= wtot) return false;
+    if (m.denseFFN && ev * 2 > wtot) return false;
+    return true;
+  }
+  /** 单位形态摘要文本：'3 单窗+75 对窗'（接受 _unitKinds 字符串数组或 units 对象数组；零计数段省略） */
+  function unitFormText(uk) {
+    if (!uk || !uk.length) return '对窗';
+    var s = 0, p = 0;
+    for (var i = 0; i < uk.length; i++) {
+      var k = typeof uk[i] === 'string' ? uk[i] : uk[i].kind;
+      if (k === 'single') s++; else p++;
+    }
+    var parts = [];
+    if (s) parts.push(s + ' 单窗');
+    if (p) parts.push(p + ' 对窗');
+    return parts.join('+');
   }
 
   /** 连续切分假设：stage 层数 [n1,n2,...] → 每 stage 全局层号范围 [[start,end],...] */
@@ -93,15 +285,21 @@ function () {
       // 携带原 seg.passes 下标：primaryIdx 以 seg.passes 下标为准
       (p.sampling ? samplingPasses : modelPasses).push({ pi: pi, p: p });
     }
-    // primary = 首个「层数匹配的层遍」；无匹配则取首个层遍（unknown）
+    // primary = 首个「层数+形态匹配」的层遍；无匹配则取首个层遍（unknown）；
+    // 整模型未命中时尝试 PP 前缀分片（单卡 whole 开 PP：L = 整模型前 ceil(layers/s) 层）
     var primary = null, primaryIdx = 0, best = null;
-    var layers = null;
+    var layers = null, matched = null, ppPrefix = null;
     for (var qi = 0; qi < modelPasses.length; qi++) {
       var ws = modelWindowsOfPass(seg, modelPasses[qi].p);
       var u = unitsOfWindows(ws);
-      var mm = matchModel(u.units.length, models);
-      if (!layers && mm.model) { // 首个层数匹配的层遍 = primary
+      var mm = matchModel(u.units, models, null, {
+        scheme: seg.scheme, sem: sem,
+        tailCard: (seg.markers.argMaxAll || []).length > 0 // 含采样头 = 末 stage 卡（后缀分片判别用）
+      }); // 数组形态：层数 + 单位形态 + PP 前/末段分片
+      if (!layers && mm.model) { // 首个匹配的层遍 = primary
         primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; layers = mm.model.layers;
+        matched = mm.model;
+        ppPrefix = mm.ppPrefix || null;
         best = u;
         break;
       }
@@ -111,8 +309,16 @@ function () {
       return {
         form: 'whole', mode: 'degraded',
         model: null, layers: 0, confidence: 'weak',
-        warnings: ['无模型层遍（全为采样遍或无层标记）'],
+        // 保留 seg 侧自诊断（标记普查/近似命中提示）——退化视图警告条直接可读缺哪类标记
+        warnings: ['无模型层遍（全为采样遍或无层标记）'].concat(seg.warnings || []),
         summary: { nPass: seg.passes.length }, primary: null,
+        // schema 与分层形态对齐（空集合）：UI/迁移路径按统一字段集读取
+        primaryIdx: 0, passes: [], layerRefs: [],
+        markers: {
+          castN: (seg.markers && seg.markers.cast) ? seg.markers.cast.length : 0,
+          argMaxExactN: (seg.markers && seg.markers.argMaxExact) ? seg.markers.argMaxExact.length : 0,
+          argMaxAllN: (seg.markers && seg.markers.argMaxAll) ? seg.markers.argMaxAll.length : 0
+        },
         ranks: [{
           key: rank.key, dir: rank.dir || null, dp: rank.dp || 0, pp: rank.pp || 0,
           tp: rank.tp || 0, dcp: rank.dcp || 0, ep: rank.ep || 0, rn: rank.rn || 0,
@@ -126,7 +332,27 @@ function () {
     else {
       layers = best.units.length;
       conf = 'unknown';
-      warnings.push('整模型实测层数 ' + layers + '，未命中模型库（可在 models.js 扩展）');
+      // 层数相同但形态不符（如 78 全对窗 ≠ GLM5.1 的 3 单窗+75 对窗）→ 提示差异
+      var sameCnt = [];
+      for (var mi = 0; mi < models.length; mi++) {
+        if (models[mi].layers === layers) {
+          sameCnt.push(models[mi].id + ' 需 ' + unitFormText(models[mi]._unitKinds));
+        }
+      }
+      warnings.push('整模型实测层数 ' + layers + '（' + unitFormText(best.units) +
+        '），未命中模型库（可在 models.js 扩展）' +
+        (sameCnt.length ? '；层数与 ' + sameCnt.join('/') + ' 相同但单位形态不符' : ''));
+    }
+    if (ppPrefix) { // PP 前缀分片命中：单卡只含一个 stage 的层，整模型按推断标注
+      // 末 stage 判别：lm_head/采样头只在末 stage 执行 → 卡内含 ArgMax 即尾部分片
+      // （首/中段 stage 无采样算子；GLM 中后段因前缀形态不符本就不命中）
+      ppPrefix.tail = (seg.markers.argMaxAll || []).length > 0;
+      var covLo = ppPrefix.tail ? (matched.layers - ppPrefix.layers + 1) : 1;
+      var covHi = ppPrefix.tail ? matched.layers : ppPrefix.layers;
+      warnings.push('单卡为 PP ' + (ppPrefix.tail ? '末段' : '') + '分片：仅覆盖 ' + matched.id +
+        ' 层 ' + covLo + '-' + covHi + '（' + (ppPrefix.tail ? '后' : '前') + ' ' + ppPrefix.layers +
+        '/' + matched.layers + ' 层，推断 PP≥' + ppPrefix.stage + ' 级）；统计与层窗仅含该段，' +
+        '架构图淡格为未覆盖层，导入同 run 全部 stage 卡目录可得完整结构');
     }
     // 主模型语义（需求 3.1；seg 时间已归零）。实测锚点均落在层窗外：
     //   Cast 每遍 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
@@ -146,21 +372,39 @@ function () {
         if (argIn[aj].s <= lastW.e && argIn[aj].s >= firstW.s) { anchor = argIn[aj]; break; }
       }
     }
-    // 起始锚点：每 chunk 的 Cast 出现在其层窗起点（整模型首个 Cast 即 primary 的前处理尾）
-    var anchorCast = mk.cast.length ? mk.cast[0] : null;
+    // 起始锚点：Cast 每遍 1 个、位于该遍首窗之前（前处理尾部）——取「首窗之前的
+    // 最后一个 Cast」＝primary 遍的前处理尾（primary 非首遍时 cast[0] 属于更早遍，
+    // 会错记前处理起点；单遍/首遍场景与 cast[0] 等价）
+    var anchorCast = null;
+    for (var ci = 0; ci < mk.cast.length; ci++) {
+      if (mk.cast[ci].s <= firstW.s) anchorCast = mk.cast[ci];
+      else break;
+    }
+    if (!anchorCast && mk.cast.length) anchorCast = mk.cast[0]; // 全部晚于首窗 → 取最早
     var mainStart = anchorCast ? anchorCast.s : firstW.s;
     var mainEnd = anchor ? anchor.e : lastW.e;
     if (anchorCast === null) warnings.push('未找到 Cast 主模型起始锚点，以首窗 HcPre 起点代替');
     if (anchor === null) warnings.push('未找到 ArgMax 结束锚点，以末窗 HcPost 结束代替');
     var modelEnd = mainEnd;
-    // 投机推理 = 主模型结束锚点之后的每个 ArgMax（每多一个计 1 次）
-    var argAfter = argIn.filter(function (a) { return a.s > modelEnd; });
+    // 投机计数上界 = 下一主模型遍起点：多遍文件后续遍的 ArgMax 属各自遍的主采样，
+    // 不得计入本遍投机（MiniMax-M3 decode 多遍：每遍 modelEnd 后至下一遍前恰 4 个）
+    var nextModelS = Infinity;
+    for (var npi = 0; npi < modelPasses.length; npi++) {
+      if (modelPasses[npi].pi > primaryIdx) { nextModelS = modelPasses[npi].p.s; break; }
+    }
+    // 后处理末界 = 主遍末个「模型窗」（短窗/模型尾窗剔除同口径）——Qwen 模型尾
+    // （final norm + lm_head）窗的耗时归后处理，不算层
+    var primWs = modelWindowsOfPass(seg, primary);
+    var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
+    // 投机推理 = 主模型结束锚点之后、下一主模型遍之前的每个 ArgMax（每多一个计 1 次）
+    var argAfter = argIn.filter(function (a) { return a.s > modelEnd && a.s < nextModelS; });
     return {
       form: 'whole',
       mode: 'layered',
       confidence: conf,
-      model: conf === 'exact' ? matchModel(layers, models).model : null,
+      model: conf === 'exact' ? matched : null,
       layers: layers,
+      ppPrefix: ppPrefix,
       warnings: warnings,
       primaryIdx: primaryIdx,
       summary: {
@@ -169,7 +413,7 @@ function () {
         modelStartUs: mainStart,           // 归零时间
         modelEndUs: mainEnd,
         preUs: mainStart,                  // 前处理 = [0, mainStart)
-        postUs: mainEnd - lastW.e,         // 后处理 = (lastW.e, mainEnd]
+        postUs: mainEnd - lastUnitW.e,     // 后处理 = (末个模型窗末, mainEnd]（含模型尾窗耗时）
         specCount: argAfter.length,        // 主遍结束锚点之后的 ArgMax = 投机推理次数
         argMaxTotal: argIn.length
       },
@@ -178,17 +422,18 @@ function () {
         var u = unitsOfWindows(ws);
         var isPrimary = i === primaryIdx;
         return {
-          k: i + 1, sampling: !!p.sampling, isPrimary: isPrimary,
+          k: i + 1, sampling: !!p.sampling, isPrimary: isPrimary, phase: p.phase || null,
           nWin: p.nWin, nShort: p.nShort, s: p.s, e: p.e, d: p.d,
           layerUnits: u.units.length, pairForm: u.pairForm
         };
       }),
-      // UI 树层节点数据源（primary 遍）：层 1..L
+      // UI 树层节点数据源（primary 遍）：层号 = 全局层号（末段分片 j → total-L+j，前缀 1 起）
       layerRefs: (function () {
         var ws = modelWindowsOfPass(seg, primary);
         var u = unitsOfWindows(ws);
+        var off = (ppPrefix && ppPrefix.tail) ? (ppPrefix.total - u.units.length) : 0;
         return u.units.map(function (unit, j) {
-          return { j: j + 1, kind: unit.kind, w0: unit.w0.k, w1: unit.w1 ? unit.w1.k : -1 };
+          return { j: j + 1 + off, kind: unit.kind, w0: unit.w0.k, w1: unit.w1 ? unit.w1.k : -1 };
         });
       })(),
       markers: {
@@ -222,6 +467,7 @@ function () {
     var stages = Array.from(stageMap.values()).sort(function (a, b) { return a.pp - b.pp; });
     // 每 stage 代表卡：mode==='layered' 且层窗最多的 rank 中最小的 rank 号；全 error/noMarkers → 无
     var stageReps = [], stageLayerCounts = [];
+    var evWin = 0, evMoe = 0; // 对窗 w1 MoE 证据累计（Qwen 系 Dense/MoE 同层数变体判别）
     for (var si = 0; si < stages.length; si++) {
       var st = stages[si];
       var reps = st.ranks.filter(function (r) {
@@ -230,18 +476,40 @@ function () {
       var rep = reps[0] || null;
       stageReps.push(rep);
       if (!rep) {
-        warnings.push('pp' + st.pp + ' 无分层标记（可能为纯通信卡），不参与层重建');
+        var wmsg = 'pp' + st.pp + ' 无分层标记（可能为纯通信卡），不参与层重建';
+        // 检出疑似层标记但未成形（算子名与 markers 不符或链不完整）→ 附普查提示
+        var prR = null;
+        for (var pri = 0; pri < st.ranks.length; pri++) {
+          if (st.ranks[pri].seg) { prR = st.ranks[pri].seg; break; }
+        }
+        if (prR && prR.probe) {
+          var prNz = [];
+          if (prR.probe.hc) prNz.push('HcPre/HcPost×' + prR.probe.hc);
+          if (prR.probe.gemma) prNz.push('GemmaRmsNorm×' + prR.probe.gemma);
+          if (prR.probe.norm) prNz.push('RmsNorm×' + prR.probe.norm);
+          if (prR.probe.anb) prNz.push('AddRmsNormBias×' + prR.probe.anb);
+          if (prR.probe.tail) prNz.push('MatmulCommon_MatMulV2×' + prR.probe.tail);
+          if (prNz.length) wmsg += '；检出疑似标记 ' + prNz.join('/') +
+            '（组合不齐或算子名与 js/models.js markers 不符，链未成形）';
+        }
+        warnings.push(wmsg);
         stageLayerCounts.push(0);
         continue;
       }
-      // 该 stage 各层遍的层单位数（剔除采样遍与短窗）
-      var perPass = [];
-      var altStages = rep.seg.passes.map(function (p) {
-        if (p.sampling) return 0;
+      // 该 stage 各层遍的层单位数（剔除采样遍与短窗）；同时累计对窗 w1 的
+      // MoE 证据（非 Qwen 方案窗无 moe 标记 → 恒 0，不影响 DeepSeek/GLM 匹配）
+      var altStages = [], passPhases = [];   // 单位数与遍相位（Prefill/Decode）同序对齐
+      rep.seg.passes.forEach(function (p) {
+        if (p.sampling) return;
         var ws = modelWindowsOfPass(rep.seg, p);
         var u = unitsOfWindows(ws);
-        return u.units.length;
-      }).filter(function (n) { return n > 0; });
+        for (var ui = 0; ui < u.units.length; ui++) {
+          if (!u.units[ui].w1) continue;
+          evWin++;
+          if (u.units[ui].w1.moe) evMoe++;
+        }
+        if (u.units.length > 0) { altStages.push(u.units.length); passPhases.push(p.phase || null); }
+      });
       // 一致性：多数层遍须同单位数
       var tally = Object.create(null);
       for (var t = 0; t < altStages.length; t++) tally[altStages[t]] = (tally[altStages[t]] || 0) + 1;
@@ -252,17 +520,31 @@ function () {
       if (altStages.length && bestC / altStages.length < 0.8) {
         warnings.push('pp' + st.pp + '（' + rep.dir + '）各遍层数不稳定，整模型重建置信降级');
       }
-      perPass = altStages;
       stageLayerCounts.push(bestN);
-      st._perPass = perPass;
+      st._perPass = altStages;
+      st._phases = passPhases;
       st._modalN = bestN;
       st._rep = rep;
     }
     var totalLayers = stageLayerCounts.reduce(function (a, b) { return a + b; }, 0);
-    var mm = matchModel(totalLayers, models);
+    // 链族门控方案：取首个可用代表卡的 seg.scheme（同一 run 各卡同工具链；无分层卡
+    // scheme=null 不过滤 —— DeepSeek 系模型未声明 chain，照常按层数匹配）
+    var runScheme = null;
+    for (var rs = 0; rs < stageReps.length; rs++) {
+      if (stageReps[rs] && stageReps[rs].seg && stageReps[rs].seg.scheme) {
+        runScheme = stageReps[rs].seg.scheme;
+        break;
+      }
+    }
+    // 后半模块形态表决（仅影响声明了 denseFFN/moeFFN 的 Qwen 系模型；无对窗证据
+    // （Hc 方案窗）→ null 不过滤，DeepSeek/GLM 按层数照常匹配）
+    var ffnForm = evWin > 0 && evMoe * 2 > evWin ? 'moe' : (evWin > 0 ? 'dense' : null);
+    var mm = matchModel(totalLayers, models, ffnForm, { scheme: runScheme, sem: sem });
     var conf = mm.model ? 'exact' : 'unknown';
     if (totalLayers === 0) conf = 'weak';
-    // 遍间一致性（weak 判定）：Σ_s perPass[k] 对所有 k 恒等？
+    // 遍间一致性（exact/weak 判定）：Σ_s perPass[k] 对所有 k 恒等？个别遍因 profiler
+    // 丢行层数不完整（实测 MiniMax rank 卡 29 模型遍中 1-2 遍缺 7-16 层）——对齐遍
+    // 占比 ≥80%（与模态层数判定同阈值）时剔除残遍保 exact 仅告警；否则 weak 放弃重建
     var Pmin = Infinity;
     for (var si2 = 0; si2 < stages.length; si2++) {
       var rep2 = stageReps[si2];
@@ -270,17 +552,35 @@ function () {
       Pmin = Math.min(Pmin, stages[si2]._perPass.length);
     }
     if (!isFinite(Pmin)) Pmin = 0;
-    var allConsistent = Pmin > 0;
-    if (allConsistent) {
-      for (var ck = 0; ck < Pmin && allConsistent; ck++) {
+    var badKs = [];
+    if (Pmin > 0) {
+      for (var ck = 0; ck < Pmin; ck++) {
         var sum = 0;
         for (var si3 = 0; si3 < stages.length; si3++) {
           if (!stageReps[si3]) continue;
           sum += stages[si3]._perPass[ck];
         }
-        if (sum !== totalLayers) allConsistent = false;
+        if (sum !== totalLayers) badKs.push(ck);
       }
     }
+    if (badKs.length && Pmin > 0 && badKs.length / Pmin < 0.2) {
+      for (var si4 = 0; si4 < stages.length; si4++) { // 各 stage 同步剔除残遍（保持序号对齐）
+        if (!stageReps[si4]) continue;
+        var keep = [], keepPh = [];
+        for (var ck2 = 0; ck2 < Pmin; ck2++) {
+          if (badKs.indexOf(ck2) >= 0) continue;
+          keep.push(stages[si4]._perPass[ck2]);
+          keepPh.push((stages[si4]._phases || [])[ck2] || null);
+        }
+        stages[si4]._perPass = keep;
+        stages[si4]._phases = keepPh;
+      }
+      warnings.push('层遍中 ' + badKs.length + '/' + Pmin + ' 个遍层数不完整（Σ≠' + totalLayers +
+        '，疑似 profiler 丢行），已剔除不参与层对齐');
+      Pmin -= badKs.length; // 对齐遍数（summary.chunkN/Pmin 用剔除后口径）
+      badKs = [];
+    }
+    var allConsistent = Pmin > 0 && !badKs.length;
     if (!allConsistent) {
       conf = 'weak';
       warnings.push('各 stage 层遍序号无法对齐到恒定层数（Σ_s≠层数或遍数不齐），放弃整模型重建，仅逐卡视图');
@@ -302,8 +602,9 @@ function () {
         layerRange: conf === 'weak' ? [0, 0] : ranges.ranges[so],
         modalLayers: s2._modalN || 0,
         perPass: s2._perPass || [],
+        passPhases: s2._phases || [],   // 各模型遍相位（'prefill'|'decode'|null，与 perPass 同序）
         commOnly: !rp,
-        altKeys: rp ? s2.ranks.filter(function (x) { return x !== rp; })
+        altKeys: rp ? s2.ranks.filter(function (x) { return x !== rep; })
                           .map(function (x) { return { key: x.key, dir: x.dir, mode: x.seg ? x.seg.mode : 'error' }; })
                     : []
       });
@@ -359,6 +660,7 @@ function () {
     if (rec.form === 'run') rec.name = opts.name || null;
     else rec.name = opts.name || (ranks[0] ? ranks[0].dir : null);
     rec.form = opts.form;
+    rec._ver = ENGINE_VER; // 引擎版本戳：旧记录打开时据此触发自动迁移
     return rec;
   }
 
@@ -369,6 +671,9 @@ function () {
     modelWindowsOfPass: modelWindowsOfPass,
     unitsOfWindows: unitsOfWindows,
     matchModel: matchModel,
-    globalRanges: globalRanges
+    ppPrefixMatch: ppPrefixMatch,
+    globalRanges: globalRanges,
+    unitFormText: unitFormText,
+    ENGINE_VER: ENGINE_VER
   };
 });

@@ -10,7 +10,8 @@
  *
  * 错误口径（需求原文）：
  *   - 目录形态不符 / 无 ASCEND_PROFILER_OUTPUT → ERR_MSG.notParsed（UI 提示层使用）
- *   - 有输出但缺 kernel_details.csv → ERR_MSG.noKernelCsv（单 target 致命；run 中该 rank 记 err 容忍）
+ *   - 有输出但无 kernel_detail* 命中（读取层模糊匹配，scanner.pickKernelName）→
+ *     ERR_MSG.noKernelCsv（单 target 致命；run 中该 rank 记 err 容忍）
  */
 (function (root, factory) {
   var api = factory();
@@ -124,11 +125,52 @@ function () {
     try { return await gunzipText(w.blob, w.gz); } catch (e) { return null; }
   }
 
+  /**
+   * remigrate(cfg, deps) —— 引擎语义升级（dataset.ENGINE_VER 变更）后，打开旧数据集时
+   * 用导入时缓存的 CSV blob 重解析并重组装（无需重新授权目录/重新导入）。
+   * cfg: { id, name, form, ranks:[{key,dir,dp,pp,tp,dcp,ep,rn,err?}], models, sem, createdAt? }
+   *      ranks 即旧记录的 rec.ranks 元数据（并行坐标 + 失败原因）。
+   * deps: { store, parseText(text,dir), onSeg?(key, slimSeg) }
+   * 逐 rank：有缓存 → 当前引擎重解析（新 slim 经 onSeg 落盘，刷新精简快照）；
+   * 无缓存/解析失败 → 保留原 err 条目（与导入时同口径容忍）。
+   * 组装沿用 dataset.assemble（自动带上新 ENGINE_VER）；全部 rank 均无可用缓存 →
+   * 返回 null（调用方沿用旧记录并提示重新导入）。
+   */
+  async function remigrate(cfg, deps) {
+    var ranks = [], any = false;
+    for (var i = 0; i < cfg.ranks.length; i++) {
+      var rm = cfg.ranks[i];
+      var e = { key: rm.key, dir: rm.dir, dp: rm.dp || 0, pp: rm.pp || 0, tp: rm.tp || 0,
+                dcp: rm.dcp || 0, ep: rm.ep || 0, rn: rm.rn || 0 };
+      var text = await readCached(deps.store, cfg.id, rm.key);
+      if (text != null) {
+        var pr = await deps.parseText(text, rm.dir);
+        if (!pr.err) {
+          any = true;
+          ranks.push(Object.assign({}, e, { seg: pr.seg }));
+          if (deps.onSeg) { try { await deps.onSeg(rm.key, pr.seg); } catch (se) {} }
+          continue;
+        }
+      }
+      ranks.push(Object.assign({}, e, { err: rm.err || '缓存缺失，无法重解析' }));
+    }
+    if (!any) return null;
+    if (cfg.form !== 'run' && !(ranks[0] && ranks[0].seg)) return null; // whole 唯一 rank 无缓存 → 无法重建
+    var rec = dataset.assemble({
+      form: cfg.form, ranks: ranks, models: cfg.models, sem: cfg.sem, name: cfg.name
+    });
+    rec.id = cfg.id;
+    rec.name = cfg.name;
+    rec.createdAt = cfg.createdAt || Date.now();
+    return { rec: rec };
+  }
+
   return {
     gzipText: gzipText,
     gunzipText: gunzipText,
     run: run,
     readCached: readCached,
+    remigrate: remigrate,
     supportsGzip: function () { return hasGzip; }
   };
 });

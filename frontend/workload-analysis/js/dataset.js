@@ -39,8 +39,13 @@ function () {
    *      算子，GLM/DeepSeek 遍全部无相位）；
    *  6 = MiniMax-M3 模块链（mm3 方案）接入 + 模型匹配链族门控（MiniMax-M3 与
    *      Qwen3.5-397B 同为 60 层 MoE，run/whole 两路按 seg.scheme 隔离，此前跨族
-   *      误报）+ 投机计数上界（多遍文件 specCount 只数到下一主模型遍起点）。 */
-  var ENGINE_VER = 6;
+   *      误报）+ 投机计数上界（多遍文件 specCount 只数到下一主模型遍起点）；
+   *  7 = Qwen3.5-35B MTP 投机步（主链后短链 FA+MoE：GemmaRmsNorm → FIA →
+   *      AddRmsNormBias 为 attention/MoE 界 → 下一 ANB 至 ArgMax 为本步后处理，
+   *      ArgMax 至下一 Gemma 为下一步前处理；窗/遍打 spec/mtp，不计主模型层）；
+   *  8 = Qwen3.5-27B 结构口径：前处理 = Cast~GemmaRmsNorm；层序校验 12×(LA×3+FA×1)；
+   *      后处理 = 链末 AddRmsNormBias~ArgMax（tail 窗起）；LA 窗打 la（ChunkGateDelta/Conv1D）。 */
+  var ENGINE_VER = 8;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -49,16 +54,42 @@ function () {
     return rank;
   }
 
-  /** 取一遍内「模型窗」（非采样遍、非短窗、非模型尾窗）。
+  /** 取一遍内「模型窗」（非采样遍、非短窗、非模型尾窗、非 MTP 投机窗）。
    *  tail 窗 = Qwen 链末奇数模块（主模型 final norm + lm_head，seg 置标记）——
-   *  不算层结构，耗时归后处理（buildWhole postUs 用同口径末窗）。 */
+   *  不算层结构，耗时归后处理（buildWhole postUs 用同口径末窗）。
+   *  spec 窗 = 主模型止后的 FA+MoE 投机步，不计层。 */
   function modelWindowsOfPass(seg, pass) {
     var out = [];
     for (var i = pass.winLo; i <= pass.winHi; i++) {
       var w = seg.windows[i];
-      if (!w.short && !w.tail) out.push(w);
+      if (!w.short && !w.tail && !w.spec) out.push(w);
     }
     return out;
+  }
+
+  /** Qwen MTP 投机步汇总：按 specStep 聚合前处理 / FA / MoE / 后处理耗时。 */
+  function specStepsOf(seg) {
+    var by = {}, order = [];
+    var ws = (seg && seg.windows) || [];
+    for (var i = 0; i < ws.length; i++) {
+      var w = ws[i];
+      if (!w.spec || !w.specStep) continue;
+      var st = by[w.specStep];
+      if (!st) {
+        st = by[w.specStep] = { step: w.specStep, preUs: 0, faUs: 0, moeUs: 0, postUs: 0 };
+        order.push(st);
+      }
+      if (w.specPreS != null && w.specPreE != null) {
+        st.preUs = Math.max(0, w.specPreE - w.specPreS);
+      }
+      if (w.specPost) st.postUs = w.d;
+      else if (w.specPostS != null && w.specPostE != null) {
+        st.postUs = Math.max(0, w.specPostE - w.specPostS);
+      }
+      if (w.role === 'attn' && w.fa && !w.specPost) st.faUs = w.d;
+      else if (w.role === 'moe') st.moeUs = w.d;
+    }
+    return order;
   }
 
   /** 遍内模型窗 → 层单位。带 role 的窗（GLM/Qwen 方案）：'single' 独立成层，
@@ -196,6 +227,7 @@ function () {
     } else if (mP > 0) { // 全对窗声明（Qwen3.5 系列：每层恒注意+FFN/MoE 对窗）
       if (nS > 0) return false;                    // 实测含单窗单位 → 不匹配
       if (!ffnEvidenceOk(m, units)) return false;
+      if (!attnCycleOk(m, units, 0)) return false;
     } else if (mS > 0) { // 全单窗声明 → 实测须全单窗
       if (nP > 0) return false;
     }
@@ -215,9 +247,10 @@ function () {
       for (var j = 0; j < units.length; j++) {
         if (uk[j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
       }
-    } else if (mP > 0) { // 全对窗声明：分片须全对窗 + 后半模块形态证据
+    } else if (mP > 0) { // 全对窗声明：分片须全对窗 + 后半模块形态证据 + 前缀 LA/FA 周期
       if (nS > 0) return false;
       if (!ffnEvidenceOk(m, units)) return false;
+      if (!attnCycleOk(m, units, 0)) return false;
     } else if (mS > 0) {
       if (nP > 0) return false;
     }
@@ -234,7 +267,7 @@ function () {
     for (var j = 0; j < L; j++) {
       if (uk[uk.length - L + j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
     }
-    return ffnEvidenceOk(m, units);
+    return ffnEvidenceOk(m, units) && attnCycleOk(m, units, uk.length - L);
   }
   /** 对窗 w1 的 MoE 证据表决（Qwen 系 Dense FFN vs MoE 变体判别；整模型/前缀两路复用）：
    *  seg 置 w.moe（MoeGatingTopK/DispatchFFNCombine…），MoE 声明 → 证据须过半；
@@ -249,6 +282,31 @@ function () {
     }
     if (m.moeFFN && ev * 2 <= wtot) return false;
     if (m.denseFFN && ev * 2 > wtot) return false;
+    return true;
+  }
+  /** Qwen LA/FA 周期：模型展开表为 LA 的层须 !w0.fa，FA 层须 w0.fa。
+   *  27B = 12×(LA×3+FA×1)；无 LA/FA 层型的模型直接通过。fromIdx = 展开表 0 基偏移
+   *  （整模型/前缀 = 0，PP 末段 = total-L）。 */
+  function attnCycleOk(m, units, fromIdx) {
+    var exp = m._expanded;
+    if (!exp) return true;
+    var need = false, t;
+    for (t = 1; t <= exp.layers; t++) {
+      var ty0 = exp[t] && exp[t].type;
+      if (ty0 === 'LA' || ty0 === 'FA') { need = true; break; }
+    }
+    if (!need) return true;
+    fromIdx = fromIdx || 0;
+    for (var i = 0; i < units.length; i++) {
+      var spec = exp[fromIdx + i + 1];
+      if (!spec) return false;
+      var ty = spec.type;
+      if (ty !== 'LA' && ty !== 'FA') continue;
+      var w0 = units[i].w0;
+      if (!w0) continue;
+      if (ty === 'FA') { if (!w0.fa) return false; }
+      else if (w0.fa) return false;
+    }
     return true;
   }
   /** 单位形态摘要文本：'3 单窗+75 对窗'（接受 _unitKinds 字符串数组或 units 对象数组；零计数段省略） */
@@ -396,8 +454,20 @@ function () {
     // （final norm + lm_head）窗的耗时归后处理，不算层
     var primWs = modelWindowsOfPass(seg, primary);
     var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
+    // Qwen：前处理 = Cast ~ 首层 GemmaRmsNorm；后处理 = 链末 ANB（tail）~ ArgMax。
+    // 其它链保持 [0, Cast) 与 (末模型窗, ArgMax]。
+    var preUs = mainStart;
+    var postLo = lastUnitW.e;
+    if (seg.scheme === 'qwen') {
+      if (anchorCast) preUs = Math.max(0, firstW.s - anchorCast.s);
+      for (var ti = primary.winHi; ti >= primary.winLo; ti--) {
+        var tw = seg.windows[ti];
+        if (tw && tw.tail && !tw.spec) { postLo = tw.s; break; }
+      }
+    }
     // 投机推理 = 主模型结束锚点之后、下一主模型遍之前的每个 ArgMax（每多一个计 1 次）
     var argAfter = argIn.filter(function (a) { return a.s > modelEnd && a.s < nextModelS; });
+    var specSteps = specStepsOf(seg);
     return {
       form: 'whole',
       mode: 'layered',
@@ -412,10 +482,12 @@ function () {
         nSamplingPass: samplingPasses.length,
         modelStartUs: mainStart,           // 归零时间
         modelEndUs: mainEnd,
-        preUs: mainStart,                  // 前处理 = [0, mainStart)
-        postUs: mainEnd - lastUnitW.e,     // 后处理 = (末个模型窗末, mainEnd]（含模型尾窗耗时）
+        preUs: preUs,                      // Qwen = Cast~Gemma；其余 = [0, Cast)
+        postUs: mainEnd - postLo,          // Qwen 有 tail 时从末 ANB 起；否则末模型窗末
         specCount: argAfter.length,        // 主遍结束锚点之后的 ArgMax = 投机推理次数
-        argMaxTotal: argIn.length
+        argMaxTotal: argIn.length,
+        mtpN: specSteps.length,            // FA+MoE 投机步数（结构口径；无则 0）
+        specSteps: specSteps
       },
       passes: seg.passes.map(function (p, i) {
         var ws = modelWindowsOfPass(seg, p);
@@ -423,6 +495,7 @@ function () {
         var isPrimary = i === primaryIdx;
         return {
           k: i + 1, sampling: !!p.sampling, isPrimary: isPrimary, phase: p.phase || null,
+          mtp: !!p.mtp, specStep: p.specStep || 0,
           nWin: p.nWin, nShort: p.nShort, s: p.s, e: p.e, d: p.d,
           layerUnits: u.units.length, pairForm: u.pairForm
         };
@@ -670,6 +743,7 @@ function () {
     buildRun: buildRun,
     modelWindowsOfPass: modelWindowsOfPass,
     unitsOfWindows: unitsOfWindows,
+    specStepsOf: specStepsOf,
     matchModel: matchModel,
     ppPrefixMatch: ppPrefixMatch,
     globalRanges: globalRanges,

@@ -7,8 +7,9 @@
  * 视图模型 vm（由 main.js 构建）：
  *   { id, rec, meta, segs: Map<rankKey, seg> }，seg 为完整解析结果
  *   （含 rows/map/minStart/windows/passes/markers，seg.js parse 输出）。
- * 选中描述 sel：{ rk: 数据来源 rankKey, kind:'file'|'pre'|'post'|'pass'|'layer',
- *                 passIdx, w0, w1, st? }（st = stage 下标，run 显示用）
+ * 选中描述 sel：{ rk: 数据来源 rankKey, kind:'file'|'pre'|'post'|'pass'|'layer'|'span',
+ *                 passIdx, w0, w1, st?, t0?, t1?, spec?, specStep? }
+ *   span = MTP 前/后处理间隙（无独立窗，用 t0/t1 直接定条带范围）。
  * run 下 pass/layer 经「第 k 个模型遍」换算到该卡 seg.passes 下标。
  */
 (function (root, factory) {
@@ -311,13 +312,83 @@ function () {
     for (var i = 0; i < seg.passes.length; i++) if (!seg.passes[i].sampling) out.push(i);
     return out;
   }
-  function passWindowsOf(seg, pass) { // 模型窗（短窗/模型尾窗剔除，与 dataset.modelWindowsOfPass 同口径）
+  function passWindowsOf(seg, pass) { // 模型窗（短窗/模型尾窗/MTP 投机窗剔除，与 dataset.modelWindowsOfPass 同口径）
     var out = [];
     for (var i = pass.winLo; i <= pass.winHi; i++) {
       var w = seg.windows[i];
-      if (!w.short && !w.tail) out.push(w);
+      if (!w.short && !w.tail && !w.spec) out.push(w);
     }
     return out;
+  }
+  function passIsMtp(p, seg) {
+    if (p && p.mtp) return true;
+    if (!p || !seg || p.winLo == null) return false;
+    for (var i = p.winLo; i <= p.winHi; i++) {
+      if (seg.windows[i] && seg.windows[i].spec) return true;
+    }
+    return false;
+  }
+  /** MTP 投机步树节点：前处理 / FA 全注意 / MoE / 后处理 */
+  function mtpPassNode(seg, p, pi, rk) {
+    var step = p.specStep || 0;
+    var faW = null, moeW = null, postW = null, pre = null, postSpan = null;
+    for (var w = p.winLo; w <= p.winHi; w++) {
+      var ww = seg.windows[w];
+      if (!ww) continue;
+      if (ww.specPreS != null && ww.specPreE != null && ww.specPreE > ww.specPreS) {
+        pre = { s: ww.specPreS, e: ww.specPreE };
+      }
+      if (ww.specPost) postW = ww;
+      else if (ww.specPostS != null && ww.specPostE != null && ww.specPostE > ww.specPostS) {
+        postSpan = { s: ww.specPostS, e: ww.specPostE };
+      }
+      if (ww.role === 'attn' && ww.fa && !ww.specPost) faW = ww;
+      else if (ww.role === 'moe') moeW = ww;
+      if (ww.specStep) step = ww.specStep;
+    }
+    var kids = [];
+    if (pre) kids.push({
+      label: '前处理', sub: U.fmtUs(pre.e - pre.s),
+      sel: { rk: rk, kind: 'span', t0: pre.s, t1: pre.e, passIdx: pi, spec: 'pre', specStep: step },
+      bw: catColor('cast')
+    });
+    if (faW) kids.push({
+      label: 'FA 全注意', sub: U.fmtUs(faW.e - faW.s),
+      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: faW.k, w1: null, spec: 'fa', specStep: step },
+      bw: catColor('FA')
+    });
+    if (moeW) kids.push({
+      label: 'MoE', sub: U.fmtUs(moeW.e - moeW.s),
+      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: moeW.k, w1: null, spec: 'moe', specStep: step },
+      bw: catColor('MoE')
+    });
+    if (postW) kids.push({
+      label: '后处理', sub: U.fmtUs(postW.e - postW.s),
+      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: postW.k, w1: null, spec: 'post', specStep: step },
+      bw: catColor('argmax')
+    });
+    else if (postSpan) kids.push({
+      label: '后处理', sub: U.fmtUs(postSpan.e - postSpan.s),
+      sel: { rk: rk, kind: 'span', t0: postSpan.s, t1: postSpan.e, passIdx: pi, spec: 'post', specStep: step },
+      bw: catColor('argmax')
+    });
+    return {
+      label: '投机步 ' + step,
+      sub: 'FA+MoE · ' + U.fmtUs(p.d),
+      tag: 'MTP',
+      closed: true,
+      children: kids,
+      sel: { rk: rk, kind: 'pass', passIdx: pi, spec: 'mtp', specStep: step },
+      bw: catColor('argmax')
+    };
+  }
+  function mtpGroupNode(nodes) {
+    if (!nodes.length) return null;
+    return {
+      label: '投机推理（MTP×' + nodes.length + ' · FA+MoE）',
+      rowCls: 't1',
+      children: nodes
+    };
   }
   /* ---------------- 遍相位（Prefill/Decode）标签 ----------------
    * seg 按算子名证据给遍置 phase（models.js phaseHints 可配）；UI 相位内 1 起编号
@@ -366,12 +437,17 @@ function () {
 
   /* 选中描述对应 (seg, pass, unit, t0, t1)。sel.kind:
    *   file: 全文件；pre/post: 前/后处理时间带；
-   *   pass: 该遍 [p.s, p.e]；layer: 该层窗口对。 */
+   *   pass: 该遍 [p.s, p.e]；layer: 该层窗口对；span: 显式 [t0, t1]（MTP 前/后处理间隙）。 */
   function resolveSel(vm, sel, seg) {
     var out = { seg: seg, t0: null, t1: null, passIdx: -1, unit: null };
     if (!seg) return out;
     var rk = sel.rk;
     if (sel.kind === 'file') { out.t0 = -Infinity; out.t1 = Infinity; return out; }
+    if (sel.kind === 'span' && sel.t0 != null && sel.t1 != null) {
+      out.t0 = sel.t0; out.t1 = sel.t1;
+      out.passIdx = sel.passIdx != null ? sel.passIdx : -1;
+      return out;
+    }
     var primaryIdx = 0;
     if (vm.rec.form === 'whole') {
       primaryIdx = vm.rec.primaryIdx || 0;
@@ -380,10 +456,26 @@ function () {
       if (sel.kind === 'pre') {
         var first = prim && seg.windows[prim.winLo];
         out.t0 = 0; out.t1 = first ? first.s : 0;
+        if (seg.scheme === 'qwen' && first) {
+          var casts = (seg.markers && seg.markers.cast) || [];
+          var cs = null;
+          for (var ci = 0; ci < casts.length; ci++) {
+            if (casts[ci].s <= first.s) cs = casts[ci];
+            else break;
+          }
+          out.t0 = cs ? cs.s : 0;
+          out.t1 = first.s;
+        }
       } else if (sel.kind === 'post') {
         var lastW = ws.length ? ws[ws.length - 1] : null;
         out.t0 = lastW ? lastW.e : 0;
         out.t1 = vm.rec.summary ? vm.rec.summary.modelEndUs : (lastW ? lastW.e : 0);
+        if (seg.scheme === 'qwen' && prim) {
+          for (var ti = prim.winHi; ti >= prim.winLo; ti--) {
+            var tw = seg.windows[ti];
+            if (tw && tw.tail && !tw.spec) { out.t0 = tw.s; break; }
+          }
+        }
       }
     }
     if (sel.kind === 'pass' || sel.kind === 'layer') {
@@ -436,7 +528,8 @@ function () {
       if (s.modelStartUs != null) kv(bar, '主模型', U.fmtUs(s.modelEndUs - s.modelStartUs));
       if (s.preUs != null) kv(bar, '前处理', U.fmtUs(s.preUs));
       if (s.postUs != null) kv(bar, '后处理', U.fmtUs(s.postUs));
-      if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
+      if (s.mtpN > 0) kv(bar, '投机推理', 'MTP×' + s.mtpN + '（FA+MoE）');
+      else if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
       // 退化 whole（无层标记）记录 passes 为空集合（老缓存可能缺字段——判空防崩）
       var ps = rec.passes || [];
       kv(bar, '主遍', String(ps.length ? (rec.primaryIdx + 1) : 0) + '/' + ps.length);
@@ -542,7 +635,9 @@ function () {
   }
   function sameSel(a, b) {
     return a && b && a.kind === b.kind && a.rk === b.rk && a.passIdx === b.passIdx
-      && a.w0 === b.w0 && a.w1 === b.w1;
+      && a.w0 === b.w0 && a.w1 === b.w1
+      && a.t0 === b.t0 && a.t1 === b.t1
+      && a.spec === b.spec && a.specStep === b.specStep;
   }
 
   /** whole：逐遍 → 层单位叶子 + 前/后处理叶 */
@@ -581,7 +676,7 @@ function () {
     for (var qi = 0; qi < seg.passes.length; qi++) {
       if (!seg.passes[qi].sampling && seg.passes[qi].phase) nPhased++;
     }
-    var bPre = [], bDec = [], bRest = [];
+    var bPre = [], bDec = [], bRest = [], bMtp = [];
     var cPre = 0, cDec = 0;
     for (var pi = 0; pi < seg.passes.length; pi++) {
       var p = seg.passes[pi];
@@ -606,8 +701,14 @@ function () {
         children: [],
         sel: { rk: rk, kind: 'pass', passIdx: pi }
       };
+      if (passIsMtp(p, seg)) {
+        var mtpNode = mtpPassNode(seg, p, pi, rk);
+        bMtp.push(mtpNode);
+        per.push(mtpNode);
+        continue;
+      }
       if (p.sampling) {
-        // 采样窗逐窗列出
+        // 采样窗逐窗列出（未打 MTP 标的草稿链 / 其它采样）
         for (var w = p.winLo; w <= p.winHi; w++) {
           var ww = seg.windows[w];
           var wNode = {
@@ -653,19 +754,27 @@ function () {
       else bRest.push(pNode);
       per.push(pNode);
     }
-    // 分组渲染：含相位证据 → Prefill / Decode / 采样·未标注 三组（仅渲染存在的组；
-    // 组内保持时序）；否则平铺（旧配置/未知链零改动）
+    // 分组渲染：含相位证据 → Prefill / Decode / MTP 投机 / 采样·未标注（仅渲染存在的组；
+    // 组内保持时序）；否则平铺（旧配置/未知链零改动），MTP 步抽成独立组以免混入层格。
+    var mtpGrp = mtpGroupNode(bMtp);
     if (nPhased) {
       var groups = [];
       if (bPre.length) groups.push({
         label: 'Prefill（' + bPre.length + ' 遍 · 分块预填充）', rowCls: 't1', children: bPre });
       if (bDec.length) groups.push({
         label: 'Decode（' + bDec.length + ' 遍 · 自回归解码）', rowCls: 't1', children: bDec });
+      if (mtpGrp) groups.push(mtpGrp);
       if (bRest.length) groups.push({
         label: '采样 / 未标注（' + bRest.length + ' 遍）', rowCls: 't1', closed: true, children: bRest });
       root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: groups });
     } else {
-      root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: per });
+      var flat = [];
+      per.forEach(function (n) {
+        if (n.tag === 'MTP') return; // 抽到 MTP 组，避免与主层平铺混排
+        flat.push(n);
+      });
+      if (mtpGrp) flat.push(mtpGrp);
+      root.push({ label: '遍序列（' + seg.passes.length + '）', rowCls: 't1', children: flat });
     }
     return root;
   }
@@ -805,6 +914,14 @@ function () {
         } else {
           kRest.forEach(function (kn) { sNode.children.push(kn); });
         }
+        var mtpRun = [];
+        for (var spi = 0; spi < seg.passes.length; spi++) {
+          if (passIsMtp(seg.passes[spi], seg)) {
+            mtpRun.push(mtpPassNode(seg, seg.passes[spi], spi, st.repKey));
+          }
+        }
+        var mtpRunGrp = mtpGroupNode(mtpRun);
+        if (mtpRunGrp) sNode.children.push(mtpRunGrp);
       } else {
         sNode.children.push({ label: '（该卡解析无层标记）', subWarn: true });
       }
@@ -1245,7 +1362,13 @@ function () {
       });
       mb.appendChild(tr);
       if (!p.whole && p.chunks && p.chunks.length > 1) mb.appendChild(chunkSection(p));
-      if (p.specN) mb.appendChild(h('div', 'mb-loading', '主遍结束锚后投机推理 ×' + p.specN + '（未计入占比）'));
+      if (p.specN) {
+        var mtpN = rec.summary && rec.summary.mtpN;
+        var specTxt = mtpN
+          ? ('投机推理 MTP×' + mtpN + '（FA+MoE，未计入占比）')
+          : ('主遍结束锚后投机推理 ×' + p.specN + '（未计入占比）');
+        mb.appendChild(h('div', 'mb-loading', specTxt));
+      }
       return;
     }
     mb.appendChild(mh);
@@ -1472,6 +1595,41 @@ function () {
       }
       kernRects.push({ x0: xx, x1: xx + ww, y: yy, h: rowH - 2, k: k });
     });
+    // MTP 投机步区间：整文件/跨步视图下铺一层标记，避免 FA 色块被当成主模型层
+    if (seg.windows && sel && sel.kind !== 'span') {
+      var mtpCol = catColor('argmax');
+      var seenStep = {};
+      for (var wi = 0; wi < seg.windows.length; wi++) {
+        var sw = seg.windows[wi];
+        if (!sw.spec || !sw.specStep || seenStep[sw.specStep]) continue;
+        seenStep[sw.specStep] = true;
+        var ms = sw.specPreS != null ? sw.specPreS : sw.s;
+        var me = sw.e;
+        for (var wj = wi; wj < seg.windows.length; wj++) {
+          var sw2 = seg.windows[wj];
+          if (sw2.specStep !== sw.specStep) break;
+          me = Math.max(me, sw2.e);
+          if (sw2.specPostE != null) me = Math.max(me, sw2.specPostE);
+        }
+        if (me <= t0 || ms >= t1) continue;
+        var ox = x0(Math.max(ms, t0));
+        var o1 = x0(Math.min(me, t1));
+        var ow = Math.max(2, o1 - ox);
+        cx.globalAlpha = 0.12;
+        cx.fillStyle = mtpCol;
+        cx.fillRect(ox, 0, ow, Hpx);
+        cx.globalAlpha = 1;
+        cx.strokeStyle = mtpCol;
+        cx.lineWidth = 1;
+        cx.strokeRect(ox + 0.5, 0.5, ow - 1, Math.max(2, Hpx - 1));
+        if (ow >= 36) {
+          cx.fillStyle = mtpCol;
+          cx.font = '10px sans-serif';
+          cx.textAlign = 'left';
+          cx.fillText('MTP ' + sw.specStep, ox + 3, 11);
+        }
+      }
+    }
     // 空态
     if (!kerns.length) {
       cx.fillStyle = themeColor('canvas-muted', 'rgba(140,160,180,.5)');
@@ -1527,17 +1685,25 @@ function () {
     if (sel.kind === 'file') return base + '整份文件';
     if (sel.kind === 'pre') return base + '前处理段';
     if (sel.kind === 'post') return base + '后处理段（至投机锚）';
+    if (sel.kind === 'span') {
+      var part = sel.spec === 'pre' ? '前处理' : sel.spec === 'post' ? '后处理' : '区间';
+      return base + (sel.specStep ? ('投机步 ' + sel.specStep + ' · ') : '') + part;
+    }
     var pi = sel.passIdx != null ? sel.passIdx : 0;
     var label;
     if (rec.form === 'whole') {
       var rps = rec.passes || [];
       var rp = rps[pi];
       var isSampling = rp && rp.sampling;
-      // 「遍 N」（主遍另见结构树「主模型」标注）；附相位标签（Prefill/Decode）
-      label = base + '遍 ' + (pi + 1) + (isSampling ? ' · 采样' : '');
-      if (rp && rp.phase) {
-        var phW = phaseTagOf(rp.phase, phaseSeqOf(rps)[pi]);
-        if (phW) label += ' · ' + phW;
+      if (rp && (rp.mtp || sel.spec === 'mtp' || sel.specStep)) {
+        label = base + '投机步 ' + (sel.specStep || rp.specStep || '');
+      } else {
+        // 「遍 N」（主遍另见结构树「主模型」标注）；附相位标签（Prefill/Decode）
+        label = base + '遍 ' + (pi + 1) + (isSampling ? ' · 采样' : '');
+        if (rp && rp.phase) {
+          var phW = phaseTagOf(rp.phase, phaseSeqOf(rps)[pi]);
+          if (phW) label += ' · ' + phW;
+        }
       }
     } else {
       // run：chunk 节点相位化标签（Prefill 1 / Decode 2…，无相位回退 chunk N）；
@@ -1559,6 +1725,9 @@ function () {
     }
     if (sel.kind === 'pass') return label;
     if (sel.kind === 'layer') {
+      if (sel.spec === 'fa') return label + ' · FA 全注意';
+      if (sel.spec === 'moe') return label + ' · MoE';
+      if (sel.spec === 'post') return label + ' · 后处理';
       var j = sel.layerJ != null ? sel.layerJ : ((sel.w0 != null && sel.w1 != null) ? '对' : sel.w0 + 1);
       var ltxt = label + ' · 层 ' + j;
       if (sel.phase) { // 阶段子行：附层型专属注意阶段名（如 LinearAttention）/ FFN·MoE 阶段
@@ -2108,6 +2277,9 @@ function () {
     el.appendChild(legendItem('通信', 'c-comm'));
     el.appendChild(legendItem('Cast 前处理', 'c-cast'));
     el.appendChild(legendItem('ArgMax 投机', 'c-arg'));
+    if (vm && vm.rec && vm.rec.summary && vm.rec.summary.mtpN) {
+      el.appendChild(legendItem('MTP 投机（FA+MoE）', 'c-arg'));
+    }
     if (anySchemeHc()) el.appendChild(legendItem('Hc 标记', 'c-mark'));
     el.appendChild(legendItem('其他', 'c-other'));
   }

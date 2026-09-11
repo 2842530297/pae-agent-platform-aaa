@@ -133,6 +133,22 @@ function () {
     var q = qwenCfg(sem);
     return !!q && nm.indexOf(q.faHint.value) >= 0;
   }
+  function isQwenLaName(nm, sem) { // GDN 线性注意：ChunkGateDelta/CausalConv1D/GdnUpdate
+    var q = qwenCfg(sem);
+    if (!q || !q.laHints) return false;
+    for (var i = 0; i < q.laHints.length; i++) {
+      if (nm.indexOf(q.laHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function isQwenFfnName(nm, sem) { // Dense FFN：SwiGLU / MatMulV2
+    var q = qwenCfg(sem);
+    if (!q || !q.ffnHints) return false;
+    for (var i = 0; i < q.ffnHints.length; i++) {
+      if (nm.indexOf(q.ffnHints[i]) >= 0) return true;
+    }
+    return false;
+  }
   function isQwenMoeHintName(nm, sem) { // MoE 证据算子（MoeGatingTopK/Unpermute/Dispatch/Combine/MegaMoE）
     var q = qwenCfg(sem);
     if (!q || !q.moeHints) return false;
@@ -177,7 +193,8 @@ function () {
   var KIND_HINTS = {
     attn: ['sparseattn', 'flashattention', 'fmha', 'pagedattention', 'attention',
            'transposebatchmatmul', 'compressor', 'partialrotary', 'mladecode',
-           'rotary', 'c4attention', 'lightningindexer', 'sparseflashattention'],
+           'rotary', 'c4attention', 'lightningindexer', 'sparseflashattention',
+           'fusedinferattention', 'chunkgate', 'gateddelta', 'causalconv1d', 'gdnupdate'],
     moe:  ['megamoe', 'moegating', 'experts', 'dequantswiglu', 'groupedmatmulswiglu',
            'gatedffn', 'ffnexperts', 'moegatingtopk', 'dispatchffncombine']
   };
@@ -385,23 +402,15 @@ function () {
 
   /* ---------- Qwen 算子链状态机（模块边界切窗） ----------
    * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
-   * 产窗规则（对齐 Qwen3.5-27B kernel_details.csv 实测语义）：
-   *   链起点 = GemmaRmsNorm（主模型首层；主模型止后的投机草模型首层同式）；
-   *   模块边界 = AddRmsNormBias：相邻边界之间为一个模块，注意模块（GDN 线性注意 /
-   *     GQA 全注意）与 FFN/MoE 模块严格交替 → 每层 = 对窗（role='attn'/'moe'）；
-   *   模块终点 = 边界算子前一行的 Start+Duration（前序行结束时刻的最大值，
-   *     不越过下一边界起点）——AddRmsNormBias 归下一模块首算子；
-   *   fa 标记 = 注意模块内出现 FusedInferAttentionScore → GQA（全注意），
-   *     否则 GDN（线性注意）；
-   *   moe 标记 = 模块内出现 MoE 证据算子（MoeGatingTopK/MoeTokenUnpermute/
-   *     DispatchFFNCombine/Dispatch/Combine/MegaMoE）→ 该模块为 MoE（区分 27B 的
-   *     Dense FFN 后半模块与 35B/122B/397B 的 MoE，dataset.matchModel 按此表决）；
-   *   ArgMaxV2 = 断链（主模型止 / 一次投机推理止），其后新链首窗置 brk（硬断遍，
-   *     保证投机链独立成遍，不受间隙阈值影响）。
-   *   tail 标记 = 链收尾时模块数为奇数（≥3）：链以 attn 起、层恒 attn+moe 成对 →
-   *     奇数 ⟺ 链末模块无配对（交替后仍 attn）＝主模型 final norm 的 AddRmsNormBias
-   *     开出的**模型尾**（final norm + lm_head），非层结构 → 置 tail，不计层单位
-   *     （modelWindowsOfPass 剔除，耗时归后处理）。平衡链（偶数模块）不受影响。 */
+   * 产窗规则（对齐 Qwen3.5-27B kernel_details.csv）：
+   *   前处理 = Cast ~ 链首 GemmaRmsNorm（dataset 口径）；
+   *   链起点 = GemmaRmsNorm（仅第 1 层注意；层 2 起注意以 AddRmsNormBias 起）；
+   *   模块边界 = AddRmsNormBias：注意（GDN LA / GQA FA）与 FFN/MoE 严格交替；
+   *   周期 = [LA×3 + FA×1]，27B 重复 12 次；FA = 窗内 FusedInferAttentionScore；
+   *   LA = 窗内 ChunkGateDelta/ChunkGatedDelta + Conv1D/CausalConv1D（la 标记）；
+   *   FFN = 窗内 SwiGLU/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；
+   *   后处理 = 链末奇数模块 AddRmsNormBias ~ ArgMaxV2（tail，不计层）；
+   *   ArgMaxV2 断链；35B MTP 短链 FA+MoE 打 spec（见下）。 */
   function qwenChainWindows(rowN, rowS, rowD, sem, warnings) {
     var wins = [];
     var chain = false;      // 处于一条 GemmaRmsNorm 起的链（主模型 / 投机链）
@@ -409,18 +418,56 @@ function () {
     var lastRole = null;    // 链内上一模块角色（交替依据）
     var pendingBrk = false; // ArgMax 之后的新链首窗硬断遍
     var chainWin0 = 0;      // 当前链首窗下标（奇偶计数判模型尾）
+    var sawMain = false;    // 已收过长于 MTP 草稿的主模型链
+    var specStep = 0;       // FA+MoE 投机步序号（1 起）
+    var lastArgE = null;    // 上一 ArgMax 结束（下一步前处理起点）
     function closeAt(endVal, riEnd) {
       if (!cur) return;
       var e = Math.min(cur.maxE, endVal); // 不越过下一模块起点
       if (e < cur.s) e = cur.s;
       wins.push({ k: wins.length, s: cur.s, e: e, d: e - cur.s, short: false,
-                  kind: null, role: cur.role, fa: !!cur.fa, moe: !!cur.moe, brk: !!cur.brk,
+                  kind: null, role: cur.role, fa: !!cur.fa, moe: !!cur.moe,
+                  la: !!cur.la, ffn: !!cur.ffn, brk: !!cur.brk,
                   preIdx: cur.ri, postIdx: riEnd });
       cur = null;
     }
     function closeChainTail() { // 链收尾奇偶判定（见上注）：奇数链末模块 = 模型尾
       var nChain = wins.length - chainWin0;
       if (nChain >= 3 && (nChain % 2) === 1) wins[wins.length - 1].tail = true;
+    }
+    function finishQwenChain(argS, argE) {
+      var lo = chainWin0, hi = wins.length - 1;
+      if (hi < lo) return;
+      var n = hi - lo + 1;
+      var w0 = wins[lo], w1 = n >= 2 ? wins[lo + 1] : null;
+      var looksMtp = sawMain && w0 && w0.role === 'attn' && w0.fa && w1 && w1.role === 'moe' && n <= 3;
+      if (looksMtp) {
+        specStep++;
+        for (var i = lo; i <= hi; i++) {
+          wins[i].spec = true;
+          wins[i].specStep = specStep;
+          wins[i].short = true;
+        }
+        if (lastArgE != null && w0.s > lastArgE) {
+          w0.specPreS = lastArgE;
+          w0.specPreE = w0.s;
+        }
+        if (n >= 3) {
+          wins[hi].specPost = true;
+          wins[hi].tail = true;
+          // 后处理含本步 ArgMax（ANB → ArgMax）；下一步前处理从 ArgMax 结束起
+          if (argE != null && argE > wins[hi].e) {
+            wins[hi].e = argE;
+            wins[hi].d = wins[hi].e - wins[hi].s;
+          }
+        } else if (argS != null && w1 && w1.e < (argE != null ? argE : argS)) {
+          w1.specPostS = w1.e;
+          w1.specPostE = argE != null ? argE : argS;
+        }
+      } else {
+        if (n >= 4) sawMain = true;
+        closeChainTail();
+      }
     }
     for (var ri = 1; ri < rowN.length; ri++) {
       var nm = rowN[ri];
@@ -430,24 +477,27 @@ function () {
         if (cur) closeAt(s, ri);
         if (!chain) chainWin0 = wins.length;    // 新链首窗（链内 Gemma 容错不重置）
         chain = true; lastRole = 'attn';
-        cur = { s: s, ri: ri, role: 'attn', maxE: e, fa: false, moe: false, brk: pendingBrk };
+        cur = { s: s, ri: ri, role: 'attn', maxE: e, fa: false, moe: false, la: false, ffn: false, brk: pendingBrk };
         pendingBrk = false;
       } else if (chain && isQwenAnbName(nm, sem)) {  // 模块边界：注意/FFN(MoE)交替
         if (cur) closeAt(s, ri);
         var role = lastRole === 'attn' ? 'moe' : 'attn';
         lastRole = role;
-        cur = { s: s, ri: ri, role: role, maxE: e, fa: false, moe: false, brk: false };
+        cur = { s: s, ri: ri, role: role, maxE: e, fa: false, moe: false, la: false, ffn: false, brk: false };
       } else if (chain && isQwenFaName(nm, sem)) {   // FIA → 当前注意模块为 GQA
         if (cur) { cur.fa = true; if (e > cur.maxE) cur.maxE = e; }
       } else if (chain && isMainEndName(nm, sem)) {  // ArgMaxV2 → 断链
-        if (cur) { closeAt(s, ri); closeChainTail(); } // 末模块止于 ArgMax 前一算子结束
+        if (cur) { closeAt(s, ri); finishQwenChain(s, e); } // 末模块止于 ArgMax 前；MTP 后再纳入 ArgMax
         chain = false; pendingBrk = true;
+        lastArgE = e;
       } else if (cur) {                              // 模块内普通算子：推进结束时刻
-        if (isQwenMoeHintName(nm, sem)) cur.moe = true; // MoE 证据算子 → 窗标记
+        if (isQwenMoeHintName(nm, sem)) cur.moe = true;
+        if (isQwenLaName(nm, sem)) cur.la = true;
+        if (isQwenFfnName(nm, sem)) cur.ffn = true;
         if (e > cur.maxE) cur.maxE = e;
       }
     }
-    if (cur) { closeAt(cur.maxE, cur.ri); closeChainTail(); } // 文件末模块兜底（含奇偶尾判定）
+    if (cur) { closeAt(cur.maxE, cur.ri); finishQwenChain(null, null); } // 文件末模块兜底
     if (wins.length && wins.every(function (w) { return w.role === 'attn'; })) {
       warnings.push('Qwen 模块边界 AddRmsNormBias 缺失，注意模块未配对 FFN');
     }
@@ -883,6 +933,26 @@ function () {
         }
       }
 
+      // Qwen3.5-35B MTP：主链之后的短链 FA+MoE 窗已打 spec。整遍窗均 spec →
+      // 强制采样遍（时长兜底对 FA+MoE 投机步可能不敏），并透出步号供 UI 分组。
+      if (scheme === 'qwen') {
+        for (var piQ = 0; piQ < passes.length; piQ++) {
+          var nSpec = 0, nAll = 0, stepQ = 0;
+          for (var wlQ = passes[piQ].winLo; wlQ <= passes[piQ].winHi; wlQ++) {
+            nAll++;
+            if (wins[wlQ].spec) { nSpec++; stepQ = wins[wlQ].specStep || stepQ; }
+          }
+          if (nAll && nSpec === nAll) {
+            passes[piQ].sampling = true;
+            passes[piQ].mtp = true;
+            passes[piQ].specStep = stepQ;
+            for (var wlQs = passes[piQ].winLo; wlQs <= passes[piQ].winHi; wlQs++) {
+              wins[wlQs].short = true;
+            }
+          }
+        }
+      }
+
       // --- 遍相位（Prefill/Decode）：按遍内算子名证据判定（models.js phaseHints 可配）---
       // prefill 证据（如 GDN 分块扫描 Chunk*）优先于 decode：vLLM chunked prefill
       // 迭代可同时携带 decode token（Chunk*+Recurrent* 并存，实测归 Prefill）；
@@ -952,6 +1022,8 @@ function () {
     isQwenGemmaName: isQwenGemmaName,
     isQwenAnbName: isQwenAnbName,
     isQwenFaName: isQwenFaName,
+    isQwenLaName: isQwenLaName,
+    isQwenFfnName: isQwenFfnName,
     isQwenMoeHintName: isQwenMoeHintName,
     windowKindHint: windowKindHint,
     phaseOfPass: phaseOfPass,

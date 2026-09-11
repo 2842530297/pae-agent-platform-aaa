@@ -47,12 +47,18 @@ function slimSeg(seg) {
     warnings: seg.warnings || [],
     windows: seg.windows.map(function (w) {
       return { k: w.k, s: w.s, e: w.e, d: w.d, short: w.short, kind: w.kind || null,
-               role: w.role || null, moe: !!w.moe, fa: !!w.fa, brk: !!w.brk, tail: !!w.tail };
+               role: w.role || null, moe: !!w.moe, fa: !!w.fa, la: !!w.la, ffn: !!w.ffn,
+               brk: !!w.brk, tail: !!w.tail,
+               spec: !!w.spec, specStep: w.specStep || 0, specPost: !!w.specPost,
+               specPreS: w.specPreS != null ? w.specPreS : null,
+               specPreE: w.specPreE != null ? w.specPreE : null,
+               specPostS: w.specPostS != null ? w.specPostS : null,
+               specPostE: w.specPostE != null ? w.specPostE : null };
     }),
     passes: seg.passes.map(function (p) {
       return { k: p.k, s: p.s, e: p.e, d: p.d, nWin: p.nWin, nShort: p.nShort,
                sampling: !!p.sampling, winLo: p.winLo, winHi: p.winHi,
-               phase: p.phase || null };
+               phase: p.phase || null, mtp: !!p.mtp, specStep: p.specStep || 0 };
     }),
     markers: {
       cast: seg.markers.cast.map(function (m) { return { s: m.s, e: m.e }; }),

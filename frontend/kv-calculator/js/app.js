@@ -518,18 +518,10 @@
   function applyProfiling(msg) { return applyData(msg); }
 
   function initMisc() {
+    // 主题无页内切换:嵌入态由壳下发(iframe 初始 ?theme= 参数 + pae-theme 消息),
+    // 独立打开走 data-theme="auto" 跟随系统
     const qTheme = new URLSearchParams(location.search).get("theme");
     if (qTheme === "light" || qTheme === "dark") document.body.dataset.theme = qTheme;
-    else {
-      const saved = localStorage.getItem("kvc-theme");
-      if (saved === "light" || saved === "dark") document.body.dataset.theme = saved;
-    }
-    el("btn-theme").addEventListener("click", () => {
-      const cur = document.body.dataset.theme === "dark" ? "dark" : "light";
-      const next = cur === "dark" ? "light" : "dark";
-      document.body.dataset.theme = next;
-      localStorage.setItem("kvc-theme", next);
-    });
     el("btn-reset").addEventListener("click", () => {
       // 有工作台挂载数据时,重置 = 回到挂载预填状态(模型/DP/TP/EP,applyData 内含
       // selectByName→fillFormFromModel 的模型默认基底 + 预填叠加 + 重算);否则回模型默认

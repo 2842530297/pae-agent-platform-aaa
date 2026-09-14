@@ -843,6 +843,8 @@ var Q_GEMMA = 'aclnnGemmaRmsNorm_GemmaRmsNormAiCore_GemmaRmsNorm';
 var Q_ANB = 'aclnnAddRmsNormBias_AddRmsNormBiasAiCore_AddRmsNormBias';
 var Q_FIA = 'aclnnFusedInferAttentionScore_FusedInferAttentionScoreAiCore_FusedInferAttentionScore';
 var Q_GDN = 'aclnnGdnUpdate_GdnUpdateAiCore_GdnUpdate';
+var Q_CHUNK = 'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRuleAiCore_ChunkGatedDeltaRule';
+var Q_CONV = 'aclnnCausalConv1D_CausalConv1DAiCore_CausalConv1D';
 var Q_SWI = 'aclnnSwiGLU_SwiGLUFfAiCore_SwiGLU';
 var Q_MAT = 'aclnnMatmul_MatmulCommon_MatMulV2';
 /* Qwen3.5 MoE 系列后半模块算子（vllm-ascend 各版本形态） */
@@ -860,13 +862,16 @@ var Q_STEP = 800; // 层距
  *  同时为上一层 FFN/MoE 模块边界）→ 注意模块 → AddRmsNormBias @s+400 → 后半模块
  *  （至下一层起点）。尾接首个 ArgMax（主模型止）+ 投机草模型链（GemmaRmsNorm 起，
  *  ArgMaxV2 断链）+ 裸 ArgMax。
- *  opts: { nLayers, noArg, ffn, tail }——ffn: 'dense'（默认，SwiGLU/MM2 = 27B）|
+ *  opts: { nLayers, noArg, ffn, tail, mtp }——ffn: 'dense'（默认，SwiGLU/MM2 = 27B）|
  *  'moe'（MoeGatingTopK/MoeTokenUnpermute = 35B/122B/397B）| 'moeOld'
  *  （旧版 Dispatch+Combine 裸算子名，验证 moeHints 兜底关键字）。三种 ffn 时序
  *  完全同构（模块终均 = s+590），仅算子名不同。tail: true → 末层 MoE 后补
  *  final norm AddRmsNormBias + lm_head MatMulV2（实测 35B 形态：链模块数 2n+1
  *  奇数，链末模块 = 模型尾，seg 置 tail 标记）。phase: 'prefill'|'decode' →
- *  LA 层 GDN 算子换相位证据名（Chunk*分块扫描 / Recurrent*递归）→ 主遍 phase。 */
+ *  LA 层 GDN 算子换相位证据名（Chunk*分块扫描 / Recurrent*递归）→ 主遍 phase。
+ *  mtp: n → 主 ArgMax 后接 n 步 FA+MoE 投机（GemmaRmsNorm + FIA + ANB + MoE +
+ *  ANB + lm_head + ArgMax；ArgMax→下一 Gemma 间隙 = 下一步前处理），替换默认
+ *  GDN 草稿链。 */
 function qwenFileRows(opts) {
   opts = opts || {};
   var nLayers = opts.nLayers == null ? 48 : opts.nLayers;
@@ -881,12 +886,13 @@ function qwenFileRows(opts) {
     var s = PRE0 + (i - 1) * Q_STEP;
     if (i === 1) addKernel(rows, HEAD, Q_GEMMA, s, 8);
     else addKernel(rows, HEAD, Q_ANB, s, 10);
-    if (i % 4 === 0) { // FA 层：GQA（窗内含 FusedInferAttentionScore）
+    if (i % 4 === 0 && !opts.noFa) { // FA 层：GQA（窗内含 FusedInferAttentionScore）
       addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + 100, 30);
       addKernel(rows, HEAD, Q_FIA, s + 150, 80);
       addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + 260, 50);
-    } else {          // LA 层：GDN（phase 指定时换相位证据算子：分块扫描/递归）
-      var gdn = opts.phase === 'prefill' ? Q_GDN_CHUNK : opts.phase === 'decode' ? Q_GDN_RECUR : Q_GDN;
+    } else {          // LA 层：GDN（CausalConv1D + ChunkGateDelta；phase 指定时换相位证据）
+      var gdn = opts.phase === 'prefill' ? Q_GDN_CHUNK : opts.phase === 'decode' ? Q_GDN_RECUR : Q_CHUNK;
+      addKernel(rows, HEAD, Q_CONV, s + 80, 20);
       addKernel(rows, HEAD, gdn, s + 100, 40);
       addKernel(rows, HEAD, gdn, s + 200, 60);
     }
@@ -896,8 +902,8 @@ function qwenFileRows(opts) {
   }
   info.lastE = PRE0 + (nLayers - 1) * Q_STEP + 590; // 末层后半模块内容结束
   if (opts.tail) {
-    // 模型尾（实测 35B 形态）：末层后半模块后的 final norm AddRmsNormBias 开出
-    // 无配对 attn 模块（final norm + lm_head）→ 链模块数 2n+1（奇）→ seg 置 tail
+    // 后处理（27B/35B）：末层 FFN 后的 AddRmsNormBias 开出无配对模块至 ArgMax
+    // （final norm + lm_head）→ 链模块数 2n+1（奇）→ seg 置 tail
     addKernel(rows, HEAD, Q_ANB, info.lastE + 20, 10);
     addKernel(rows, HEAD, Q_MAT, info.lastE + 70, 200);            // lm_head
     addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', info.lastE + 280, 40);
@@ -905,19 +911,46 @@ function qwenFileRows(opts) {
   }
   var a1 = { s: info.lastE + 500, d: 100, e: info.lastE + 600 };
   if (!opts.noArg) addKernel(rows, HEAD, G_ARG, a1.s, a1.d);
-  var d0 = info.lastE + 900; // 投机草模型链起点（a1 结束后）
-  addKernel(rows, HEAD, Q_GEMMA, d0, 8);
-  addKernel(rows, HEAD, Q_GDN, d0 + 100, 30);
-  addKernel(rows, HEAD, Q_ANB, d0 + 200, 10);
-  addKernel(rows, HEAD, Q_SWI, d0 + 250, 40);
-  var a2 = { s: d0 + 400, d: 100, e: d0 + 500 };
-  var a3 = { s: a2.e + 500, d: 100, e: a2.e + 600 };
-  if (!opts.noArg) {
-    addKernel(rows, HEAD, G_ARG, a2.s, a2.d);
-    addKernel(rows, HEAD, G_ARG, a3.s, a3.d);
-    info.arg = [a1, a2, a3];
+  info.mtp = [];
+  if (opts.mtp && !opts.noArg) {
+    var cursor = a1.e;
+    for (var si = 0; si < opts.mtp; si++) {
+      var pre = 80;
+      var gS = cursor + pre;
+      addKernel(rows, HEAD, Q_GEMMA, gS, 8);
+      addKernel(rows, HEAD, Q_FIA, gS + 40, 80);       // FA 全注意
+      addKernel(rows, HEAD, Q_ANB, gS + 150, 10);      // attention / MoE 边界
+      addKernel(rows, HEAD, Q_GATE, gS + 180, 50);
+      addKernel(rows, HEAD, Q_UNPERM, gS + 240, 60);
+      addKernel(rows, HEAD, Q_ANB, gS + 320, 10);      // MoE / 后处理边界
+      addKernel(rows, HEAD, Q_MAT, gS + 350, 70);      // 本步后处理
+      var argS = gS + 450, argD = 100;
+      addKernel(rows, HEAD, G_ARG, argS, argD);
+      info.mtp.push({
+        preS: cursor, gemmaS: gS, faAnbS: gS + 150, moeAnbS: gS + 320,
+        argS: argS, argE: argS + argD
+      });
+      cursor = argS + argD;
+    }
+    info.arg = [a1].concat(info.mtp.map(function (st) {
+      return { s: st.argS, d: 100, e: st.argE };
+    }));
+    info.draftS = info.mtp[0].gemmaS;
+  } else {
+    var d0 = info.lastE + 900; // 投机草模型链起点（a1 结束后）
+    addKernel(rows, HEAD, Q_GEMMA, d0, 8);
+    addKernel(rows, HEAD, Q_GDN, d0 + 100, 30);
+    addKernel(rows, HEAD, Q_ANB, d0 + 200, 10);
+    addKernel(rows, HEAD, Q_SWI, d0 + 250, 40);
+    var a2 = { s: d0 + 400, d: 100, e: d0 + 500 };
+    var a3 = { s: a2.e + 500, d: 100, e: a2.e + 600 };
+    if (!opts.noArg) {
+      addKernel(rows, HEAD, G_ARG, a2.s, a2.d);
+      addKernel(rows, HEAD, G_ARG, a3.s, a3.d);
+      info.arg = [a1, a2, a3];
+    }
+    info.draftS = d0;
   }
-  info.draftS = d0;
   return { rows: rows, info: info };
 }
 function parseQwen(f) {
@@ -983,11 +1016,12 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   close(seg.windows[0].e, PRE0 + 260 - FILL_T, 'L1 注意模块终 = 边界前一算子结束', 1e-6);
   eq(seg.windows[0].role, 'attn', 'L1 注意模块 role=attn');
   eq(seg.windows[0].fa, false, 'L1 GDN 模块 fa=false');
-  // 层 1 FFN：AddRmsNormBias 起 → 下一边界前（MM2 结束 = s+590）
+  ok(seg.windows[0].la, 'L1 GDN 模块 la=true（CausalConv1D + ChunkGatedDelta）');
   close(seg.windows[1].s, PRE0 + 400 - FILL_T, 'L1 FFN 模块起 = AddRmsNormBias 起点', 1e-6);
   close(seg.windows[1].e, PRE0 + 590 - FILL_T, 'L1 FFN 模块终 = MM2 结束', 1e-6);
   eq(seg.windows[1].role, 'moe', 'L1 FFN 模块 role=moe');
   eq(seg.windows[1].moe, false, 'L1 FFN 模块（SwiGLU/MM2）无 MoE 证据标记');
+  ok(seg.windows[1].ffn, 'L1 FFN 模块 ffn=true（SwiGLU/MatMul）');
   // 层 2（LA）注意模块起 = 上一层 FFN 边界 ANB（即 L2 层起点）
   close(seg.windows[2].s, PRE0 + Q_STEP - FILL_T, 'L2 注意模块起 = AddRmsNormBias', 1e-6);
   // 层 4（FA，周期首 FA）：FIA 在窗内 → fa=true；模块终 = 窗内末算子结束 s+310
@@ -995,6 +1029,7 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   close(seg.windows[6].s, b4 - FILL_T, 'L4 注意模块起', 1e-6);
   close(seg.windows[6].e, b4 + 310 - FILL_T, 'L4 注意模块终 = 窗内末算子结束', 1e-6);
   eq(seg.windows[6].fa, true, 'L4 GQA 模块 fa=true（窗内 FusedInferAttentionScore）');
+  ok(!seg.windows[6].la, 'L4 GQA 模块非 GDN（无 la）');
   var faN = 0;
   seg.windows.forEach(function (w) { if (w.fa) faN++; });
   eq(faN, 12, 'FA 注意模块 12 个（每周期第 4 层）');
@@ -1006,6 +1041,8 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   ok(seg.windows[96].brk, '投机链首窗 brk=true（ArgMax 断链）');
   close(seg.windows[96].s, f.info.draftS - FILL_T, '投机注意模块起 = 草模型 GemmaRmsNorm', 1e-6);
   ok(seg.windows[96].short && seg.windows[97].short, '投机遍窗全部 short（不贡献层数）');
+  ok(!seg.windows[96].spec && !seg.windows[97].spec, 'GDN 草稿链不打 MTP spec');
+  ok(!seg.passes[1].mtp, 'GDN 草稿遍非 mtp');
   // 整模型组装：48 层 exact Qwen3.5-27B + 主模型锚点语义
   var rec = D.buildWhole({ key: 'qwen', dir: 'qwendir', seg: seg }, MODELS, SEM);
   eq(rec.form, 'whole', 'form whole');
@@ -1014,8 +1051,10 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   eq(rec.layers, 48, '48 层');
   close(rec.summary.modelStartUs, CAST_T - FILL_T, '主模型起 = Cast 起点（归零）', 1e-6);
   close(rec.summary.modelEndUs, f.info.arg[0].e - FILL_T, '主模型止 = 末窗后首个 ArgMax 结束', 1e-6);
+  close(rec.summary.preUs, PRE0 - CAST_T, '前处理 = Cast~GemmaRmsNorm', 1e-6);
   close(rec.summary.postUs, f.info.arg[0].e - f.info.lastE, '后处理 = 末模块→ArgMax', 1e-6);
   eq(rec.summary.specCount, 2, '投机推理 2 次（ArgMax#2/#3）');
+  eq(rec.summary.mtpN, 0, '无 FA+MoE MTP 步');
   eq(rec.summary.argMaxTotal, 3, 'ArgMax 总数 3');
   eq(rec.warnings.length, 0, '组装无警告');
   eq(rec.layerRefs.length, 48, 'layerRefs 48');
@@ -1024,6 +1063,30 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   eq(rec.layerRefs[47], { j: 48, kind: 'pair', w0: 94, w1: 95 }, '层48 = FA 对窗');
   eq(rec.passes[0].layerUnits, 48, '主遍层单位 48');
   ok(rec.passes[0].pairForm, 'pairForm');
+});
+
+sec('Qwen3.5-27B: 结构口径（Cast~Gemma 前处理 / 12×(3LA+1FA) / ANB~ArgMax 后处理）', function () {
+  var fT = qwenFileRows({ tail: true });
+  var sT = parseQwen(fT);
+  eq(sT.windows.length, 99, '窗 99 = 48 层×2 + 后处理 tail 1 + 投机链 2');
+  var tailN = 0, tailIdx = -1;
+  sT.windows.forEach(function (w, i) { if (w.tail) { tailN++; tailIdx = i; } });
+  eq(tailN, 1, '恰 1 个 tail（末 ANB~ArgMax 后处理）');
+  eq(tailIdx, 96, 'tail = 主链末模块（96 对窗之后）');
+  var recT = D.buildWhole({ key: 'q27t', dir: 'd', seg: sT }, MODELS, SEM);
+  eq(recT.confidence, 'exact', 'exact（后处理不计层）');
+  eq(recT.model && recT.model.id, 'Qwen3.5-27B', '命中 27B');
+  eq(recT.layers, 48, '48 层');
+  close(recT.summary.preUs, PRE0 - CAST_T, '前处理 = Cast~Gemma', 1e-6);
+  close(recT.summary.postUs, fT.info.arg[0].e - (fT.info.lastE + 20),
+       '后处理 = 末 AddRmsNormBias~ArgMax', 1e-6);
+  // 无 FA：48 层全 LA Dense → 周期不符，拒 27B/122B
+  var fN = qwenFileRows({ noFa: true });
+  var sN = parseQwen(fN);
+  var recN = D.buildWhole({ key: 'q27n', dir: 'd', seg: sN }, MODELS, SEM);
+  eq(recN.confidence, 'unknown', '全 LA 48 层不命中 27B（缺 FA 周期）');
+  eq(recN.model, null, 'model null');
+  eq(recN.layers, 48, '实测仍 48 层');
 });
 
 sec('Qwen3.5-27B: 方案守卫（Hc 优先 / 链不齐退化 / GLM 共存 / ArgMax 缺失）', function () {
@@ -1097,6 +1160,11 @@ sec('Qwen3.5-27B: 方案守卫（Hc 优先 / 链不齐退化 / GLM 共存 / ArgM
      'GemmaRmsNorm 判定（普通 RmsNorm 不误判）');
   ok(S.isQwenAnbName(Q_ANB, SEM) && !S.isQwenAnbName(Q_GEMMA, SEM), 'AddRmsNormBias 判定');
   ok(S.isQwenFaName(Q_FIA, SEM) && !S.isQwenFaName(Q_GDN, SEM), 'FusedInferAttentionScore 判定');
+  ok(S.isQwenLaName(Q_CHUNK, SEM) && S.isQwenLaName(Q_CONV, SEM) && S.isQwenLaName(Q_GDN, SEM),
+     'GDN 证据（ChunkGatedDelta/CausalConv1D/GdnUpdate）');
+  ok(!S.isQwenLaName(Q_FIA, SEM) && !S.isQwenLaName(Q_ANB, SEM), 'FA/边界算子不误判为 GDN');
+  ok(S.isQwenFfnName(Q_SWI, SEM) && S.isQwenFfnName(Q_MAT, SEM) && !S.isQwenFfnName(Q_FIA, SEM),
+     'FFN 证据（SwiGLU/MatMulV2）');
 });
 
 sec('Qwen3.5-27B: matchModel 全对窗形态校验与模型库展开', function () {
@@ -1248,7 +1316,7 @@ sec('Qwen3.5: 模型尾窗（链末奇数模块 = final norm + lm_head）→ tai
   eq(rec.layerRefs[39], { j: 40, kind: 'pair', w0: 78, w1: 79 }, '层 40 = 末对窗（w80 尾窗不入层）');
   eq(D.unitFormText(rec.layerRefs.map(function (x) { return { kind: x.kind }; })), '40 对窗',
      '全对窗（无孤尾单窗）');
-  close(rec.summary.postUs, 600, '后处理含模型尾耗时（ArgMax 末 − 末层窗末 = 600）', 1e-6);
+  close(rec.summary.postUs, 580, '后处理 = 末 ANB~ArgMax（含模型尾）', 1e-6);
   eq(rec.summary.specCount, 2, '投机推理 2 次（尾窗后 ArgMax#2/#3）');
   eq(rec.passes[0].layerUnits, 40, '主遍层单位 40（81 窗 − 1 尾窗 = 80 → 40 对）');
   eq(rec.passes[1].nWin, 2, '投机遍 2 窗不受影响');
@@ -1272,6 +1340,67 @@ sec('Qwen3.5: 模型尾窗（链末奇数模块 = final norm + lm_head）→ tai
   var recBal = D.buildWhole({ key: 'qtb', dir: 'd', seg: segBal }, MODELS, SEM);
   eq(recBal.model && recBal.model.id, 'Qwen3.5-35B', '平衡链仍命中 35B');
   close(recBal.summary.postUs, 600, '平衡链后处理口径不变（ArgMax 末 − 末层窗末）', 1e-6);
+});
+
+sec('Qwen3.5-35B: MTP 投机步（FA+MoE · 前/后处理）识别与组装', function () {
+  var f = qwenFileRows({ nLayers: 40, ffn: 'moe', mtp: 3 });
+  var seg = parseQwen(f);
+  eq(seg.windows.length, 89, '窗 89 = 40 层×2 + 3 步×3 模块');
+  eq(seg.passes.length, 4, '4 遍（主模型 + 3 MTP）');
+  eq(seg.passes[0].nWin, 80, '主遍 80 窗');
+  ok(!seg.passes[0].mtp, '主遍非 mtp');
+  var specN = 0, specSteps = [];
+  seg.windows.forEach(function (w) {
+    if (w.spec) { specN++; if (specSteps.indexOf(w.specStep) < 0) specSteps.push(w.specStep); }
+  });
+  eq(specN, 9, 'MTP 窗 9（3 步 × FA+MoE+后处理）');
+  eq(specSteps, [1, 2, 3], '投机步号 1..3');
+  var st0 = f.info.mtp[0];
+  var wFa = seg.windows[80], wMoe = seg.windows[81], wPost = seg.windows[82];
+  ok(wFa.spec && wFa.fa && wFa.role === 'attn' && wFa.specStep === 1, '步1 首窗 = FA 全注意');
+  ok(wFa.brk, '步1 首窗 brk（ArgMax 断链硬断遍）');
+  close(wFa.specPreS, st0.preS - FILL_T, '步1 前处理起 = 主 ArgMax 结束', 1e-6);
+  close(wFa.specPreE, st0.gemmaS - FILL_T, '步1 前处理终 = GemmaRmsNorm 起点', 1e-6);
+  close(wFa.s, st0.gemmaS - FILL_T, '步1 FA 起 = GemmaRmsNorm', 1e-6);
+  close(wFa.e, st0.gemmaS + 120 - FILL_T, '步1 FA 终 = 边界前 FIA 结束（ANB 归 MoE）', 1e-6);
+  ok(wMoe.spec && wMoe.role === 'moe' && wMoe.moe && wMoe.specStep === 1, '步1 次窗 = MoE');
+  close(wMoe.s, st0.faAnbS - FILL_T, '步1 MoE 起 = AddRmsNormBias', 1e-6);
+  close(wMoe.e, st0.gemmaS + 300 - FILL_T, '步1 MoE 终 = 边界前 Unpermute 结束（下一 ANB 归后处理）', 1e-6);
+  ok(wPost.spec && wPost.specPost && wPost.tail && wPost.specStep === 1, '步1 第三窗 = 后处理');
+  close(wPost.s, st0.moeAnbS - FILL_T, '步1 后处理起 = 第二 AddRmsNormBias', 1e-6);
+  close(wPost.e, st0.argE - FILL_T, '步1 后处理终含 ArgMax（ANB→ArgMax）', 1e-6);
+  for (var pi = 1; pi <= 3; pi++) {
+    ok(seg.passes[pi].sampling && seg.passes[pi].mtp, '遍 ' + (pi + 1) + ' 为 MTP 采样遍');
+    eq(seg.passes[pi].specStep, pi, '遍 ' + (pi + 1) + ' specStep=' + pi);
+    eq(seg.passes[pi].nWin, 3, 'MTP 遍 3 窗（FA+MoE+后处理）');
+  }
+  var rec = D.buildWhole({ key: 'q35mtp', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.confidence, 'exact', '35B+MTP exact（投机窗不计层）');
+  eq(rec.model && rec.model.id, 'Qwen3.5-35B', '命中 Qwen3.5-35B');
+  eq(rec.layers, 40, '40 层（MTP 不污染层数）');
+  eq(rec.layerRefs.length, 40, 'layerRefs 40');
+  eq(rec.summary.mtpN, 3, 'mtpN=3');
+  eq(rec.summary.specCount, 3, '投机 ArgMax 计数 3（一步一锚）');
+  eq(rec.summary.argMaxTotal, 4, 'ArgMax 总数 4（主采样 + 3 MTP）');
+  eq(rec.summary.specSteps.length, 3, 'specSteps 3');
+  eq(rec.summary.specSteps[0].step, 1, 'specSteps[0].step=1');
+  ok(rec.summary.specSteps[0].preUs > 0, '步1 前处理耗时 > 0');
+  ok(rec.summary.specSteps[0].faUs > 0, '步1 FA 耗时 > 0');
+  ok(rec.summary.specSteps[0].moeUs > 0, '步1 MoE 耗时 > 0');
+  ok(rec.summary.specSteps[0].postUs > 0, '步1 后处理耗时 > 0');
+  eq(rec.passes.filter(function (p) { return p.mtp; }).length, 3, '组装 3 个 mtp 遍');
+  eq(rec.warnings.length, 0, '组装无警告');
+  // slim 投递：spec / specPre / specPost / 遍 mtp
+  var text = f.rows.map(function (r) { return r.join(','); }).join('\r\n');
+  var out = req('js/parse.worker.js').parseText(text, 'qwen-mtp');
+  ok(!out.err, 'parseText 无错误');
+  ok(out.seg.windows[80].spec && out.seg.windows[80].specStep === 1, 'slim 保留 spec/specStep');
+  ok(out.seg.windows[80].specPreS != null && out.seg.windows[82].specPost, 'slim 保留 specPre/specPost');
+  ok(out.seg.passes[1].mtp && out.seg.passes[1].specStep === 1, 'slim 保留遍 mtp/specStep');
+  // 架构层格口径：primary 模型窗不含 spec FA
+  var primWs = D.modelWindowsOfPass(seg, seg.passes[0]);
+  eq(primWs.length, 80, '主遍模型窗 80（无 MTP）');
+  ok(primWs.every(function (w) { return !w.spec; }), '模型窗无 spec');
 });
 
 sec('seg: 遍相位（Prefill/Decode）算子名证据判定与 phaseHints 配置', function () {
@@ -1303,7 +1432,8 @@ sec('seg: 遍相位（Prefill/Decode）算子名证据判定与 phaseHints 配�
   eq(segD.passes[0].phase, 'decode', '主遍 phase=decode（RecurrentGatedDeltaRule 证据）');
   var fN = qwenFileRows({ nLayers: 40, ffn: 'moe' });
   var segN = parseQwen(fN);
-  eq(segN.passes[0].phase, null, '普通 GDN 算子名无证据 → null（旧 fixture 不受影响）');
+  eq(segN.passes[0].phase, 'prefill', '默认 GDN 为 ChunkGatedDeltaRule → prefill');
+  eq(segN.passes[1].phase, null, '投机草稿 GdnUpdate 无相位证据 → null');
   // 混合迭代：主遍同时含 Chunk*（LA 层）与 Recurrent*（尾部附加行）→ prefill
   var fM = qwenFileRows({ nLayers: 40, ffn: 'moe', phase: 'prefill' });
   addKernel(fM.rows, HEAD, Q_GDN_RECUR, fM.info.lastE + 40, 30); // 迭代尾部 decode token 算子

@@ -470,6 +470,8 @@ const SCEN = String.raw`
         ANB='aclnnAddRmsNormBias_AddRmsNormBiasAiCore_AddRmsNormBias',
         FIA='aclnnFusedInferAttentionScore_FusedInferAttentionScoreAiCore_FusedInferAttentionScore',
         GDN='aclnnGdnUpdate_GdnUpdateAiCore_GdnUpdate', SWI='aclnnSwiGLU_SwiGLUFfAiCore_SwiGLU',
+        CHUNK='aclnnChunkGatedDeltaRule_ChunkGatedDeltaRuleAiCore_ChunkGatedDeltaRule',
+        CONV='aclnnCausalConv1D_CausalConv1DAiCore_CausalConv1D',
         MM2='aclnnMatmul_MatmulCommon_MatMulV2', COPY='aclnnCopy_CopyAiCore_Copy',
         GATE='aclnnMoeGatingTopK_MoeGatingTopKAiCore_MoeGatingTopK',
         UNPERM='aclnnMoeTokenUnpermute_MoeTokenUnpermuteAiCore_MoeTokenUnpermute';
@@ -487,9 +489,10 @@ const SCEN = String.raw`
         addKernel(rows, COPY, s + 100, 30);
         addKernel(rows, FIA, s + 150, 80);
         addKernel(rows, COPY, s + 260, 50);
-      } else {            // LA：GDN
-        addKernel(rows, GDN, s + 100, 40);
-        addKernel(rows, GDN, s + 200, 60);
+      } else {            // LA：GDN（CausalConv1D + ChunkGatedDelta）
+        addKernel(rows, CONV, s + 80, 20);
+        addKernel(rows, CHUNK, s + 100, 40);
+        addKernel(rows, CHUNK, s + 200, 60);
       }
       addKernel(rows, ANB, s + 400, 10);                  // 注意模块终 → 后半模块起
       addKernel(rows, ffnA, s + 450, 60);
@@ -1326,8 +1329,8 @@ async function main() {
       'Qwen 结构：48 层 / 98 窗（全对窗）/ 主遍 + 投机采样遍', Q && Q.rec);
     ok(Q && Q.rec.specCount === 2 && Q.rec.argMaxTotal === 3 && Q.rec.warns === 0,
       'Qwen 摘要：投机 2 次 / ArgMax 共 3 / 无警告', Q && Q.rec);
-    ok(Q && Math.abs(Q.rec.postUs - 600) < 1e-6 && Math.abs(Q.rec.preUs - 1900) < 1e-6,
-      'Qwen 摘要：前处理 1900µs / 后处理 600µs', Q && Q.rec);
+    ok(Q && Math.abs(Q.rec.postUs - 600) < 1e-6 && Math.abs(Q.rec.preUs - 2000) < 1e-6,
+      'Qwen 摘要：前处理 2000µs（Cast~Gemma）/ 后处理 600µs', Q && Q.rec);
     ok(Q && Q.dom.archCells === 48 && Q.dom.archMeta.indexOf('Qwen3.5-27B') >= 0,
       'Qwen 架构图：48 格 + 元信息含 Qwen3.5-27B', Q && Q.dom);
     ok(Q && Q.dom.archNote.indexOf('LA×36') >= 0 && Q.dom.archNote.indexOf('FA×12') >= 0

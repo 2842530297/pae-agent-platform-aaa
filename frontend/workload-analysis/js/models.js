@@ -74,13 +74,22 @@
         MoE: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
     },
-    /* Qwen3.5-27B：48 层 Dense 混合注意（12 周期 × [LA×3 + FA×1] = 线性注意 LA×36 +
-     * 全注意 FA×12）。层窗来自 Qwen 算子链（GemmaRmsNorm 起链 / AddRmsNormBias 模块
-     * 边界，见 SEMANTICS.markers.qwen）：每层 = 注意模块（LA 层 GDN / FA 层 GQA，
-     * 后者窗内含 FusedInferAttentionScore）+ FFN 模块，恒为对窗 —— unitForm:'pair'
-     * 声明实测须全对窗；denseFFN 声明后半层为 FFN（非 MoE，UI 阶段名/模块标签用，
-     * 匹配时要求对窗 w1 无 MoE 证据算子）。
-     * 35B/122B/397B 为同链 MoE 变体（后半模块换成 MoE），见下方注释。 */
+    /* Qwen3.5-27B：48 层 Dense 混合注意。主模型结构（kernel_details 算子链）：
+     *   前处理 = aclnnGeScalar_CastAiCore_Cast ~ GemmaRmsNorm；
+     *   LinearAttention 层（注意+FFN 对窗，层 1 注意起 = GemmaRmsNorm，层 2 起 = ANB）：
+     *     GemmaRmsNorm|ANB ~ AddRmsNormBias = GDN Attention（可含 CausalConv1D；
+     *     计算算子含 ChunkGateDelta / ChunkGatedDelta，版本融合名不同但都带
+     *     Conv1D 与 ChunkGateDelta 字样）；
+     *     AddRmsNormBias ~ 下一 AddRmsNormBias = FFN（matmul + swiglu）；
+     *     连续 3 层 LA；
+     *   FullAttention 层（第 4 层起 = AddRmsNormBias）：
+     *     ANB ~ ANB = GQA（FusedInferAttentionScore）+ ANB ~ ANB = FFN（matmul+swiglu），
+     *     每周期 1 层 FA；
+     *   以上 3×LA+1×FA 为一周期，重复 12 次 = 48 层；
+     *   后处理 = 末层后 AddRmsNormBias ~ aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2
+     *     （链末奇数模块 / tail，不计层）。
+     * 切窗见 SEMANTICS.markers.qwen；unitForm:'pair' + denseFFN（后半无 MoE 证据）
+     * + 层序 LA/FA 周期校验。35B/122B/397B 为同链 MoE 变体，见下方。 */
     {
       id: 'Qwen3.5-27B',
       chain: 'qwen',
@@ -91,9 +100,10 @@
       unitForm: 'pair',
       denseFFN: true,
       typeHints: {
-        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
+             'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
         FA: ['FusedInferAttentionScore'],
-        FFN: ['FFN', 'SwiGLU', 'Gelu'],
+        FFN: ['FFN', 'SwiGLU', 'Swiglu', 'MatMul', 'Matmul'],
         MoE: []
       }
     },
@@ -103,7 +113,12 @@
      * 两算子）/ MegaMoE 全融合，见 markers.qwen.moeHints）——moeFFN 声明，匹配时按
      * 对窗 w1 的 MoE 证据多数表决：27B 与 122B 同为 48 层，正靠此区分 Dense/MoE。
      * 层数：35B = 10 周期 40 层、122B = 12 周期 48 层、397B = 15 周期 60 层
-     * （15×4=60；需求原文「15*4=48层」为笔误——122B 已占 48 层，397B 以周期数为准）。 */
+     * （15×4=60；需求原文「15*4=48层」为笔误——122B 已占 48 层，397B 以周期数为准）。
+     * Qwen3.5-35B 投机推理（MTP）：主模型 ArgMax 之后 n 步，每步形态 = FA 全注意 + MoE
+     * （非 27B 的 GDN 草稿链）。一步 = GemmaRmsNorm 起 → 窗内 FusedInferAttentionScore
+     * → AddRmsNormBias 为 attention/MoE 边界 → 下一 AddRmsNormBias 至 ArgMaxV2 为本步
+     * 后处理；该 ArgMax 至下一 GemmaRmsNorm 为下一步前处理。seg 打 spec/specStep，
+     * 不计 40 层层数（dataset.modelWindowsOfPass 剔除）。 */
     {
       id: 'Qwen3.5-35B',
       chain: 'qwen',
@@ -114,7 +129,8 @@
       unitForm: 'pair',
       moeFFN: true,
       typeHints: {
-        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
+             'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
         FA: ['FusedInferAttentionScore'],
         MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
@@ -129,7 +145,8 @@
       unitForm: 'pair',
       moeFFN: true,
       typeHints: {
-        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
+             'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
         FA: ['FusedInferAttentionScore'],
         MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
@@ -144,7 +161,8 @@
       unitForm: 'pair',
       moeFFN: true,
       typeHints: {
-        LA: ['GemmaRmsNorm', 'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
+             'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
         FA: ['FusedInferAttentionScore'],
         MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
@@ -211,22 +229,27 @@
         moeHints: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
       },
       /* Qwen 工具链层结构标记（kernel_details.csv 算子链；均为 Name 子串包含）：
-       *   gemma：GemmaRmsNorm —— 链起点（主模型首层 & 每轮投机推理草模型首层）；
+       *   gemma：GemmaRmsNorm —— 链起点（主模型首层；27B 前处理终于此）；
        *   addNorm：AddRmsNormBias —— 模块边界。相邻边界之间为一个模块：注意模块
        *     （GDN 线性注意 / GQA 全注意）与 FFN/MoE 模块严格交替成对；模块终点 =
        *     边界算子前一行的 Start+Duration（前序行结束时刻的最大值，不越过
-       *     下一边界起点）；
-       *   faHint：FusedInferAttentionScore —— 注意模块内出现 → 该模块为
-       *     FullAttention 的 GQA（否则为 LinearAttention 的 GDN）；
-       *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe 标记，区分 27B Dense FFN
-       *     与 35B/122B/397B MoE 后半模块）——MoeGatingTopK 典型特征 + vllm-ascend
-       *     各版本变体：MoeTokenUnpermute / DispatchFFNCombine（旧版 Dispatch+Combine
-       *     两算子）/ MegaMoE 全融合。
+       *     下一边界起点）。层 2 起注意模块亦以 ANB 起（不再出现 GemmaRmsNorm）。
+       *     主模型末再一个 ANB 至 ArgMaxV2 = 后处理（tail，不计层）；
+       *   faHint：FusedInferAttentionScore —— 注意模块内出现 → FullAttention GQA；
+       *   laHints：LinearAttention GDN 证据 —— ChunkGateDelta / ChunkGatedDelta
+       *     （计算核，版本融合名不同）+ CausalConv1D/Conv1D 卷积；旧名 GdnUpdate
+       *     兜底。窗记 la，与 fa 互斥判别周期 [LA×3+FA×1]；
+       *   ffnHints：Dense FFN 证据（SwiGLU/MatMul），27B 后半模块；
+       *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe，区分 27B Dense FFN
+       *     与 35B/122B/397B MoE）——MoeGatingTopK + TokenUnpermute / 旧版
+       *     Dispatch+Combine / MegaMoE。
        *   ArgMaxV2（mainEnd）出现即断链：主模型止 / 一次投机推理止。 */
       qwen: {
         gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
         addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
         faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
+        laHints: ['ChunkGatedDelta', 'ChunkGateDelta', 'GatedDelta', 'CausalConv1D', 'Conv1D', 'GdnUpdate'],
+        ffnHints: ['SwiGLU', 'Swiglu', 'MatMulV2', 'MatmulCommon'],
         moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
       },
       /* MiniMax-M3 工具链层结构标记（markers.mm3；Name 子串包含）：

@@ -36,6 +36,8 @@ globalThis.document = {
   body: fakeEl("body"), readyState: "complete",
 };
 globalThis.window = globalThis;
+globalThis.addEventListener = () => {};   // initMisc 绑 message 监听(fake DOM 下无需真实分发)
+globalThis.removeEventListener = () => {};
 globalThis.requestAnimationFrame = (fn) => 0; // 不实际重算(DOM 视图不在仿真范围)
 globalThis.location = { origin: "http://sim", search: "", hash: "" };
 globalThis.localStorage = { getItem: () => null, setItem() {} };
@@ -136,6 +138,30 @@ fakeEl("f-ep").value = "0";
 const eff5 = app.buildEffInput();
 check(eff5.serving.ep, Number(fakeEl("f-tp").value), "EP=0 时 serving.ep=TP(按 TP 切分)");
 check(eff5.serving.enable_expert_parallel, false, "enable_expert_parallel=false(不发旗标)");
+
+// ---- 场景 6:输入联动(fake DOM 下 DOMContentLoaded 不触发,手动 init 绑定 buildForm 监听) ----
+console.log("场景 6:改 TP/DP/卡数/PP/设备 的 EP 联动");
+app.init();
+app.applyData({ dp: 1, tp: 2, pp: 4 }); // 8卡 TP2 PP4 → DP1 EP2
+check(fakeEl("f-num_npus").value, 8, "挂载后卡数");
+check(fakeEl("f-ep").value, 2, "挂载后 EP=TP×DP=2");
+// 改 TP→1:DP 反推 2;EP = world÷PP 恒定不变(正确行为,非漏改)
+fakeEl("f-tp").value = "1"; fakeEl("f-tp").dispatch("input");
+check(fakeEl("f-dp").value, 2, "TP→1 后 DP 反推 2");
+check(fakeEl("f-ep").value, 2, "EP 不变(TP×DP = world÷PP 恒定)");
+// 改卡数→16:DP 4,EP 跟随 4(修复点:此前 npus 监听不重推 EP)
+fakeEl("f-num_npus").value = "16"; fakeEl("f-num_npus").dispatch("input");
+check(fakeEl("f-dp").value, 4, "卡数→16 后 DP 反推 4");
+check(fakeEl("f-ep").value, 4, "卡数→16 后 EP 跟随 TP×DP=4(修复点)");
+// 改设备→A3(die×2):world=32 → DP 8、EP 8(修复点:dev 监听)
+fakeEl("f-device_type").value = "A3"; fakeEl("f-device_type").dispatch("change");
+check(fakeEl("f-dp").value, 8, "设备→A3 后 DP 反推 8");
+check(fakeEl("f-ep").value, 8, "设备→A3 后 EP 跟随 8(修复点)");
+// 手动定制 EP 后不再联动(epCustomized 守卫)
+fakeEl("f-ep").value = "4"; fakeEl("f-ep").dispatch("input");
+check(app.state.epCustomized, true, "手动改 EP → epCustomized=true");
+fakeEl("f-num_npus").value = "8"; fakeEl("f-num_npus").dispatch("input");
+check(fakeEl("f-ep").value, 4, "定制后改卡数 EP 不动(守卫生效)");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

@@ -124,8 +124,9 @@
     tpN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
     dpN.addEventListener("input", syncTpFromDp);
     ppN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
-    npusN.addEventListener("input", syncDpFromTp);
-    devN.addEventListener("change", syncDpFromTp);
+    // 卡数/设备变更会改 world → DP 与 EP(TP×DP) 都要重推(仅改 TP/DP 时 EP=world÷PP 恒定)
+    npusN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
+    devN.addEventListener("change", () => { syncEp(); syncDpFromTp(); });
   }
 
   // ---------- 模型家族 → 模型 级联 ----------

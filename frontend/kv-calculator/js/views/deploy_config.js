@@ -40,7 +40,7 @@
     flags.push(`--tensor-parallel-size ${tp}`);
     if (dp !== null && dp > 1) flags.push(`--data-parallel-size ${dp}`);
     if (moe) {
-      // vLLM 无 --ep-size 参数:EP 语义由 --enable-expert-parallel 表达(专家跨 TP 组并行)
+      // vLLM 无 --ep-size 参数:EP 语义由 --enable-expert-parallel 表达(专家跨 TP×DP 组并行)
       if (s.enable_expert_parallel !== false) flags.push("--enable-expert-parallel");
     }
     const ppSz = Math.trunc(s.pipeline_parallel_size || 1);

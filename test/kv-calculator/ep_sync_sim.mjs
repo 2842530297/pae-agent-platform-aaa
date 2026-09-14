@@ -1,7 +1,9 @@
-/* ep_sync_sim.mjs — applyData EP 跟随修复仿真(一次性验证脚本,不入测试套件)
+/* ep_sync_sim.mjs — applyData/buildEffInput EP 口径仿真(一次性验证脚本,不入测试套件)
    复现用户路径:MoE 模型(默认 TP=8/EP=8)+ 导入 pp4dp1tp2 profiling
    → 修复前 EP 停留 8,引擎抛 "EP=8 必须整除 DP×TP=2 (world_size=8)";
-   → 修复后 EP=2,引擎正常计算。另覆盖:无 ep 跟随 TP、脏 ep 回退、单独显式 ep。 */
+   → 修复后 EP=2,引擎正常计算。
+   EP 缺省口径(2026-09-14 起):空 = TP×DP(专家跨 TP×DP 组并行;表单不发 ep 键,
+   走引擎缺省 dp×tp);0 = 无专家并行(按 TP 切分);显式值原样(须整除 DP×TP)。 */
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,25 +93,49 @@ const c1 = evalCurrent("导入后引擎计算(修复前此处抛 EP=8 必须整�
 check(c1 && c1.ep, 2, "引擎 combo.ep");
 check(c1 && c1.label.includes("DP1TP2PP4EP2"), true, "引擎 label");
 
-// ---- 场景 2:无 ep 字段 → 跟随 TP ----
+// ---- 场景 2:无 ep 字段 → 跟随 TP×DP(dp=1 时与旧口径 TP 同值) ----
 console.log("场景 2:导入无 ep 字段的数据(apply API 显式参数)");
 fakeEl("f-tp").value = "8"; fakeEl("f-ep").value = "8"; // 重新构造陈旧态
 app.applyData({ dp: 1, tp: 2, pp: 4 });
-check(fakeEl("f-ep").value, 2, "导入后 EP(无 ep → 跟随 TP)");
+check(fakeEl("f-ep").value, 2, "导入后 EP(无 ep → 跟随 TP×DP,dp1 时=TP)");
 check(app.state.epCustomized, false, "epCustomized(无显式 ep)");
 evalCurrent("场景 2 引擎计算");
 
-// ---- 场景 3:脏 ep(ep=8 不整除 dp×tp=2)→ 回退跟随 TP,不进引擎 ----
-console.log("场景 3:导入携带脏 ep=8(dp1/tp2)→ 回退 TP=2");
-app.applyData({ dp: 1, tp: 2, pp: 4, ep: 8 });
-check(fakeEl("f-ep").value, 2, "导入后 EP(脏 ep → 回退 TP)");
+// ---- 场景 2b:dp>1 时新口径生效(旧口径给 TP=2,新口径 TP×DP=4) ----
+console.log("场景 2b:导入 dp2/tp2/pp4(16 卡)无 ep → EP=TP×DP=4");
+app.applyData({ dp: 2, tp: 2, pp: 4 });
+check(fakeEl("f-ep").value, 4, "导入后 EP(无 ep → 跟随 TP×DP)");
+const c2b = evalCurrent("场景 2b 引擎计算");
+check(c2b && c2b.ep, 4, "引擎 combo.ep");
+check(c2b && c2b.label.includes("DP2TP2PP4EP4"), true, "引擎 label");
+
+// ---- 场景 2c:清空 EP → buildEffInput 不发 ep 键 → 引擎缺省 dp×tp ----
+console.log("场景 2c:手动清空 EP → 引擎缺省口径 dp×tp");
+fakeEl("f-ep").value = "";
+const eff = app.buildEffInput();
+check(eff.serving.ep, undefined, "buildEffInput 不发 serving.ep(空=缺省)");
+check(eff.serving.enable_expert_parallel, true, "enable_expert_parallel 仍为 true");
+const c2c = evalCurrent("场景 2c 引擎计算");
+check(c2c && c2c.ep, 4, "引擎缺省 combo.ep = dp×tp");
+
+// ---- 场景 3:脏 ep(ep=8 不整除 dp×tp=4)→ 回退 TP×DP,不进引擎 ----
+console.log("场景 3:导入携带脏 ep=8(dp2/tp2)→ 回退 TP×DP=4");
+app.applyData({ dp: 2, tp: 2, pp: 4, ep: 8 });
+check(fakeEl("f-ep").value, 4, "导入后 EP(脏 ep → 回退 TP×DP)");
 evalCurrent("场景 3 引擎计算");
 
 // ---- 场景 4:单独显式 ep(无 dp/tp 佐证)→ 尊重显式值 ----
-console.log("场景 4:单独显式 ep=4(不带 tp)→ 尊重显式值");
-app.applyData({ ep: 4 });
-check(fakeEl("f-ep").value, 4, "导入后 EP(单独显式 ep)");
+console.log("场景 4:单独显式 ep=2(不带 tp)→ 尊重显式值");
+app.applyData({ ep: 2 });
+check(fakeEl("f-ep").value, 2, "导入后 EP(单独显式 ep)");
 check(app.state.epCustomized, true, "epCustomized(单独显式 ep)");
+
+// ---- 场景 5:EP=0 → 无专家并行(按 TP 切分,发 ep=TP) ----
+console.log("场景 5:EP=0 → 无专家并行(权重口径 routed÷TP)");
+fakeEl("f-ep").value = "0";
+const eff5 = app.buildEffInput();
+check(eff5.serving.ep, Number(fakeEl("f-tp").value), "EP=0 时 serving.ep=TP(按 TP 切分)");
+check(eff5.serving.enable_expert_parallel, false, "enable_expert_parallel=false(不发旗标)");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

@@ -27,7 +27,7 @@
   ];
   const SERVING_FIELDS = [
     { key: "tp", label: "TP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
-    { key: "ep", label: "EP", type: "number", min: 0, step: 1, optional: "空=TP;0=无专家并行" },
+    { key: "ep", label: "EP", type: "number", min: 0, step: 1, optional: "空=TP×DP;0=无专家并行" },
     { key: "dp", label: "DP", type: "number", min: 1, step: 1, optional: "× TP × PP = world" },
     { key: "pipeline_parallel_size", label: "PP", type: "number", min: 1, step: 1, optional: "空=1" },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1, optional: "空=按 config/seq 回退" },
@@ -102,7 +102,13 @@
     const world = () => { const np = num(npusN); return np ? np * dies() : null; };
     // world ÷ divisor:整除给精确值,否则置空
     const div = (w, d) => (w && d && w % d === 0) ? String(w / d) : "";
-    const syncEp = () => { if (!state.epCustomized) epN.value = tpN.value; };
+    // EP 跟随 TP×DP(空=引擎缺省口径,专家跨 TP×DP 组并行;world 不整除时留空交引擎 floor 推导)
+    const syncEp = () => {
+      if (state.epCustomized) return;
+      const w = world(), tp = num(tpN), pp = num(ppN) || 1;
+      const dp = (w && tp && w % (tp * pp) === 0) ? w / (tp * pp) : null;
+      epN.value = (tp && dp) ? String(tp * dp) : "";
+    };
     // TP/PP/卡数/设备 变更 → DP 反推(world 不变)
     const syncDpFromTp = () => {
       const w = world(), tp = num(tpN), pp = num(ppN) || 1;
@@ -191,9 +197,8 @@
       const v = serving[f.key];
       node.value = (v !== undefined && v !== null) ? v : "";
     }
-    // 并行字段初值:EP 跟随 TP、PP 默认 1、DP 按卡数反推
+    // 并行字段初值:PP 默认 1、DP 按卡数反推、EP 跟随 TP×DP
     state.epCustomized = false;
-    el("f-ep").value = el("f-tp").value;
     if (!el("f-pipeline_parallel_size").value) el("f-pipeline_parallel_size").value = "1";
     {
       const npus = Number(el("f-num_npus").value);
@@ -206,6 +211,8 @@
       } else {
         el("f-dp").value = "";
       }
+      const dp = Number(el("f-dp").value);
+      el("f-ep").value = (dp > 0 && tp > 0) ? String(tp * dp) : "";
     }
     for (const f of ADV_FIELDS) el("f-" + f.key).value = "";
   }
@@ -243,12 +250,14 @@
         delete serving.pp_layer_partition;
       }
     }
-    // EP 独立输入:空=TP(专家跨 TP 并行);0=无专家并行(专家按 TP 切分,权重口径同为 routed÷TP)
+    // EP 独立输入:空=TP×DP(不发 ep 键,走引擎缺省口径,专家跨 TP×DP 组并行);
+    // 0=无专家并行(专家按 TP 切分,权重口径同为 routed÷TP,发 ep=TP);
+    // 显式值原样(引擎校验整除 DP×TP)
     const epVal = numFromForm("ep");
-    serving.ep = Math.trunc(serving.tp || 1);
     serving.enable_expert_parallel = true;
     if (epVal === 0) {
       serving.enable_expert_parallel = false;   // Deploy Config 不发 --enable-expert-parallel
+      serving.ep = Math.trunc(serving.tp || 1);
     } else if (epVal !== null && epVal > 0) {
       serving.ep = Math.trunc(epVal);
     }
@@ -496,7 +505,9 @@
       el("f-ep").value = String(Math.trunc(epData));
       state.epCustomized = true;
     } else {
-      el("f-ep").value = el("f-tp").value;
+      // 无有效 ep:跟随 TP×DP(与表单缺省口径一致)
+      const tpE = Number(el("f-tp").value), dpE = Number(el("f-dp").value);
+      el("f-ep").value = (tpE > 0 && dpE > 0) ? String(Math.trunc(tpE) * Math.trunc(dpE)) : "";
     }
     updateDerived();
     scheduleRecompute();
@@ -519,7 +530,17 @@
       document.body.dataset.theme = next;
       localStorage.setItem("kvc-theme", next);
     });
-    el("btn-reset").addEventListener("click", () => { fillFormFromModel(); scheduleRecompute(); });
+    el("btn-reset").addEventListener("click", () => {
+      // 有工作台挂载数据时,重置 = 回到挂载预填状态(模型/DP/TP/EP,applyData 内含
+      // selectByName→fillFormFromModel 的模型默认基底 + 预填叠加 + 重算);否则回模型默认
+      const prof = state.profiling;
+      if (prof && (prof.modelId || Number(prof.dp) > 0 || Number(prof.tp) > 0)) {
+        applyData(prof);
+        return;
+      }
+      fillFormFromModel();
+      scheduleRecompute();
+    });
     window.addEventListener("message", (e) => {
       if (e.origin !== location.origin) return;
       const d = e.data;

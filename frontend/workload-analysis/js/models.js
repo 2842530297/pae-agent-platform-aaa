@@ -16,6 +16,8 @@
    *     Flash: SWA×2（前 2 层）→ 自第 3 层起 C4A 与 C128A 交替
    *          = (C4A,C128A)×20 + C4A 收尾 = C4A×21 + C128A×20 + SWA×2 = 43 层
    *     Pro:   SWA×2 + (C4A,C128A)×29 + C4A = C4A×30 + C128A×29 + SWA×2 = 61 层
+   * 层型序除按 blocks 展开的位置口径外，另按窗内算子证据校验（Indexer→C4A /
+   *   Compressor→C128A，markers.hc）：不符仅告警不降级匹配（dataset.hcStructureCheck）。
    * typeHints 仅供「未知模型」时对层窗 body 内算子做类型灰字猜测，不参与结构断言 */
   var PA_MODELS = [
     /* chain：该模型的层窗来自哪条算子链（seg.scheme 同族词）——'hc'（HcPre/HcPost）
@@ -33,8 +35,8 @@
       ],
       typeHints: {
         SWA: ['SparseAttention', 'FlashAttentionScore', 'FlashAttn', 'PagedAttention', 'Fmha', 'Attn'],
-        C4A: ['C4A', 'C4', 'FusedAttention', 'Mla', 'DecodeAttn'],
-        C128A: ['C128A', 'C128', 'FusedAttention', 'Mla', 'DecodeAttn'],
+        C4A: ['C4A', 'C4', 'FusedAttention', 'Mla', 'DecodeAttn', 'LightningIndexer', 'VllmQuantLightningIndexer'],
+        C128A: ['C128A', 'C128', 'FusedAttention', 'Mla', 'DecodeAttn', 'Compressor'],
         MoE: ['Moe', 'MoE', 'MegaMoe', 'Experts', 'GatedFFN', 'FFN']
       }
     },
@@ -49,8 +51,8 @@
       ],
       typeHints: {
         SWA: ['SparseAttention', 'FlashAttentionScore', 'FlashAttn', 'PagedAttention', 'Fmha', 'Attn'],
-        C4A: ['C4A', 'C4', 'FusedAttention', 'Mla', 'DecodeAttn'],
-        C128A: ['C128A', 'C128', 'FusedAttention', 'Mla', 'DecodeAttn'],
+        C4A: ['C4A', 'C4', 'FusedAttention', 'Mla', 'DecodeAttn', 'LightningIndexer', 'VllmQuantLightningIndexer'],
+        C128A: ['C128A', 'C128', 'FusedAttention', 'Mla', 'DecodeAttn', 'Compressor'],
         MoE: ['Moe', 'MoE', 'MegaMoe', 'Experts', 'GatedFFN', 'FFN']
       }
     },
@@ -205,6 +207,38 @@
       mainStart:  { kind: 'contains', value: 'GeScalar_CastAiCore_Cast' },
       mainEnd:    { kind: 'contains', value: 'ArgMaxV2AiCore_ArgMaxV2' },
       mainEndAlt: { kind: 'contains', value: 'ArgMax' }, // 旧工具链回退（命中时 warning）
+      /* DeepSeek（hc 链）结构证据标记（markers.hc；Name 子串包含）：
+       *   preStart = aclnnIndex_IndexAiCore_Index —— 前处理起始锚（IndexCheck
+       *     不含 'IndexAiCore_Index' 子串，天然消歧）。hc 前处理 = 该算子 ~ 首窗
+       *     HcPre；缺失时回退 Cast（dataset.buildWhole，合法版本差异不告警）。
+       *   indexer/compressor/sparseAttn = 层型证据（seg.js 窗内算子抽样）：
+       *     C4A   = 含 Indexer（VllmQuantLightningIndexer 等，版本名不同但都带
+       *             'Indexer' 字样；aclnnIndex_Index* 前处理算子无 'Indexer'
+       *             子串且在 HcPre/HcPost 窗外，双重防误判）+ Compressor + SparseAttn；
+       *     C128A = Compressor + SparseAttn、无 Indexer（与 C4A 的核心区别）；
+       *     SWA   = SparseAttn（+Matmul）、无 Indexer/Compressor。
+       *   moeHints = MoE 半层窗证据，4 种版本形态：MegaMoE 全融合（新）/
+       *     MoeTokenUnpermute / DispatchFFNCombine / Dispatch+Combine 两算子
+       *     （旧版，通常 = MC2 未启用）——实测形态聚合后界面展示（summary.moeForm）。
+       *   moeForms = 形态判定子串（seg.js 窗内 Name 小写包含；行内按数组序先命中先归，
+       *     DispatchFFNCombine 名内同时含 Dispatch/Combine 子串，须先于两者判定）。
+       *     窗级优先级：MegaMoE > MoeTokenUnpermute > DispatchFFNCombine >
+       *     dispatch+combine 同窗成对（'Dispatch+Combine'，= MC2 未启用）。 */
+      hc: {
+        preStart:   { kind: 'contains', value: 'IndexAiCore_Index' },
+        indexer:    { kind: 'contains', value: 'Indexer' },
+        compressor: { kind: 'contains', value: 'Compressor' },
+        sparseAttn: { kind: 'contains', value: 'SparseAttn' },
+        moeHints: ['MegaMoE', 'MegaMoe', 'MoeGatingTopK', 'MoeTokenUnpermute',
+                   'DispatchFFNCombine', 'Dispatch', 'Combine'],
+        moeForms: {
+          mega:        ['MegaMoE', 'MegaMoe'],       // 全融合（两种拼写）
+          unpermute:   ['MoeTokenUnpermute'],
+          dispatchFfn: ['DispatchFFNCombine'],
+          dispatch:    ['Dispatch'],                  // 与 combine 同窗成对 → 两算子形态
+          combine:     ['Combine']
+        }
+      },
       /* GLM 工具链层结构标记（kernel_details.csv 算子链；均为 Name 子串包含）。
        * 两代工具链（seg.js 按事件结构自动判别，A3 优先）：
        *   A2（单 ANB 层）：Dense 层（整层单窗）  = [Slice(可选)|RmsNorm 起 → AddRmsNormBias 之后的
@@ -438,7 +472,7 @@
     return spec;
   }
 
-  /* 预展开 + 块边界（Flash: [0,2,22,43]；Pro: [0,2,32,61]）+ 单位形态表
+  /* 预展开 + 块边界（Flash: [0,2,42,43]；Pro: [0,2,60,61]）+ 单位形态表
    * _unitKinds：声明 singleTypes 的模型（如 GLM5.1 = 3 单窗 Dense + 75 对窗 DSA）
    * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5-27B，每层恒
    * 注意+FFN 对窗）给出全 'pair'；供 dataset.matchModel 形态校验；未声明者保持

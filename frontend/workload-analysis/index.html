@@ -907,8 +907,16 @@
 <script src="js/parse.worker.js?v=3"></script>
 <script src="js/importer.js?v=3"></script>
 <script src="../query/profiling.js?v=2"></script>
-<script src="/agent/md.js?v=2"></script>
-<script src="/agent/dist/agent.bundle.js?v=2"></script>
+<script>
+(function () {
+  // AI 助手面板（/agent/* 根路径）仅在站点（http/https）环境存在；file:// 双击
+  // 打开时静态引用会报 ERR_FILE_NOT_FOUND（功能不依赖它，控制台须零错误），
+  // 故 file:// 下跳过挂载（ui 侧 PA.agent 判空防护不变）
+  if (location.protocol === 'file:') return;
+  document.write('<script src="/agent/md.js?v=2"><\/script>');
+  document.write('<script src="/agent/dist/agent.bundle.js?v=2"><\/script>');
+})();
+</script>
 <script src="js/ui.js?v=3"></script>
 <script src="js/main.js?v=3"></script>
 </body>

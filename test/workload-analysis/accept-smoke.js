@@ -2,8 +2,9 @@
  *
  * 用途：file:// 双击路径的真实页面冒烟 —— 脚本加载、PA.boot 自启动、空态画廊；
  * 再注入多套合成数据（whole/run Flash 回归、GLM5.1 算子链/A3/PP 分片、Qwen3.5
- * 27B/122B/35B run、MiniMax-M3 整模型/PP 末段、退化 whole 与旧缓存回归）走真实
- * ui.mount 渲染管线，校验结构树 / 条带 / 统计表 DOM 结果与引擎 rec 断言。
+ * 27B/122B/35B run、MiniMax-M3 整模型/PP 末段、DeepSeek-V4-Flash 层型证据/MoE
+ * 形态/MTP 投机步、退化 whole 与旧缓存回归）走真实 ui.mount 渲染管线，校验结构
+ * 树 / 条带 / 统计表 DOM 结果与引擎 rec 断言。
  *
  * 运行（仓库根）：node test/workload-analysis/accept-smoke.js
  *   自动找 Chrome；可用 CHROME 环境变量指定。
@@ -800,6 +801,100 @@ const SCEN = String.raw`
       }
     };
   }
+  function dsvRows(moeForm) {
+    // DeepSeek-V4-Flash 层型证据合成（与 test.js typed fixture 同构）：43 层 =
+    // 2 SWA + 21 C4A + 20 C128A，层型对窗（attn+MoE）×86；前处理 = Index 锚
+    // （IndexCheck 干扰项不含 IndexAiCore_Index 不误判）；主 ArgMax 后 2 步 MTP
+    // 投机突发（SWA 注意 + MoE 短窗对 ×2，5000 间隙 → 独立遍）+ 5 个 verify
+    // ArgMax（首个闭末组，其余空组容错）。
+    var IDXCK='aclnnIndex_IndexCheck_IndexCheck', IDX='aclnnIndex_IndexAiCore_Index',
+        VQLI='VllmQuantLightningIndexerAiCore_VllmQuantLightningIndexer',
+        COMP='CompressorCompressAiCore_Compressor',
+        SAS='SparseAttnSharedkvAiCore_SparseAttnSharedkv';
+    function typeOf(L) { return L <= 2 ? 'SWA' : ((L - 3) % 2 === 0 ? 'C4A' : 'C128A'); }
+    function attnNames(ty) {
+      if (ty === 'SWA') return [SAS, 'QuantMatmulWeightNzOp'];
+      if (ty === 'C4A') return [VQLI, COMP, SAS];
+      return [COMP, SAS];
+    }
+    function moeNames(f) {
+      if (f === 'dispatchpair') return ['aclnnDispatch_DispatchAiCore_Dispatch',
+                                        'aclnnCombine_CombineAiCore_Combine'];
+      return ['MegaMoeMoeGatingTopKHashFusionOp', 'MegaMoeExpertsAiCoreOp'];
+    }
+    function win(rows, preS, d, names, isMoe) { // HcPre + 层型证据算子 + HcPost → 窗
+      rows.push(rowAt({ 'Name':'HcPre','Start Time(us)':preS,'Duration(us)':0 }));
+      for (var i = 0; i < names.length; i++) {
+        rows.push(rowAt({ 'Name':names[i],'Start Time(us)':preS + d * (i + 1) / (names.length + 1),
+          'Duration(us)':10,
+          'aic_mac_ratio': isMoe ? 0.25 : 0.95, 'aiv_vec_ratio': isMoe ? 0.8 : 0.15 }));
+      }
+      rows.push(rowAt({ 'Name':'HcPost','Start Time(us)':preS + d,'Duration(us)':0 }));
+      return preS + d;
+    }
+    var rows = [];
+    addKernel(rows, 'RooflineFillOp', 100, 20);            // 首行 → minStart=100
+    addKernel(rows, 'GeScalar_CastAiCore_Cast', 2000, 50); // Cast（Index 缺席时的回退锚）
+    addKernel(rows, IDXCK, 2100, 10);                      // 前处理干扰项
+    addKernel(rows, IDX, 2300, 10);                        // 前处理锚：Index ~ 首窗 HcPre
+    var pre = 4000, lastE = 0;
+    for (var i = 0; i < 86; i++) {                         // 43 层 × attn/MoE 层型对窗
+      var L = Math.floor(i / 2) + 1;
+      lastE = win(rows, pre, 4000, (i % 2 === 0) ? attnNames(typeOf(L)) : moeNames(moeForm),
+                  i % 2 === 1);
+      pre += 4035;                                         // 4000 窗宽 + 35 间隙（同 whole 场景）
+    }
+    addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500, 100); // 主采样（主遍止锚）
+    var b0 = lastE + 5000;                                 // 5000 间隙 → 投机突发独立成遍
+    for (var m = 0; m < 2; m++) {                          // 2 步 MTP：SWA 注意窗（步界）+ MoE 窗
+      lastE = win(rows, b0, 300, attnNames('SWA'), false);
+      lastE = win(rows, lastE + 30, 300, moeNames(moeForm), true);
+      b0 = lastE + 30;
+    }
+    for (var va = 0; va < 5; va++) {                       // verify ArgMax ×5（末组闭合）
+      addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500 + va * 200, 100);
+    }
+    return rows;
+  }
+  function mountDsv(id, opts) {
+    // DeepSeek-V4-Flash 层型证据整模型：Indexer/Compressor/SparseAttn 窗证据 →
+    // exact 43 层层型序校验（仅告警）；Index 前处理锚（回退 Cast）；主 ArgMax 后
+    // MTP×2 投机步（SWA+MoE，不计层）；MoE 形态众数（MegaMoE 全融合 /
+    // Dispatch+Combine 两算子分立 = MC2 未启用）。
+    opts = opts || {};
+    var text = csvOf(dsvRows(opts.moe || 'mega'));
+    var full = PA.parse.parseFull(text, 'v0');
+    var slim = PA.parse.parseText(text, 'v0').seg;
+    var rec = PA.dataset.assemble({ form: 'whole', ranks: [{ key: 'v0', dir: '合成DSV4', seg: slim }],
+                                    models: PA.models.MODELS, sem: PA.models.SEMANTICS });
+    PA.ui.mount({ id: id, rec: rec, meta: { name: '合成·DeepSeek-V4-Flash' },
+                  segs: new Map([['v0', full]]) });
+    return {
+      rec: { form: rec.form, conf: rec.confidence, model: rec.model && rec.model.id, layers: rec.layers,
+             primaryIdx: rec.primaryIdx, nPass: rec.passes.length, nWin: slim.windows.length,
+             modelStartUs: rec.summary.modelStartUs, preUs: rec.summary.preUs, postUs: rec.summary.postUs,
+             specCount: rec.summary.specCount, argMaxTotal: rec.summary.argMaxTotal,
+             mtpN: rec.summary.mtpN, moeForm: rec.summary.moeForm,
+             specSteps: (rec.summary.specSteps || []).map(function (s) {
+               return { step: s.step, preUs: s.preUs, faUs: s.faUs, moeUs: s.moeUs, postUs: s.postUs };
+             }),
+             passInfo: rec.passes.map(function (p) {
+               return { sampling: p.sampling, mtp: p.mtp, specStep: p.specStep };
+             }),
+             warns: rec.warnings.length, warnText: rec.warnings.join('；') },
+      dom: {
+        summText: (document.getElementById('summbar') || {}).textContent || '',
+        archCells: document.querySelectorAll('#arch .arch-cell').length,
+        archMeta: (document.getElementById('archMeta') || {}).textContent || '',
+        archNote: (document.getElementById('archNote') || {}).textContent || '',
+        modText: (document.getElementById('modbar') || {}).textContent || '',
+        legend: (document.getElementById('legend') || {}).textContent || '',
+        treeLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
+          return e.textContent;
+        })
+      }
+    };
+  }
   try {
     out.whole = mountWhole('smoke-whole');
     // ===== 新增功能：#2 架构图 / #4 汇总条 / #1 阶段子行 / #3 排序筛选 =====
@@ -1014,6 +1109,12 @@ const SCEN = String.raw`
 
     // ===== MiniMax-M3 单卡 PP 末段分片（后 32/60 层，含采样头）→ 后缀匹配 =====
     out.mm3Shard = mountMm3Shard('smoke-mm3-shard');
+
+    // ===== DeepSeek-V4-Flash：层型证据 + Index 锚 + MTP×2 + MoE 形态（86 typed 窗）=====
+    out.dsv = mountDsv('smoke-dsv');
+
+    // ===== DeepSeek-V4-Flash Dispatch+Combine 形态（两算子分立 = MC2 未启用）=====
+    out.dsvPair = mountDsv('smoke-dsv-pair', { moe: 'dispatchpair' });
 
     PA.ui.viewGallery();
   } catch (e) {
@@ -1501,6 +1602,57 @@ async function main() {
        { l29: MS && MS.dom.l29, has28: MS && MS.dom.hasL28 });
     ok(MS && MS.dom.summText.indexOf('exact（分片推断）') >= 0 && MS.dom.summText.indexOf('后 32/60 层') >= 0,
        'MiniMax 末段分片摘要条：exact（分片推断）+ 后 32/60 层', MS && MS.dom.summText);
+
+    console.log('== 场景：DeepSeek-V4-Flash 层型证据（typed 86 窗 + Index 锚 + MTP×2 + MoE 形态）==');
+    const V = w.dsv;
+    ok(!!V && V.rec.model === 'DeepSeek-V4-Flash' && V.rec.conf === 'exact' && V.rec.form === 'whole',
+       'DSV 装配完成：exact DeepSeek-V4-Flash（Indexer/Compressor 层型证据对窗）', V && V.rec);
+    ok(V && V.rec.layers === 43 && V.rec.nWin === 90 && V.rec.nPass === 2 && V.rec.primaryIdx === 0,
+       'DSV 结构：43 层 / 90 窗（86 层型对 + 4 投机短窗）/ 主遍 + 投机遍', V && V.rec);
+    ok(V && Math.abs(V.rec.modelStartUs - 2200) < 1e-6 && Math.abs(V.rec.preUs - 1700) < 1e-6,
+       'DSV 前处理：主模型起 = Index 锚 2200µs / 前处理 1700µs（IndexCheck 干扰不误判，非 Cast 回退 1900）',
+       V && { ms: V.rec.modelStartUs, pre: V.rec.preUs });
+    ok(V && Math.abs(V.rec.postUs - 600) < 1e-6,
+       'DSV 后处理：末模型窗 → 主 ArgMax 600µs（既有口径不变）', V && V.rec.postUs);
+    ok(V && V.rec.mtpN === 2 && V.rec.specCount === 5 && V.rec.argMaxTotal === 6 && V.rec.warns === 0,
+       'DSV 摘要：MTP×2（结构口径，不计层）/ 投机 5 次（ArgMax 口径）/ ArgMax 共 6 / 无警告',
+       V && V.rec);
+    ok(V && V.rec.moeForm === 'MegaMoE', 'DSV MoE 形态：MegaMoE（众数）', V && V.rec.moeForm);
+    ok(V && V.rec.passInfo.length === 2 && V.rec.passInfo[1].mtp === true
+       && V.rec.passInfo[1].sampling === true && V.rec.passInfo[1].specStep === 2,
+       'DSV 投机遍：全 spec 遍标 mtp/sampling/specStep=2（hc 遍级门槛）', V && V.rec.passInfo);
+    ok(V && JSON.stringify(V.rec.specSteps) === JSON.stringify([
+         { step: 1, preUs: 4400, faUs: 300, moeUs: 300, postUs: 0 },
+         { step: 2, preUs: 0, faUs: 300, moeUs: 300, postUs: 600 }]),
+       'DSV 投机步四段：步1 前处理 4400µs（主 ArgMax→首窗）/ 步2 后处理 600µs（末窗→verify），SWA/MoE 各 300µs',
+       V && V.rec.specSteps);
+    ok(V && V.dom.summText.indexOf('MoE 形态') >= 0 && V.dom.summText.indexOf('MegaMoE 全融合') >= 0
+       && V.dom.summText.indexOf('MTP×2（SWA+MoE）') >= 0,
+       'DSV 摘要条：MoE 形态 MegaMoE 全融合 + 投机推理 MTP×2（SWA+MoE）', V && V.dom.summText);
+    ok(V && V.dom.archCells === 43 && V.dom.archNote.indexOf('C4A×21') >= 0
+       && V.dom.archNote.indexOf('MoE 形态 MegaMoE 全融合') >= 0,
+       'DSV 架构图：43 格 + 注记 C4A×21 · MoE 形态 MegaMoE 全融合', V && V.dom.archNote);
+    ok(V && V.dom.treeLabels.indexOf('投机步 1') >= 0 && V.dom.treeLabels.indexOf('投机步 2') >= 0
+       && V.dom.treeLabels.indexOf('投机推理（MTP×2 · SWA+MoE）') >= 0
+       && V.dom.treeLabels.indexOf('SWA 注意') >= 0,
+       'DSV 结构树：MTP×2 · SWA+MoE 分组 + 投机步 1/2（SWA 注意/MoE/前后处理子行）',
+       V && V.dom.treeLabels);
+    ok(V && V.dom.modText.indexOf('MTP×2（SWA+MoE，未计入占比）') >= 0,
+       'DSV 模块汇总条：投机注记（SWA+MoE，未计入占比）', V && V.dom.modText);
+    ok(V && V.dom.legend.indexOf('MTP 投机（SWA+MoE）') >= 0,
+       'DSV 图例：MTP 投机（SWA+MoE）条目', V && V.dom.legend);
+
+    console.log('== 场景：DeepSeek-V4-Flash Dispatch+Combine 形态（MC2 未启用标注）==');
+    const VP = w.dsvPair;
+    ok(!!VP && VP.rec.model === 'DeepSeek-V4-Flash' && VP.rec.conf === 'exact'
+       && VP.rec.layers === 43 && VP.rec.mtpN === 2 && VP.rec.warns === 0,
+       'DSV Dispatch+Combine：仍 exact 43 层 / MTP×2 / 无警告（裸 Dispatch/Combine 靠窗内成对证据补强 kind）',
+       VP && VP.rec);
+    ok(VP && VP.rec.moeForm === 'Dispatch+Combine',
+       'DSV Dispatch+Combine：MoE 形态 = Dispatch+Combine（两算子分立）', VP && VP.rec.moeForm);
+    ok(VP && VP.dom.summText.indexOf('Dispatch+Combine（MC2 未启用）') >= 0
+       && VP.dom.archNote.indexOf('Dispatch+Combine（MC2 未启用）') >= 0,
+       'DSV Dispatch+Combine：摘要条/架构注记标「MC2 未启用」', VP && VP.dom.summText);
 
     console.log('== 场景：doImport 显式读取 + 失败回显（stub 目录选择器） ==');
     await evalJS(cdp, SCEN_IMPORT, true);

@@ -328,64 +328,85 @@ function () {
     }
     return false;
   }
-  /** MTP 投机步树节点：前处理 / FA 全注意 / MoE / 后处理 */
-  function mtpPassNode(seg, p, pi, rk) {
-    var step = p.specStep || 0;
-    var faW = null, moeW = null, postW = null, pre = null, postSpan = null;
+  /** MTP 投机步树节点：前处理 / FA 全注意 / MoE / 后处理。
+   * 一遍可含多步（hc：主 ArgMax 后整段投机突发常为独立一遍；Qwen：一步一遍）——
+   * 按窗 specStep 分组，一步一节点；hc 注意窗是无 role 的 kind 窗（SWA），标签
+   * 随 scheme 切换 */
+  function mtpPassNodes(seg, p, pi, rk) {
+    var isHc = seg.scheme === 'hc';
+    var steps = [], byStep = {};
     for (var w = p.winLo; w <= p.winHi; w++) {
       var ww = seg.windows[w];
-      if (!ww) continue;
-      if (ww.specPreS != null && ww.specPreE != null && ww.specPreE > ww.specPreS) {
-        pre = { s: ww.specPreS, e: ww.specPreE };
-      }
-      if (ww.specPost) postW = ww;
-      else if (ww.specPostS != null && ww.specPostE != null && ww.specPostE > ww.specPostS) {
-        postSpan = { s: ww.specPostS, e: ww.specPostE };
-      }
-      if (ww.role === 'attn' && ww.fa && !ww.specPost) faW = ww;
-      else if (ww.role === 'moe') moeW = ww;
-      if (ww.specStep) step = ww.specStep;
+      if (!ww || !ww.spec || !ww.specStep) continue;
+      var st = byStep[ww.specStep];
+      if (!st) { st = byStep[ww.specStep] = { step: ww.specStep, wins: [] }; steps.push(st); }
+      st.wins.push(ww);
     }
-    var kids = [];
-    if (pre) kids.push({
-      label: '前处理', sub: U.fmtUs(pre.e - pre.s),
-      sel: { rk: rk, kind: 'span', t0: pre.s, t1: pre.e, passIdx: pi, spec: 'pre', specStep: step },
-      bw: catColor('cast')
+    var out = [];
+    steps.forEach(function (st) {
+      var faW = null, moeW = null, postW = null, pre = null, postSpan = null;
+      st.wins.forEach(function (ww) {
+        if (ww.specPreS != null && ww.specPreE != null && ww.specPreE > ww.specPreS) {
+          pre = { s: ww.specPreS, e: ww.specPreE };
+        }
+        if (ww.specPost) postW = ww;
+        else if (ww.specPostS != null && ww.specPostE != null && ww.specPostE > ww.specPostS) {
+          postSpan = { s: ww.specPostS, e: ww.specPostE };
+        }
+        if (ww.role === 'attn' && ww.fa && !ww.specPost) faW = ww;
+        else if (ww.role === 'moe') moeW = ww;
+        else if (!ww.role && ww.kind === 'attn' && !ww.specPost) faW = ww; // hc SWA 注意窗
+        else if (!ww.role && ww.kind === 'moe') moeW = ww;                // hc MoE 窗
+      });
+      var kids = [];
+      if (pre) kids.push({
+        label: '前处理', sub: U.fmtUs(pre.e - pre.s),
+        sel: { rk: rk, kind: 'span', t0: pre.s, t1: pre.e, passIdx: pi, spec: 'pre', specStep: st.step },
+        bw: catColor('cast')
+      });
+      if (faW) kids.push({
+        label: isHc ? 'SWA 注意' : 'FA 全注意', sub: U.fmtUs(faW.e - faW.s),
+        sel: { rk: rk, kind: 'layer', passIdx: pi, w0: faW.k, w1: null, spec: 'fa', specStep: st.step },
+        bw: catColor('FA')
+      });
+      if (moeW) kids.push({
+        label: 'MoE', sub: U.fmtUs(moeW.e - moeW.s),
+        sel: { rk: rk, kind: 'layer', passIdx: pi, w0: moeW.k, w1: null, spec: 'moe', specStep: st.step },
+        bw: catColor('MoE')
+      });
+      if (postW) kids.push({
+        label: '后处理', sub: U.fmtUs(postW.e - postW.s),
+        sel: { rk: rk, kind: 'layer', passIdx: pi, w0: postW.k, w1: null, spec: 'post', specStep: st.step },
+        bw: catColor('argmax')
+      });
+      else if (postSpan) kids.push({
+        label: '后处理', sub: U.fmtUs(postSpan.e - postSpan.s),
+        sel: { rk: rk, kind: 'span', t0: postSpan.s, t1: postSpan.e, passIdx: pi, spec: 'post', specStep: st.step },
+        bw: catColor('argmax')
+      });
+      out.push({
+        label: '投机步 ' + st.step,
+        sub: (isHc ? 'SWA+MoE' : 'FA+MoE') + ' · ' + U.fmtUs(st.wins[st.wins.length - 1].e - st.wins[0].s),
+        tag: 'MTP',
+        closed: true,
+        children: kids,
+        sel: { rk: rk, kind: 'pass', passIdx: pi, spec: 'mtp', specStep: st.step },
+        bw: catColor('argmax')
+      });
     });
-    if (faW) kids.push({
-      label: 'FA 全注意', sub: U.fmtUs(faW.e - faW.s),
-      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: faW.k, w1: null, spec: 'fa', specStep: step },
-      bw: catColor('FA')
-    });
-    if (moeW) kids.push({
-      label: 'MoE', sub: U.fmtUs(moeW.e - moeW.s),
-      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: moeW.k, w1: null, spec: 'moe', specStep: step },
-      bw: catColor('MoE')
-    });
-    if (postW) kids.push({
-      label: '后处理', sub: U.fmtUs(postW.e - postW.s),
-      sel: { rk: rk, kind: 'layer', passIdx: pi, w0: postW.k, w1: null, spec: 'post', specStep: step },
-      bw: catColor('argmax')
-    });
-    else if (postSpan) kids.push({
-      label: '后处理', sub: U.fmtUs(postSpan.e - postSpan.s),
-      sel: { rk: rk, kind: 'span', t0: postSpan.s, t1: postSpan.e, passIdx: pi, spec: 'post', specStep: step },
-      bw: catColor('argmax')
-    });
-    return {
-      label: '投机步 ' + step,
-      sub: 'FA+MoE · ' + U.fmtUs(p.d),
-      tag: 'MTP',
-      closed: true,
-      children: kids,
-      sel: { rk: rk, kind: 'pass', passIdx: pi, spec: 'mtp', specStep: step },
-      bw: catColor('argmax')
-    };
+    return out;
   }
-  function mtpGroupNode(nodes) {
+  function mtpGroupNode(nodes, modTxt) {
     if (!nodes.length) return null;
+    // 步数 = 不同 specStep 数：hc 步号按主遍重置（N 次 decode × 3 步 → MTP×3，
+    // 即投机深度）；Qwen 步号全局递增 → 与节点数一致
+    var seen = {}, nStep = 0;
+    nodes.forEach(function (nd) {
+      var s = nd.sel && nd.sel.specStep;
+      if (s != null && !seen[s]) { seen[s] = true; nStep++; }
+    });
     return {
-      label: '投机推理（MTP×' + nodes.length + ' · FA+MoE）',
+      label: '投机推理（MTP×' + (nStep || nodes.length) + ' · ' + (modTxt || 'FA+MoE') + '）',
       rowCls: 't1',
       children: nodes
     };
@@ -465,6 +486,16 @@ function () {
           }
           out.t0 = cs ? cs.s : 0;
           out.t1 = first.s;
+        } else if (seg.scheme === 'hc' && first) {
+          // hc 前处理带：首窗前最后一个 Index 锚点（aclnnIndex_IndexAiCore_Index）~ 首窗起点；
+          // 无 Index 证据（旧工具链/版本差异，合法）→ 保持 [0, first.s) 整段
+          var idxs = (seg.markers && seg.markers.hcPreStart) || [];
+          var ix = null;
+          for (var xi = 0; xi < idxs.length; xi++) {
+            if (idxs[xi].s <= first.s) ix = idxs[xi];
+            else break;
+          }
+          if (ix) { out.t0 = ix.s; out.t1 = first.s; }
         }
       } else if (sel.kind === 'post') {
         var lastW = ws.length ? ws[ws.length - 1] : null;
@@ -528,7 +559,8 @@ function () {
       if (s.modelStartUs != null) kv(bar, '主模型', U.fmtUs(s.modelEndUs - s.modelStartUs));
       if (s.preUs != null) kv(bar, '前处理', U.fmtUs(s.preUs));
       if (s.postUs != null) kv(bar, '后处理', U.fmtUs(s.postUs));
-      if (s.mtpN > 0) kv(bar, '投机推理', 'MTP×' + s.mtpN + '（FA+MoE）');
+      if (s.moeForm) kv(bar, 'MoE 形态', moeFormLabel(s.moeForm));
+      if (s.mtpN > 0) kv(bar, '投机推理', 'MTP×' + s.mtpN + '（' + (recIsHc(rec) ? 'SWA+MoE' : 'FA+MoE') + '）');
       else if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
       // 退化 whole（无层标记）记录 passes 为空集合（老缓存可能缺字段——判空防崩）
       var ps = rec.passes || [];
@@ -537,6 +569,7 @@ function () {
       var s2 = rec.summary || {};
       kv(bar, 'Stage', String(s2.nStage || 0));
       kv(bar, 'chunk 切分', (s2.chunkN || 0) + ' 段');
+      if (s2.moeForm) kv(bar, 'MoE 形态', moeFormLabel(s2.moeForm));
       if (rec.ranges && rec.ranges.length) {
         var rs = rec.ranges.filter(function (r) { return r[1] > 0; })
           .map(function (r) { return r[0] + '-' + r[1]; });
@@ -570,6 +603,21 @@ function () {
     el.appendChild(h('span', 'k', k));
     el.appendChild(h('span', 'v', v));
     bar.appendChild(el);
+  }
+  /** hc MoE 实测形态 → 展示标签（Dispatch+Combine 两算子分立 = MC2 未启用） */
+  function moeFormLabel(f) {
+    if (f === 'MegaMoE') return 'MegaMoE 全融合';
+    if (f === 'Dispatch+Combine') return 'Dispatch+Combine（MC2 未启用）';
+    return f;
+  }
+  /** 记录是否 hc 链（模型库声明 chain:'hc' 或首卡 seg.scheme==='hc'）——MTP/投机文案用 */
+  function recIsHc(rec) {
+    if (rec && rec.model && rec.model.chain === 'hc') return true;
+    if (rec && rec.ranks && rec.ranks.length && vm && vm.segs) {
+      var s0 = vm.segs.get(rec.ranks[0].key);
+      if (s0 && s0.scheme === 'hc') return true;
+    }
+    return false;
   }
 
   /* ---------------- 左树 ---------------- */
@@ -702,9 +750,11 @@ function () {
         sel: { rk: rk, kind: 'pass', passIdx: pi }
       };
       if (passIsMtp(p, seg)) {
-        var mtpNode = mtpPassNode(seg, p, pi, rk);
-        bMtp.push(mtpNode);
-        per.push(mtpNode);
+        var mtpNodes = mtpPassNodes(seg, p, pi, rk);
+        for (var mn = 0; mn < mtpNodes.length; mn++) {
+          bMtp.push(mtpNodes[mn]);
+          per.push(mtpNodes[mn]);
+        }
         continue;
       }
       if (p.sampling) {
@@ -756,7 +806,7 @@ function () {
     }
     // 分组渲染：含相位证据 → Prefill / Decode / MTP 投机 / 采样·未标注（仅渲染存在的组；
     // 组内保持时序）；否则平铺（旧配置/未知链零改动），MTP 步抽成独立组以免混入层格。
-    var mtpGrp = mtpGroupNode(bMtp);
+    var mtpGrp = mtpGroupNode(bMtp, seg.scheme === 'hc' ? 'SWA+MoE' : 'FA+MoE');
     if (nPhased) {
       var groups = [];
       if (bPre.length) groups.push({
@@ -917,10 +967,11 @@ function () {
         var mtpRun = [];
         for (var spi = 0; spi < seg.passes.length; spi++) {
           if (passIsMtp(seg.passes[spi], seg)) {
-            mtpRun.push(mtpPassNode(seg, seg.passes[spi], spi, st.repKey));
+            var mNodes = mtpPassNodes(seg, seg.passes[spi], spi, st.repKey);
+            for (var mni = 0; mni < mNodes.length; mni++) mtpRun.push(mNodes[mni]);
           }
         }
-        var mtpRunGrp = mtpGroupNode(mtpRun);
+        var mtpRunGrp = mtpGroupNode(mtpRun, seg.scheme === 'hc' ? 'SWA+MoE' : 'FA+MoE');
         if (mtpRunGrp) sNode.children.push(mtpRunGrp);
       } else {
         sNode.children.push({ label: '（该卡解析无层标记）', subWarn: true });
@@ -1261,7 +1312,8 @@ function () {
       (countBy['Dense'] ? ' · Dense 层为整层单窗，其余每层含注意+MoE 两阶段'
         : (countBy['LA'] || countBy['FA']) ? (isDenseModel() ? ' · 每层含注意+FFN 两阶段' : ' · 每层含注意+MoE 两阶段')
         : ' · 每层含注意力+MoE 两阶段') +
-      (rec.ppPrefix ? ' · 淡格 = 本卡未覆盖层（单卡 PP 分片，共 ' + (rec.layers - rec.ppPrefix.layers) + ' 层）' : '')));
+      (rec.ppPrefix ? ' · 淡格 = 本卡未覆盖层（单卡 PP 分片，共 ' + (rec.layers - rec.ppPrefix.layers) + ' 层）' : '') +
+      (rec.summary && rec.summary.moeForm ? ' · MoE 形态 ' + moeFormLabel(rec.summary.moeForm) : '')));
     var selG = (sel && sel.kind === 'layer' && sel.layerJ > 0) ? sel.layerJ : 0;
     /* 溢出防护：层格单行最小宽 ≈2px+3px 缝，左列内容宽 ~272px → 48 层已是单行极限
      * （现状最宽 48 层模型 ~2.7px/格仍可辨）；78 层（GLM5.1）单行需 ~390px 会溢出
@@ -1365,7 +1417,7 @@ function () {
       if (p.specN) {
         var mtpN = rec.summary && rec.summary.mtpN;
         var specTxt = mtpN
-          ? ('投机推理 MTP×' + mtpN + '（FA+MoE，未计入占比）')
+          ? ('投机推理 MTP×' + mtpN + '（' + (recIsHc(rec) ? 'SWA+MoE' : 'FA+MoE') + '，未计入占比）')
           : ('主遍结束锚后投机推理 ×' + p.specN + '（未计入占比）');
         mb.appendChild(h('div', 'mb-loading', specTxt));
       }
@@ -1596,18 +1648,21 @@ function () {
       kernRects.push({ x0: xx, x1: xx + ww, y: yy, h: rowH - 2, k: k });
     });
     // MTP 投机步区间：整文件/跨步视图下铺一层标记，避免 FA 色块被当成主模型层
+    // （同 specStep 的连续窗段画一条带；hc 步号按主遍重置，多次 decode 各画各的）
     if (seg.windows && sel && sel.kind !== 'span') {
       var mtpCol = catColor('argmax');
-      var seenStep = {};
       for (var wi = 0; wi < seg.windows.length; wi++) {
         var sw = seg.windows[wi];
-        if (!sw.spec || !sw.specStep || seenStep[sw.specStep]) continue;
-        seenStep[sw.specStep] = true;
+        if (!sw.spec || !sw.specStep) continue;
+        if (wi > 0) {
+          var pv = seg.windows[wi - 1];
+          if (pv.spec && pv.specStep === sw.specStep) continue; // 段内非首窗
+        }
         var ms = sw.specPreS != null ? sw.specPreS : sw.s;
         var me = sw.e;
         for (var wj = wi; wj < seg.windows.length; wj++) {
           var sw2 = seg.windows[wj];
-          if (sw2.specStep !== sw.specStep) break;
+          if (!sw2.spec || sw2.specStep !== sw.specStep) break;
           me = Math.max(me, sw2.e);
           if (sw2.specPostE != null) me = Math.max(me, sw2.specPostE);
         }
@@ -2278,7 +2333,7 @@ function () {
     el.appendChild(legendItem('Cast 前处理', 'c-cast'));
     el.appendChild(legendItem('ArgMax 投机', 'c-arg'));
     if (vm && vm.rec && vm.rec.summary && vm.rec.summary.mtpN) {
-      el.appendChild(legendItem('MTP 投机（FA+MoE）', 'c-arg'));
+      el.appendChild(legendItem('MTP 投机（' + (recIsHc(vm.rec) ? 'SWA+MoE' : 'FA+MoE') + '）', 'c-arg'));
     }
     if (anySchemeHc()) el.appendChild(legendItem('Hc 标记', 'c-mark'));
     el.appendChild(legendItem('其他', 'c-other'));

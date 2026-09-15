@@ -11,6 +11,7 @@ API_BASE_URL = os.environ.get("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/
 
 router = APIRouter()
 _STATUS_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+_STATS_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 _CHAT_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 
@@ -31,6 +32,39 @@ async def proxy_status(request: Request):
     except httpx.HTTPError:
         return Response(content=b'{"ok":false,"configured":false}', media_type="application/json", status_code=502)
     return Response(content=resp.content, status_code=resp.status_code, media_type=resp.headers.get("content-type") or "application/json")
+
+
+async def _proxy_stats(request: Request, path: str, method: str):
+    url = f"{API_BASE_URL}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=_STATS_TIMEOUT) as client:
+            resp = await client.request(
+                method,
+                url,
+                headers=_forward_headers(request),
+                content=(await request.body()) if method != "GET" else None,
+            )
+    except httpx.HTTPError:
+        return Response(
+            content=b'{"error":"stats_unavailable"}',
+            media_type="application/json",
+            status_code=502,
+        )
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type") or "application/json",
+    )
+
+
+@router.get("/api/v1/stats/summary")
+async def proxy_stats_summary(request: Request):
+    return await _proxy_stats(request, "/api/v1/stats/summary", "GET")
+
+
+@router.post("/api/v1/stats/pageview")
+async def proxy_stats_pageview(request: Request):
+    return await _proxy_stats(request, "/api/v1/stats/pageview", "POST")
 
 
 @router.post("/api/v1/profiling-openai/chat/completions")

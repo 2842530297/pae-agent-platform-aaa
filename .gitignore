@@ -6,6 +6,8 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 data/uploads/
+data/pageviews.json
+data/.pageviews.*.tmp
 outputs/
 *.egg-info/
 .pytest_cache/

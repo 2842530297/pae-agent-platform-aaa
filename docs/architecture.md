@@ -6,7 +6,7 @@
 - **显存计算**：同源 KV Cache 计算器，模型 config 离线内置
 - **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
 
-右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；只藏住 API Key，把对话转到 OpenAI 兼容网关。
+右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站访问量（累计 / 今日）。
 
 怎么加 Skill / 工具 / 页面见 [extending.md](extending.md)。
 
@@ -15,7 +15,7 @@
 | 进程 | 入口 | 端口 | 职责 |
 |------|------|------|------|
 | 前端 | `frontend/app.py` | **3000** | Gradio 三列壳、静态页、Skill 目录、同源对话代理 |
-| 后端 | `backend.main:app` | **8000** | 持有 `OPENAI_API_KEY`，转发 `/api/v1/profiling-openai` |
+| 后端 | `backend.main:app` | **8000** | 持有 `OPENAI_API_KEY`，转发 `/api/v1/profiling-openai`，落盘整站 PV |
 
 浏览器只打 `:3000`。助手请求 `/api/v1/profiling-openai/*`，由 `frontend/chat_proxy.py` 转到 `:8000`。密钥不进前端、不进页面。
 
@@ -176,6 +176,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
+| `/api/v1/stats/` | 同源访问量代理（累计 / 今日） |
 | `/health` | 前端存活 |
 
 ## 静态资源怎么缓存
@@ -187,7 +188,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 ## 目录
 
 ```
-backend/                           :8000 密钥 + 转发
+backend/                           :8000 密钥 + 转发 + 整站 PV
 frontend/app.py                      :3000 Gradio 壳 + 静态挂载 + 对话代理
 frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
@@ -214,5 +215,6 @@ test/                                全部自动化测试
 
 - 禁止 `skill_run`，禁止执行用户或 Skill 里的任意脚本
 - 禁止把 Profiling CSV 或未聚合的算子表发到 backend
+- 统计接口只计壳打开次数，不得携带 CSV / 算子表
 - 不外链、不反向代理 GitHub Pages / ModelScope 来算显存
 - 新能力做成某 Skill 的 tool，不要做成启动即可见的全局 tool

@@ -5,7 +5,7 @@
 ```
 test/
   README.md
-  verify_api.py                 FastAPI 代理契约（TestClient）
+  verify_api.py                 FastAPI 代理契约 + 访问量落盘
   verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /query /skills）
   verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
   query/

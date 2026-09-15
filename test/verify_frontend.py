@@ -41,8 +41,10 @@ def main() -> None:
             "/kv-calculator/",
             "/vllm-scheduler/",
             "pae-query",
+            "/api/v1/stats/pageview",
+            "homeVisitStats",
         )
-        _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
+        _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis", "home-visit-stats")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
         _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "notifyScheduler")
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "pa:sched:log", "parseAisbenchHtml", "source: 'scheduler'")
@@ -55,6 +57,11 @@ def main() -> None:
         assert "dropSchedPlot" in home.text
         assert "dropSchedStats" in home.text
         assert "调度数据" in home.text
+        assert "homeVisitStats" in home.text
+        assert "home-visit-stats" in home.text
+
+        stats = client.get("/api/v1/stats/summary")
+        assert stats.status_code != 404, stats.text
 
         _ok(
             client.get("/workload-analysis/"),

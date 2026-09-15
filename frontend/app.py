@@ -110,6 +110,13 @@ footer, .footer, .built-with { display: none !important; }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h3 {
   color: var(--heading) !important;
 }
+.gradio-container .prose #pae-html #pae-shell .home-visit-stats {
+  color: var(--fg3) !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-visit-stats b {
+  color: var(--fg2) !important;
+  font-weight: 600 !important;
+}
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
   color: var(--placeholder) !important;
   -webkit-text-fill-color: var(--placeholder) !important;

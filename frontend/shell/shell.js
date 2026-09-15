@@ -39,6 +39,37 @@
   window.paePage = function () { return current; };
   window.paeReadSid();
 
+  function formatVisit(n) {
+    var s = String(Math.trunc(Number(n) || 0));
+    return s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function paintVisitStats(data) {
+    var el = document.getElementById('homeVisitStats');
+    if (!el || !data || data.pv == null || data.today_pv == null) return;
+    var total = Number(data.pv);
+    var today = Number(data.today_pv);
+    if (!isFinite(total) || !isFinite(today) || total < 0 || today < 0) return;
+    el.innerHTML = '累计访问 <b>' + formatVisit(total) + '</b> · 今日访问 <b>' + formatVisit(today) + '</b>';
+    el.hidden = false;
+  }
+  function pingVisit() {
+    if (window.__paePvSent) return;
+    window.__paePvSent = true;
+    var sid = window.paeReadSid();
+    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
+    function fallback() {
+      fetch('/api/v1/stats/summary')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(paintVisitStats)
+        .catch(function () {});
+    }
+    fetch('/api/v1/stats/pageview', { method: 'POST', headers: headers, body: '{}' })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
+      .then(paintVisitStats)
+      .catch(fallback);
+  }
+  pingVisit();
+
   function applyTheme(theme) {
     var root = document.documentElement;
     var dark = theme === 'dark';

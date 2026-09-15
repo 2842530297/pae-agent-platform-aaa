@@ -111,6 +111,33 @@ var SWIN_D = 300, SWIN_GAP = 30;     // 采样窗短耗时与间隙
 var ATT_N = ['SparseAttentionSparseAttnSoftmaxFusionOp', 'QuantMatmulWeightNzOp'];
 var MOE_N = ['MegaMoeMoeGatingTopKHashFusionOp', 'MegaMoeExpertsAiCoreOp'];
 
+/* DeepSeek-V4 层型/MoE 形态/前处理锚算子名（kernel_details.csv 实测形态）。
+ * DS_IDXCK 为干扰项：不含 'IndexAiCore_Index' / 'Indexer' 子串，验证天然消歧 */
+var DS_IDX = 'aclnnIndex_IndexAiCore_Index';
+var DS_IDXCK = 'aclnnIndex_IndexCheck_IndexCheck';
+var DS_VQLI = 'VllmQuantLightningIndexerAiCore_VllmQuantLightningIndexer';
+var DS_COMP = 'CompressorCompressAiCore_Compressor';
+var DS_SAS = 'SparseAttnSharedkvAiCore_SparseAttnSharedkv';
+var DS_MTP_ARG_N = 5; // MTP 突发段后的 verify ArgMax 数（实测 5-6，首闭末组其余空组）
+
+/** DeepSeek-V4 全局层号 → 层型（Flash/Pro 同构：1-2 SWA，第 3 层起 C4A/C128A 交替，
+ *  末层 C4A；与 matchModel 测试的展开表交替公式一致） */
+function dsvTypeOf(L) { return L <= 2 ? 'SWA' : ((L - 3) % 2 === 0 ? 'C4A' : 'C128A'); }
+/** 层型 → 注意窗算子名（SWA=纯稀疏注意；C4A=Indexer+Compressor+SparseAttn；C128A=Compressor+SparseAttn） */
+function dsvAttnNames(ty) {
+  if (ty === 'SWA') return [DS_SAS, 'QuantMatmulWeightNzOp'];
+  if (ty === 'C4A') return [DS_VQLI, DS_COMP, DS_SAS];
+  return [DS_COMP, DS_SAS];
+}
+/** MoE 形态 → MoE 窗算子名（mega 全融合=旧 MOE_N / unpermute / dispatchffn /
+ *  dispatchpair 两算子同窗 = MC2 未启用） */
+function dsvMoeNames(form) {
+  if (form === 'unpermute') return ['MoeTokenUnpermuteAiCore_MoeTokenUnpermute', 'MoeGatingTopKAiCore_MoeGatingTopK'];
+  if (form === 'dispatchffn') return ['DispatchFFNCombineAiCore_DispatchFFNCombine', 'MoeGatingTopKAiCore_MoeGatingTopK'];
+  if (form === 'dispatchpair') return ['aclnnDispatch_DispatchAiCore_Dispatch', 'aclnnCombine_CombineAiCore_Combine'];
+  return MOE_N;
+}
+
 function lastEOf(firstPre, nWin) { // 连续窗（无大间隙）序列末窗结束
   return firstPre + (nWin - 1) * STEP + WIN_D;
 }
@@ -126,6 +153,15 @@ function addWin(rows, head, preS, d, kind) {
 }
 function addKernel(rows, head, nm, s, d) {
   rows.push(rowAt(head, { 'Name': nm, 'Start Time(us)': s, 'Duration(us)': d }));
+}
+/* 追加一个自定义算子名层窗（typed 模式：按层型/MoE 形态发算子名，等距铺在窗内） */
+function addWinNames(rows, head, preS, d, names) {
+  rows.push(rowAt(head, { 'Name': 'HcPre', 'Start Time(us)': preS, 'Duration(us)': 0 }));
+  for (var i = 0; i < names.length; i++) {
+    rows.push(rowAt(head, { 'Name': names[i], 'Start Time(us)': preS + d * (i + 1) / (names.length + 1), 'Duration(us)': 10 }));
+  }
+  rows.push(rowAt(head, { 'Name': 'HcPost', 'Start Time(us)': preS + d, 'Duration(us)': 0 }));
+  return { s: preS, e: preS + d };
 }
 
 /* 追加 nWin 个等窗：窗 i 起点 = firstPre + i*STEP */
@@ -230,7 +266,16 @@ sec('seg: 合成 3 遍切分 (8,8,7)', function () {
 });
 
 /* ================= D. 整模型 43 窗 fixture（主模型语义） ================= */
-function wholeFileRows(nWin, withTail, withCast, nArg) {
+/* opts（全部可选，缺省 = 旧行为逐字节不变）：
+ *   typed      按层型发窗：nWin 窗 = nWin/2 层（偶数下标注意窗/奇数 MoE 窗），算子名
+ *              按层型（SWA/C4A/C128A）与 MoE 形态发 → seg 窗证据 idx/comp/sa/moeForm
+ *   fromLayer  typed 起始全局层号（默认 1；PP 分片用：33 起 = Flash 末段 33-43 层）
+ *   badLayer   该全局层发错型算子（SWA↔C4A / C4A↔C128A 翻转）→ hcStructureCheck 告警
+ *   moe        MoE 形态 'mega'(默认)|'unpermute'|'dispatchffn'|'dispatchpair'
+ *   preIndex   Cast 与首窗间发 DS_IDXCK 干扰 + DS_IDX 锚（'checkOnly' 仅干扰 → 回退 Cast）
+ *   mtp:n      主 ArgMax 后 n×(SWA 注意窗+MoE 窗) 连续突发段（独立遍）+ verify ArgMax 串 */
+function wholeFileRows(nWin, withTail, withCast, nArg, opts) {
+  opts = opts || {};
   var rows = [HEAD.slice()];
   rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
   var info = { lastE: 0, cast: null, arg: [], minStart: FILL_T };
@@ -238,16 +283,58 @@ function wholeFileRows(nWin, withTail, withCast, nArg) {
     rows.push(rowAt(HEAD, { 'Name': 'aclnnGeScalar_CastAiCore_Cast_0', 'Start Time(us)': CAST_T, 'Duration(us)': 50 }));
     info.cast = CAST_T;
   }
-  var lastE = addWindowsRun(rows, HEAD, nWin, PRE0, WIN_D);
-  info.lastE = lastE;
+  if (opts.preIndex) {
+    addKernel(rows, HEAD, DS_IDXCK, CAST_T + 100, 50); // IndexCheck 干扰（不含 IndexAiCore_Index）
+    if (opts.preIndex !== 'checkOnly') {
+      addKernel(rows, HEAD, DS_IDX, CAST_T + 300, 50);
+      info.index = CAST_T + 300;
+    }
+  }
+  var moeNames = dsvMoeNames(opts.moe);
+  if (opts.typed) {
+    var fromL = opts.fromLayer || 1, tPre = PRE0;
+    for (var tw = 0; tw < nWin; tw += 2) {
+      var gL = fromL + tw / 2;
+      var ty = dsvTypeOf(gL);
+      if (opts.badLayer === gL) ty = ty === 'SWA' ? 'C4A' : (ty === 'C4A' ? 'C128A' : 'C4A');
+      addWinNames(rows, HEAD, tPre, WIN_D, dsvAttnNames(ty));
+      tPre += STEP;
+      addWinNames(rows, HEAD, tPre, WIN_D, moeNames);
+      tPre += STEP;
+    }
+    info.lastE = tPre - STEP + WIN_D;
+  } else {
+    info.lastE = addWindowsRun(rows, HEAD, nWin, PRE0, WIN_D);
+  }
   if (nArg == null) nArg = 2;
   for (var ai = 0; ai < nArg; ai++) {
-    var a = { s: lastE + 500 + ai * 400, d: 100, e: lastE + 600 + ai * 400 };
+    var a = { s: info.lastE + 500 + ai * 400, d: 100, e: info.lastE + 600 + ai * 400 };
     addKernel(rows, HEAD, 'ArgMaxV2AiCore_ArgMaxV2', a.s, a.d);
     info.arg.push(a);
   }
+  if (opts.mtp && nArg >= 1) {
+    // 实测 pp3 形态：主 ArgMax 后 n×(SWA 注意窗+MoE 窗) 连续小窗（步间无 ArgMax，
+    // 按注意窗分步）→ 段后 verify ArgMax 串（首闭末组，其余空组跳过）
+    var b0 = info.lastE + TAIL_GAP, bPre = b0;
+    info.mtp = [];
+    for (var si = 0; si < opts.mtp; si++) {
+      var aW = addWinNames(rows, HEAD, bPre, SWIN_D, dsvAttnNames('SWA'));
+      bPre += SWIN_D + SWIN_GAP;
+      var mW = addWinNames(rows, HEAD, bPre, SWIN_D, moeNames);
+      bPre += SWIN_D + SWIN_GAP;
+      info.mtp.push({ attnS: aW.s, moeE: mW.e });
+    }
+    info.burstEnd = bPre - SWIN_GAP;
+    info.verify = [];
+    for (var va = 0; va < DS_MTP_ARG_N; va++) {
+      var v = { s: info.burstEnd + 500 + va * 200, d: 100, e: info.burstEnd + 600 + va * 200 };
+      addKernel(rows, HEAD, 'ArgMaxV2AiCore_ArgMaxV2', v.s, v.d);
+      info.arg.push(v);
+      info.verify.push(v);
+    }
+  }
   if (withTail) {
-    var t0 = lastE + TAIL_GAP; // 采样遍 4 窗，紧邻主模型（总耗时 ≪ 主模型遍 → 采样遍）
+    var t0 = info.lastE + TAIL_GAP; // 采样遍 4 窗，紧邻主模型（总耗时 ≪ 主模型遍 → 采样遍）
     var pre = t0;
     for (var i = 0; i < 4; i++) {
       addWin(rows, HEAD, pre, SWIN_D, 1);
@@ -333,6 +420,243 @@ sec('dataset: 61 窗 exact Pro / 41 窗 unknown 回退', function () {
   ok(r41.warnings.some(function (w) { return w.indexOf('未命中模型库') >= 0; }),
      '警告：未命中模型库');
   eq(r41.model === null && r41.confidence === 'unknown', true, 'unknown 组合一致');
+});
+
+/* ================= D4. DeepSeek-V4 层型证据（typed fixture） ================= */
+function parseWholeRows(f) {
+  return S.parse(f.rows, C.buildHeaderMap(f.rows[0], ST.headerWanted(SEM)), SEM, {});
+}
+sec('DeepSeek-V4: typed 层型证据（SWA/C4A/C128A）+ 4 种 MoE 形态 + slim 透传', function () {
+  var f = wholeFileRows(86, false, true, 1, { typed: true });
+  var seg = parseWholeRows(f);
+  eq(seg.scheme, 'hc', '方案 hc');
+  eq(seg.windows.length, 86, '86 窗 = 43 层 × 对窗');
+  eq(seg.passes.length, 1, '单遍（无投机/采样段）');
+  // 层型证据逐窗：w0/w2 = 层 1/2 SWA（纯稀疏注意）、w4 = 层 3 C4A（Indexer+Compressor）、
+  // w6 = 层 4 C128A（Compressor 无 Indexer）；w1 等 MoE 窗形态
+  ok(seg.windows[0].sa && !seg.windows[0].idx && !seg.windows[0].comp, '层1 SWA：sa 无 idx/comp');
+  ok(seg.windows[2].sa && !seg.windows[2].idx && !seg.windows[2].comp, '层2 SWA：sa 无 idx/comp');
+  ok(seg.windows[4].idx && seg.windows[4].comp && seg.windows[4].sa, '层3 C4A：idx+comp+sa');
+  ok(seg.windows[6].comp && seg.windows[6].sa && !seg.windows[6].idx, '层4 C128A：comp+sa 无 idx');
+  eq(seg.windows[0].kind, 'attn', 'SWA 注意窗 kind=attn');
+  eq(seg.windows[1].moeForm, 'MegaMoE', 'MoE 窗形态 MegaMoE（全融合）');
+  eq(seg.windows[1].kind, 'moe', 'MoE 窗 kind=moe');
+  ok(seg.windows.every(function (w) { return !w.spec; }), '无投机标记（mtp:0）');
+  // 整模型：86 对窗 = 43 层 exact Flash，层型序全符 → 零警告
+  var rec = D.buildWhole({ key: 'dsv', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.confidence, 'exact', 'typed 86 窗 exact');
+  eq(rec.model && rec.model.id, 'DeepSeek-V4-Flash', '命中 Flash');
+  eq(rec.layers, 43, '43 层');
+  eq(rec.layerRefs.length, 43, 'layerRefs 43（对窗形态）');
+  eq(rec.layerRefs[0], { j: 1, kind: 'pair', w0: 0, w1: 1 }, '层1 = 对窗（w0 注意 + w1 MoE）');
+  eq(rec.warnings.length, 0, '层型序全符 → 无结构告警');
+  eq(rec.summary.moeForm, 'MegaMoE', 'summary.moeForm=MegaMoE');
+  eq(rec.summary.mtpN, 0, '无投机 mtpN=0');
+  eq(rec.summary.argMaxTotal, 1, '单 ArgMax');
+  close(rec.summary.preUs, CAST_T - FILL_T, '无 Index 锚 → 前处理 = Cast 口径（1900）', 1e-6);
+  // Pro（122 窗 = 61 层）同构
+  var fP = wholeFileRows(122, false, true, 1, { typed: true });
+  var recP = D.buildWhole({ key: 'dsvp', dir: 'd', seg: parseWholeRows(fP) }, MODELS, SEM);
+  eq(recP.model && recP.model.id, 'DeepSeek-V4-Pro', 'typed 122 窗命中 Pro');
+  eq(recP.layers, 61, '61 层');
+  eq(recP.summary.moeForm, 'MegaMoE', 'Pro MoE 形态');
+  eq(recP.warnings.length, 0, 'Pro 层型序全符');
+  // 4 种 MoE 形态：unpermute / dispatchffn / dispatchpair（两算子同窗 = MC2 未启用）
+  var forms = [
+    ['unpermute', 'MoeTokenUnpermute'],
+    ['dispatchffn', 'DispatchFFNCombine'],
+    ['dispatchpair', 'Dispatch+Combine']
+  ];
+  forms.forEach(function (fm) {
+    var fx = wholeFileRows(86, false, true, 1, { typed: true, moe: fm[0] });
+    var rx = D.buildWhole({ key: 'dsm', dir: 'd', seg: parseWholeRows(fx) }, MODELS, SEM);
+    eq(rx.summary.moeForm, fm[1], 'MoE 形态 ' + fm[0] + ' → ' + fm[1]);
+    eq(rx.confidence, 'exact', fm[0] + ' 仍 exact Flash');
+  });
+  var fDp = wholeFileRows(86, false, true, 1, { typed: true, moe: 'dispatchpair' });
+  var segDp = parseWholeRows(fDp);
+  eq(segDp.windows[1].moeForm, 'Dispatch+Combine', 'dispatchpair 窗级形态（两算子同窗）');
+  eq(segDp.windows[1].kind, 'moe', '裸 Dispatch/Combine 无全局提示 → hc 证据补强 kind=moe');
+  // slim 透传（浏览器管线同口径）：窗证据 + hcPreStart 标记
+  var fPI = wholeFileRows(86, false, true, 1, { typed: true, preIndex: true });
+  var text = fPI.rows.map(function (r) { return r.join(','); }).join('\r\n');
+  var out = req('js/parse.worker.js').parseText(text, 'dsv-slim');
+  ok(!out.err, 'parseText 无错误');
+  ok(out.seg.windows[4].idx && out.seg.windows[4].comp, 'slim 保留 idx/comp（C4A）');
+  ok(out.seg.windows[0].sa, 'slim 保留 sa（SWA）');
+  eq(out.seg.windows[6].moeForm, null, 'slim 注意窗 moeForm=null');
+  eq(out.seg.windows[1].moeForm, 'MegaMoE', 'slim 保留 moeForm');
+  eq(out.seg.markers.hcPreStart.length, 1, 'slim 透传 hcPreStart（IndexCheck 干扰不计）');
+  close(out.seg.markers.hcPreStart[0].s, CAST_T + 300 - FILL_T, 'hcPreStart = DS_IDX 起点（归零）', 1e-6);
+});
+
+sec('DeepSeek-V4: 层型不符仅告警（保持 exact）+ PP 分片全局层号校验', function () {
+  // 层 3 预期 C4A，发 C128A 算子（comp 无 idx）→ 告警含明细但匹配/置信不变
+  var f3 = wholeFileRows(86, false, true, 1, { typed: true, badLayer: 3 });
+  var r3 = D.buildWhole({ key: 'dsb3', dir: 'd', seg: parseWholeRows(f3) }, MODELS, SEM);
+  eq(r3.confidence, 'exact', '层型不符仍 exact（仅告警不降级）');
+  eq(r3.model && r3.model.id, 'DeepSeek-V4-Flash', '仍命中 Flash');
+  eq(r3.layers, 43, '层数 43 不变');
+  ok(r3.warnings.some(function (w) { return w.indexOf('层型序不符共 1 层') >= 0; }),
+     '汇总告警：层型序不符共 1 层');
+  ok(r3.warnings.some(function (w) { return w.indexOf('层 3 预期 C4A，窗口证据为 C128A') === 0; }),
+     '明细：层 3 预期 C4A 实为 C128A');
+  ok(r3.warnings.some(function (w) { return w.indexOf('疑 Indexer 算子名变更') >= 0; }),
+     '提示：Indexer 算子名变更');
+  // 层 1 预期 SWA，检出 C4A 证据 → SWA 专属提示（前 2 层纯稀疏注意）
+  var f1 = wholeFileRows(86, false, true, 1, { typed: true, badLayer: 1 });
+  var r1 = D.buildWhole({ key: 'dsb1', dir: 'd', seg: parseWholeRows(f1) }, MODELS, SEM);
+  eq(r1.confidence, 'exact', 'SWA 错型仍 exact');
+  ok(r1.warnings.some(function (w) { return w.indexOf('层 1 预期 SWA，窗口证据为 C4A') === 0; }),
+     '明细：层 1 预期 SWA');
+  ok(r1.warnings.some(function (w) { return w.indexOf('前 2 层应为纯稀疏注意') >= 0; }),
+     'SWA 提示：前 2 层纯稀疏注意');
+  // 旧 fixture（无 Indexer/Compressor 算子）→ 记录级证据门跳过，零扰动（显式兼容断言）
+  var fOld = wholeFileRows(43, true, true, 2);
+  var rOld = D.buildWhole({ key: 'dsold', dir: 'd', seg: parseWholeRows(fOld) }, MODELS, SEM);
+  eq(rOld.confidence, 'exact', '旧 fixture exact 不变');
+  ok(!rOld.warnings.some(function (w) { return w.indexOf('层型序不符') >= 0; }),
+     '旧 fixture 无层型校验告警（证据门）');
+  eq(rOld.warnings.length, 0, '旧 fixture 警告数 0（原样）');
+  // PP 末段分片（typed，层 33-43 = 22 窗）+ 全局层 40 错型 → 告警按全局层号（偏移 32）
+  var fPT = wholeFileRows(22, true, true, 1, { typed: true, fromLayer: 33, badLayer: 40 });
+  var rPT = D.buildWhole({ key: 'dspt', dir: 'd', seg: parseWholeRows(fPT) }, MODELS, SEM);
+  eq(rPT.confidence, 'exact', 'PP 分片 exact');
+  eq(rPT.ppPrefix && rPT.ppPrefix.tail, true, '末段分片（含 ArgMax → tail）');
+  eq(rPT.layers, 43, '整模型层数（分片推断）');
+  eq(rPT.layerRefs[0].j, 33, '层号 33 起（全局）');
+  ok(rPT.warnings.some(function (w) { return w.indexOf('层 40 预期 C128A，窗口证据为 C4A') === 0; }),
+     'PP 末段错型按全局层号告警（层 40）');
+  // PP 前缀分片（层 1-11）+ 层 3 错型 → 偏移 0，层号 1 起
+  var fPF = wholeFileRows(22, false, true, 0, { typed: true, fromLayer: 1, badLayer: 3 });
+  var rPF = D.buildWhole({ key: 'dspf', dir: 'd', seg: parseWholeRows(fPF) }, MODELS, SEM);
+  eq(rPF.ppPrefix && rPF.ppPrefix.tail, false, '前缀分片（无 ArgMax）');
+  eq(rPF.layerRefs[0].j, 1, '层号 1 起（前缀无偏移）');
+  ok(rPF.warnings.some(function (w) { return w.indexOf('层 3 预期 C4A') === 0; }),
+     '前缀分片错型告警（层 3）');
+});
+
+sec('DeepSeek-V4: 前处理 Index 锚点（IndexCheck 消歧 + Cast 回退）', function () {
+  // Index 锚（DS_IDX @CAST_T+300）+ IndexCheck 干扰在前 → 锚取后者
+  var f = wholeFileRows(86, false, true, 1, { typed: true, preIndex: true });
+  var rec = D.buildWhole({ key: 'dsix', dir: 'd', seg: parseWholeRows(f) }, MODELS, SEM);
+  close(rec.summary.preUs, PRE0 - (CAST_T + 300), '前处理 = Index 锚 ~ 首窗（1700）', 1e-6);
+  close(rec.summary.modelStartUs, CAST_T + 300 - FILL_T, '主模型起始 = Index 锚起点（2200）', 1e-6);
+  eq(rec.warnings.length, 0, 'Index 锚口径无警告');
+  eq(rec.markers.castN, 1, 'Cast 标记仍在（回退用）');
+  // 无 Cast 仅 Index → 正常锚定，无「未找到 Cast/Index」警告
+  var f2 = wholeFileRows(86, false, false, 1, { typed: true, preIndex: true });
+  var r2 = D.buildWhole({ key: 'dsix2', dir: 'd', seg: parseWholeRows(f2) }, MODELS, SEM);
+  close(r2.summary.preUs, PRE0 - (CAST_T + 300), '无 Cast：前处理仍按 Index 锚', 1e-6);
+  ok(!r2.warnings.some(function (w) { return w.indexOf('未找到 Cast/Index') === 0; }),
+     '无 Cast 仅 Index → 不告警（合法版本差异）');
+  eq(r2.confidence, 'exact', '仍 exact');
+  // 仅 IndexCheck（不含 IndexAiCore_Index）→ 不误判，回退 Cast 口径
+  var f3 = wholeFileRows(86, false, true, 1, { typed: true, preIndex: 'checkOnly' });
+  var seg3 = parseWholeRows(f3);
+  eq(seg3.markers.hcPreStart.length, 0, 'IndexCheck 不入 hcPreStart');
+  var r3 = D.buildWhole({ key: 'dsix3', dir: 'd', seg: seg3 }, MODELS, SEM);
+  close(r3.summary.preUs, CAST_T - FILL_T, '回退 Cast：前处理 1900（原口径）', 1e-6);
+  close(r3.summary.modelStartUs, CAST_T - FILL_T, '主模型起始 = Cast（1900）', 1e-6);
+  eq(r3.warnings.length, 0, '回退 Cast 不告警');
+});
+
+sec('DeepSeek-V4: MTP 投机步（SWA+MoE 突发段 + verify ArgMax 串）', function () {
+  // 实测 pp3 形态复刻：43 层 typed 主遍 → 主 ArgMax → 3×(SWA+MoE) 连续突发段
+  //（独立遍，步间无 ArgMax，按注意窗分步）→ 5 个 verify ArgMax（首闭末组）
+  var f = wholeFileRows(86, false, true, 1, { typed: true, mtp: 3 });
+  var seg = parseWholeRows(f);
+  eq(seg.windows.length, 92, '窗 92 = 86 主模型 + 6 投机');
+  eq(seg.passes.length, 2, '2 遍（主模型 + MTP 突发段）');
+  eq(seg.passes[0].nWin, 86, '主遍 86 窗');
+  ok(!seg.passes[0].mtp, '主遍非 mtp');
+  var specN = 0, specSteps = [];
+  seg.windows.forEach(function (w) {
+    if (w.spec) { specN++; if (specSteps.indexOf(w.specStep) < 0) specSteps.push(w.specStep); }
+  });
+  eq(specN, 6, '投机窗 6（3 步 × SWA+MoE）');
+  eq(specSteps, [1, 2, 3], '投机步号 1..3');
+  var wA1 = seg.windows[86], wM1 = seg.windows[87], wM3 = seg.windows[91];
+  ok(wA1.spec && wA1.sa && !wA1.idx && !wA1.comp && wA1.specStep === 1, '步1 首窗 = SWA 纯稀疏注意');
+  eq(wA1.kind, 'attn', '步1 注意窗 kind=attn');
+  ok(wM1.spec && wM1.moeForm === 'MegaMoE' && wM1.specStep === 1, '步1 次窗 = MoE');
+  close(wA1.specPreS, f.info.arg[0].e - FILL_T, '步1 前处理起 = 主 ArgMax 结束（specPreS）', 1e-6);
+  close(wA1.specPreE, wA1.s, '步1 前处理终 = 首窗起点', 1e-6);
+  ok(wM1.specPostS == null, '步1 无 verify 段（步界闭组，末窗无 specPost）');
+  ok(wM3.specPostS != null && wM3.specPostE != null, '末步 MoE 窗带 verify 段（ArgMax 闭组）');
+  close(wM3.specPostE, f.info.verify[0].e - FILL_T, 'verify 段终 = 首个 verify ArgMax 结束', 1e-6);
+  // 遍级标记：突发段整遍 spec → sampling/mtp/specStep=3（末步）
+  ok(seg.passes[1].sampling && seg.passes[1].mtp, 'MTP 突发段遍 sampling+mtp');
+  eq(seg.passes[1].specStep, 3, '遍 specStep=3');
+  eq(seg.passes[1].nWin, 6, 'MTP 遍 6 窗');
+  // 整模型：投机不计层 → 43 层 exact；mtpN=3=投机深度；specCount=5（verify 串）
+  var rec = D.buildWhole({ key: 'dsmtp', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.confidence, 'exact', 'typed+MTP exact');
+  eq(rec.model && rec.model.id, 'DeepSeek-V4-Flash', '命中 Flash');
+  eq(rec.layers, 43, '43 层（MTP 不污染层数）');
+  eq(rec.summary.mtpN, 3, 'mtpN=3（投机深度）');
+  eq(rec.summary.specCount, 5, 'specCount=5（verify ArgMax 串）');
+  eq(rec.summary.argMaxTotal, 6, 'ArgMax 总数 6（主 1 + verify 5）');
+  eq(rec.summary.moeForm, 'MegaMoE', 'MoE 形态（主遍+突发段同形态）');
+  eq(rec.summary.specSteps.length, 3, 'specSteps 3');
+  eq(rec.summary.specSteps[0].step, 1, 'specSteps[0].step=1');
+  ok(rec.summary.specSteps[0].preUs > 0, '步1 前处理 > 0（主 ArgMax ~ 突发段）');
+  close(rec.summary.specSteps[0].faUs, SWIN_D, '步1 SWA 注意耗时 = 窗耗时', 1e-6);
+  close(rec.summary.specSteps[0].moeUs, SWIN_D, '步1 MoE 耗时 = 窗耗时', 1e-6);
+  eq(rec.summary.specSteps[0].postUs, 0, '步1 无后处理（步界闭组）');
+  eq(rec.summary.specSteps[1].preUs, 0, '步2 无前处理段（步界闭组不设 specPre）');
+  ok(rec.summary.specSteps[2].postUs > 0, '末步后处理 > 0（verify ArgMax 闭组）');
+  close(rec.summary.specSteps[2].postUs, 600, '末步后处理 = 末窗末 ~ 首个 verify ArgMax 末', 1e-6);
+  eq(rec.passes.filter(function (p) { return p.mtp; }).length, 1, '组装 1 个 mtp 遍');
+  eq(rec.passes[1].mtp && rec.passes[1].specStep, 3, 'rec.passes MTP 遍 specStep=3');
+  eq(rec.warnings.length, 0, '组装无警告');
+  // 无投机（mtp:0）→ mtpN=0 且旧采样尾窗永不被误标 spec（显式兼容断言）
+  var fOld = wholeFileRows(43, true, true, 2);
+  var segOld = parseWholeRows(fOld);
+  ok(segOld.windows.slice(43).every(function (w) { return !w.spec; }),
+     '旧 fixture 采样尾 4 窗无 spec（窗内 ArgMax → 弃）');
+  var recOld = D.buildWhole({ key: 'dso', dir: 'd', seg: segOld }, MODELS, SEM);
+  eq(recOld.summary.mtpN, 0, '旧 fixture mtpN=0');
+});
+
+sec('dataset: unknown 层数警告含 PP（流水线并行）提示', function () {
+  // 41 窗（不命中任何模型层数）→ unknown 警告追加 PP 提示（导入全 stage 卡重建）
+  var f41 = wholeFileRows(41, false, false, false);
+  var r41 = D.buildWhole({ key: 'pp41', dir: 'd', seg: parseWholeRows(f41) }, MODELS, SEM);
+  eq(r41.confidence, 'unknown', '41 窗 unknown');
+  ok(r41.warnings.some(function (w) { return w.indexOf('未命中模型库') >= 0; }), '未命中模型库警告');
+  ok(r41.warnings.some(function (w) { return w.indexOf('PP（流水线并行）') >= 0; }),
+     '警告含 PP（流水线并行）提示');
+});
+
+sec('seg: hc 层型/前处理锚/MoE 形态谓词导出', function () {
+  // Indexer（C4A 证据）：VllmQuantLightningIndexer 命中；Index/IndexCheck/Compressor/SparseAttn 不误判
+  ok(S.isHcIndexerName(DS_VQLI, SEM), 'isHcIndexerName(VllmQuantLightningIndexer)');
+  ok(!S.isHcIndexerName(DS_IDX, SEM) && !S.isHcIndexerName(DS_IDXCK, SEM),
+     'Index/IndexCheck 无 Indexer 子串');
+  ok(!S.isHcIndexerName(DS_COMP, SEM) && !S.isHcIndexerName(DS_SAS, SEM),
+     'Compressor/SparseAttn 不误判 Indexer');
+  // 前处理锚：IndexAiCore_Index 命中 Index 不命中 IndexCheck（天然消歧）
+  ok(S.isHcPreStartName(DS_IDX, SEM), 'isHcPreStartName(aclnnIndex_IndexAiCore_Index)');
+  ok(!S.isHcPreStartName(DS_IDXCK, SEM), 'IndexCheck 不误判前处理锚');
+  ok(!S.isHcPreStartName(DS_VQLI, SEM), 'Indexer 不误判前处理锚');
+  // Compressor / SparseAttn
+  ok(S.isHcCompressorName(DS_COMP, SEM), 'isHcCompressorName(Compressor)');
+  ok(!S.isHcCompressorName(DS_VQLI, SEM) && !S.isHcCompressorName(DS_IDX, SEM),
+     'Indexer/Index 不误判 Compressor');
+  ok(S.isHcSparseAttnName(DS_SAS, SEM), 'isHcSparseAttnName(SparseAttn)');
+  ok(!S.isHcSparseAttnName(DS_COMP, SEM) && !S.isHcSparseAttnName(DS_VQLI, SEM),
+     'Compressor/Indexer 不误判 SparseAttn');
+  // MoE 证据（4 形态 + MoeGatingTopK；层型算子不误判）——名字取 dsvMoeNames
+  // （Q_* 常量在本文件后段才赋值，var 提升下此时尚为 undefined）
+  var hcUnp = dsvMoeNames('unpermute')[0], hcDp = dsvMoeNames('dispatchpair');
+  ok(S.isHcMoeHintName(MOE_N[0], SEM) && S.isHcMoeHintName(hcUnp, SEM) &&
+     S.isHcMoeHintName(hcDp[0], SEM) && S.isHcMoeHintName(hcDp[1], SEM) &&
+     S.isHcMoeHintName('MoeGatingTopKAiCore_MoeGatingTopK', SEM),
+     'MoE 证据算子判定（MegaMoE/Unpermute/Dispatch/Combine/GatingTopK）');
+  ok(!S.isHcMoeHintName(DS_VQLI, SEM) && !S.isHcMoeHintName(DS_COMP, SEM) &&
+     !S.isHcMoeHintName(DS_SAS, SEM) && !S.isHcMoeHintName('QuantMatmulWeightNzOp', SEM),
+     '层型/注意算子不误判 MoE');
 });
 
 sec('dataset: matchModel 直接匹配', function () {

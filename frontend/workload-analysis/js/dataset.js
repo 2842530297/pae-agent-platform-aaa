@@ -44,8 +44,13 @@ function () {
    *      AddRmsNormBias 为 attention/MoE 界 → 下一 ANB 至 ArgMax 为本步后处理，
    *      ArgMax 至下一 Gemma 为下一步前处理；窗/遍打 spec/mtp，不计主模型层）；
    *  8 = Qwen3.5-27B 结构口径：前处理 = Cast~GemmaRmsNorm；层序校验 12×(LA×3+FA×1)；
-   *      后处理 = 链末 AddRmsNormBias~ArgMax（tail 窗起）；LA 窗打 la（ChunkGateDelta/Conv1D）。 */
-  var ENGINE_VER = 8;
+   *      后处理 = 链末 AddRmsNormBias~ArgMax（tail 窗起）；LA 窗打 la（ChunkGateDelta/Conv1D）；
+   *  9 = DeepSeek-V4 结构口径：hc 前处理 = IndexAiCore_Index~首窗 HcPre（缺则回退
+   *      Cast，合法版本差异不告警）；层型证据校验（Indexer→C4A/Compressor→C128A，
+   *      仅告警不降级匹配）；MoE 实测形态识别（4 形态，Dispatch+Combine = MC2 未
+   *      启用）；hc MTP 投机步（主 ArgMax 后 SWA+MoE 小窗组逐 ArgMax 闭合标记
+   *      spec，不计层数）。 */
+  var ENGINE_VER = 9;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -67,7 +72,9 @@ function () {
     return out;
   }
 
-  /** Qwen MTP 投机步汇总：按 specStep 聚合前处理 / FA / MoE / 后处理耗时。 */
+  /** MTP 投机步汇总（Qwen FA+MoE / hc SWA+MoE 通用）：按 specStep 聚合前处理 /
+   *  FA(注意) / MoE / 后处理耗时。注意/ MoE 归因：Qwen 按 role+fa/moe 窗标记；
+   *  hc 窗无 role → 按 kind（seg 层型证据补强产出）归因。 */
   function specStepsOf(seg) {
     var by = {}, order = [];
     var ws = (seg && seg.windows) || [];
@@ -88,6 +95,8 @@ function () {
       }
       if (w.role === 'attn' && w.fa && !w.specPost) st.faUs = w.d;
       else if (w.role === 'moe') st.moeUs = w.d;
+      else if (!w.role && w.kind === 'attn' && !w.specPost) st.faUs = w.d; // hc SWA 注意窗
+      else if (!w.role && w.kind === 'moe') st.moeUs = w.d;                // hc MoE 窗
     }
     return order;
   }
@@ -309,6 +318,63 @@ function () {
     }
     return true;
   }
+  /** DeepSeek（hc 链）层型证据校验（仅告警，不降级匹配/置信）：
+   *  记录级证据门：units 的 w0 全无 idx/comp（旧工具链算子名不含 Indexer/Compressor）
+   *  → 直接返回，行为与旧版一致；逐层：w0.idx → 证据型 'C4A'、否则 w0.comp →
+   *  'C128A'、两者皆无 → 跳过该层（SWA 层无正向证据，算子改名的 C4A/C128A 层
+   *  亦不误报）；证据型 ≠ 模型展开表层型 → 记不符（层号取全局层号，PP 末段分片
+   *  由 fromIdx 偏移）。fromIdx = 展开表 0 基偏移（整模型 0 / PP 末段 total-L）。 */
+  function hcStructureCheck(model, units, fromIdx, warnings) {
+    var exp = model._expanded;
+    if (!exp) return;
+    var any = false;
+    for (var i = 0; i < units.length; i++) {
+      if (units[i].w0 && (units[i].w0.idx || units[i].w0.comp)) { any = true; break; }
+    }
+    if (!any) return; // 记录级证据门：无层型证据 → 不校验（旧数据零扰动）
+    fromIdx = fromIdx || 0;
+    var bad = [];
+    for (var j = 0; j < units.length; j++) {
+      var w0 = units[j].w0;
+      if (!w0) continue;
+      var evTy = w0.idx ? 'C4A' : (w0.comp ? 'C128A' : null);
+      if (!evTy) continue; // 无证据层不校验（SWA 无正向证据）
+      var spec = exp[fromIdx + j + 1];
+      if (spec && spec.type !== evTy) bad.push({ g: fromIdx + j + 1, exp: spec.type, ev: evTy });
+    }
+    if (!bad.length) return;
+    var MAX = 10; // 明细上限（超出折叠），汇总行给全量层数
+    var lines = [];
+    for (var b = 0; b < Math.min(bad.length, MAX); b++) {
+      var x = bad[b];
+      var evTxt = x.ev === 'C4A' ? '（检出 Indexer+Compressor）' : '（检出 Compressor、缺 Indexer）';
+      var hint = x.exp === 'SWA'
+        ? '——前 2 层应为纯稀疏注意（SWA），检出层型证据疑层序错位（或 markers.hc 误配）'
+        : (x.exp === 'C4A' && x.ev === 'C128A')
+          ? '——疑 Indexer 算子名变更（校准 markers.hc.indexer）或层序错位'
+          : '——疑层序错位或 markers.hc 证据误配';
+      lines.push('层 ' + x.g + ' 预期 ' + x.exp + '，窗口证据为 ' + x.ev + evTxt + hint);
+    }
+    if (bad.length > MAX) lines.push('…另有 ' + (bad.length - MAX) + ' 层不符（略）');
+    warnings.push('结构证据校验：与 ' + model.id + ' 层型序不符共 ' + bad.length +
+      ' 层（匹配按层数保持，仅告警；明细见下）');
+    warnings.push.apply(warnings, lines);
+  }
+  /** MoE 实测形态聚合（众数）：各卡 MoE 窗 moeForm 计数取最大（DeepSeek hc 链，
+   *  seg 窗证据；无形态证据 → null，旧数据/非 hc 链不展示）。 */
+  function dominantMoeForm(segs) {
+    var by = Object.create(null), best = null;
+    for (var si = 0; si < segs.length; si++) {
+      var ws = (segs[si] && segs[si].windows) || [];
+      for (var wi = 0; wi < ws.length; wi++) {
+        var f = ws[wi].moeForm;
+        if (!f) continue;
+        by[f] = (by[f] || 0) + 1;
+        if (!best || by[f] > by[best]) best = f;
+      }
+    }
+    return best;
+  }
   /** 单位形态摘要文本：'3 单窗+75 对窗'（接受 _unitKinds 字符串数组或 units 对象数组；零计数段省略） */
   function unitFormText(uk) {
     if (!uk || !uk.length) return '对窗';
@@ -399,7 +465,9 @@ function () {
       }
       warnings.push('整模型实测层数 ' + layers + '（' + unitFormText(best.units) +
         '），未命中模型库（可在 models.js 扩展）' +
-        (sameCnt.length ? '；层数与 ' + sameCnt.join('/') + ' 相同但单位形态不符' : ''));
+        (sameCnt.length ? '；层数与 ' + sameCnt.join('/') + ' 相同但单位形态不符' : '') +
+        '；若该卡开启了 PP（流水线并行）则仅含部分层（前缀/末段分片未命中），' +
+        '导入同 run 全部 stage 卡目录可按各 stage 层数之和重建整模型');
     }
     if (ppPrefix) { // PP 前缀分片命中：单卡只含一个 stage 的层，整模型按推断标注
       // 末 stage 判别：lm_head/采样头只在末 stage 执行 → 卡内含 ArgMax 即尾部分片
@@ -411,6 +479,12 @@ function () {
         ' 层 ' + covLo + '-' + covHi + '（' + (ppPrefix.tail ? '后' : '前') + ' ' + ppPrefix.layers +
         '/' + matched.layers + ' 层，推断 PP≥' + ppPrefix.stage + ' 级）；统计与层窗仅含该段，' +
         '架构图淡格为未覆盖层，导入同 run 全部 stage 卡目录可得完整结构');
+    }
+    // hc 层型证据校验（DeepSeek-V4）：Indexer→C4A / Compressor→C128A 逐层比对模型
+    // 展开表（PP 末段分片按全局层号偏移）；仅告警不降级，无证据记录（旧工具链）跳过
+    if (conf === 'exact' && matched && matched.chain === 'hc') {
+      var offS = (ppPrefix && ppPrefix.tail) ? (matched.layers - best.units.length) : 0;
+      hcStructureCheck(matched, best.units, offS, warnings);
     }
     // 主模型语义（需求 3.1；seg 时间已归零）。实测锚点均落在层窗外：
     //   Cast 每遍 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
@@ -439,9 +513,23 @@ function () {
       else break;
     }
     if (!anchorCast && mk.cast.length) anchorCast = mk.cast[0]; // 全部晚于首窗 → 取最早
-    var mainStart = anchorCast ? anchorCast.s : firstW.s;
+    // hc（DeepSeek-V4）：前处理锚 = 首窗前最后 aclnnIndex_IndexAiCore_Index（前处理
+    // 头；IndexCheck 名不含该子串不误判），缺则回退 Cast（合法版本差异，不告警）
+    var anchorIdx = null;
+    if (seg.scheme === 'hc') {
+      var mIdx = mk.hcPreStart || [];
+      for (var ii = 0; ii < mIdx.length; ii++) {
+        if (mIdx[ii].s <= firstW.s) anchorIdx = mIdx[ii];
+        else break;
+      }
+    }
+    var preAnchor = anchorIdx || anchorCast; // 起始锚点：Index 优先（hc），Cast 回退
+    var mainStart = preAnchor ? preAnchor.s : firstW.s;
     var mainEnd = anchor ? anchor.e : lastW.e;
-    if (anchorCast === null) warnings.push('未找到 Cast 主模型起始锚点，以首窗 HcPre 起点代替');
+    if (preAnchor === null) {
+      warnings.push((seg.scheme === 'hc' ? '未找到 Cast/Index 前处理起始锚点' : '未找到 Cast 主模型起始锚点') +
+        '，以首窗 HcPre 起点代替');
+    }
     if (anchor === null) warnings.push('未找到 ArgMax 结束锚点，以末窗 HcPost 结束代替');
     var modelEnd = mainEnd;
     // 投机计数上界 = 下一主模型遍起点：多遍文件后续遍的 ArgMax 属各自遍的主采样，
@@ -455,6 +543,8 @@ function () {
     var primWs = modelWindowsOfPass(seg, primary);
     var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
     // Qwen：前处理 = Cast ~ 首层 GemmaRmsNorm；后处理 = 链末 ANB（tail）~ ArgMax。
+    // hc（DeepSeek-V4）：前处理 = Index 锚 ~ 首窗 HcPre（有 Index 时带宽口径同 Qwen：
+    // 前处理带 ⊂ 主模型时段，modelStartUs = 锚点起点）。
     // 其它链保持 [0, Cast) 与 (末模型窗, ArgMax]。
     var preUs = mainStart;
     var postLo = lastUnitW.e;
@@ -464,6 +554,8 @@ function () {
         var tw = seg.windows[ti];
         if (tw && tw.tail && !tw.spec) { postLo = tw.s; break; }
       }
+    } else if (seg.scheme === 'hc' && anchorIdx) {
+      preUs = Math.max(0, firstW.s - anchorIdx.s);
     }
     // 投机推理 = 主模型结束锚点之后、下一主模型遍之前的每个 ArgMax（每多一个计 1 次）
     var argAfter = argIn.filter(function (a) { return a.s > modelEnd && a.s < nextModelS; });
@@ -486,8 +578,9 @@ function () {
         postUs: mainEnd - postLo,          // Qwen 有 tail 时从末 ANB 起；否则末模型窗末
         specCount: argAfter.length,        // 主遍结束锚点之后的 ArgMax = 投机推理次数
         argMaxTotal: argIn.length,
-        mtpN: specSteps.length,            // FA+MoE 投机步数（结构口径；无则 0）
-        specSteps: specSteps
+        mtpN: specSteps.length,            // FA+MoE / SWA+MoE 投机步数（结构口径；无则 0）
+        specSteps: specSteps,
+        moeForm: dominantMoeForm([seg])    // MoE 实测形态（众数；hc 链无证据时 null）
       },
       passes: seg.passes.map(function (p, i) {
         var ws = modelWindowsOfPass(seg, p);
@@ -601,7 +694,7 @@ function () {
     }
     var totalLayers = stageLayerCounts.reduce(function (a, b) { return a + b; }, 0);
     // 链族门控方案：取首个可用代表卡的 seg.scheme（同一 run 各卡同工具链；无分层卡
-    // scheme=null 不过滤 —— DeepSeek 系模型未声明 chain，照常按层数匹配）
+    // scheme=null 不过滤——门控仅对声明了 chain 的模型生效）
     var runScheme = null;
     for (var rs = 0; rs < stageReps.length; rs++) {
       if (stageReps[rs] && stageReps[rs].seg && stageReps[rs].seg.scheme) {
@@ -705,7 +798,8 @@ function () {
         nStage: stages.length,
         Pmin: Pmin,
         chunkN: Pmin,
-        perStage: sampleInfo
+        perStage: sampleInfo,
+        moeForm: dominantMoeForm(stageReps.map(function (rp) { return rp ? rp.seg : null; }))
       },
       stages: stagesOut,
       stageCounts: stageLayerCounts,
@@ -748,6 +842,8 @@ function () {
     ppPrefixMatch: ppPrefixMatch,
     globalRanges: globalRanges,
     unitFormText: unitFormText,
+    hcStructureCheck: hcStructureCheck,
+    dominantMoeForm: dominantMoeForm,
     ENGINE_VER: ENGINE_VER
   };
 });

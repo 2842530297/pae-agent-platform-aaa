@@ -28,10 +28,13 @@
      run 形态**整体 = 全部 chunk（层遍）各 stage 代表卡相加**（卡间时间轴独立，占比
      仅供参考），其下方展开**分 chunk（层遍）明细**：每 chunk 一行（模块 chip + 耗时 +
      占比 + 迷你堆叠条），**点行即选中该 chunk**（联动树/条带，自动展开所在链）；
-     chunk > 6 个时默认折叠，点标题行展开/收起。
+     chunk > 6 个时默认折叠，点标题行展开/收起；命中 DeepSeek 时摘要条另显
+     **「MoE 形态」**KV（如 `MegaMoE 全融合` / `Dispatch+Combine（MC2 未启用）`），
+     有投机步时模组条附注「投机推理 MTP×N（SWA+MoE，未计入占比）」。
    - **左上 模型架构示意图**：每层 1 个色块（色 ∝ 层注意类型 SWA/C4A/C128A），块间仅
      跨类型段留缝（C4A/C128A 交替连排），hover 出层号/类型/算子繁忙，**点击定位到
-     结构树对应层并联动条带/统计表**；下方注记给出结构计数（如 `C4A×21 · C128A×20`）。
+     结构树对应层并联动条带/统计表**；下方注记给出结构计数（如 `C4A×21 · C128A×20`，
+     DeepSeek 另附实测 MoE 形态，如 `· MoE 形态 MegaMoE 全融合`）。
      **超深模型溢出防护**：左列内容宽约 272px，单行极限 48 层（格最小 2px + 缝 3px）；
      更深模型（如 GLM5.1 78 层）自动切**网格多行均分**（≤96 层 2 行、更深 3 行，
      `repeat(ceil(n/行数), 1fr)`，层序逐行从左到右），≤48 层保持单行不变。
@@ -85,6 +88,31 @@
 **窗口（window）= 半个层**：`HcPre…HcPost` 包住一个注意力或 MoE 半层；
 模型库层与窗口按**交替校验配对**（相邻窗 attn/moe 相异或未知，且为偶数）→ 层单位；
 否则每窗即一层单位（单窗层）。引擎层单位数与模型库匹配 ⇒ exact。
+
+**DeepSeek-V4（Hc 工具链）层型证据 / MoE 形态 / 投机步（`SEMANTICS.markers.hc`，
+Name 子串包含；仅 hc 方案生效，旧工具链数据无证据时一切照旧）**
+- **层型证据**（窗内算子抽样，上限 400 行）：`Indexer`（如 VllmQuantLightningIndexer）
+  → C4A；`Compressor`（无 Indexer）→ C128A；`SparseAttn`（+Matmul，无 Indexer/Compressor）
+  → SWA。窗记 `idx/comp/sa`（slim 投递）。消歧：`aclnnIndex_Index*` 前处理算子在
+  HcPre/HcPost 窗外且名内无 `Indexer` 子串；IndexCheck 不含 `IndexAiCore_Index` 子串。
+- **层型校验（仅告警不降级）**：exact 命中 hc 族后逐层比对证据型 vs 模型库层型
+  （记录级门 = 全数据无 idx/comp 证据则不校验；单层无证据跳过该层，避免算子改名误报），
+  不符仅出警告（汇总 + 逐层明细：层号、预期/实测、原因提示，上限 10 条），命中与
+  置信不变；PP 末段分片按全局层号偏移后比对；run 多卡形态本版不校验（后续项）。
+- **MoE 形态**（MoE 半层窗，4 种版本形态，优先级序）：`MegaMoE` 全融合（新）→
+  `MoeTokenUnpermute` → `DispatchFFNCombine` → 同窗 `Dispatch`+`Combine` 两算子
+  （旧版，= **MC2 未启用**）；窗记 `moeForm`（slim 投递），whole/run 按窗数取众数 →
+  `summary.moeForm`；UI 摘要「MoE 形态」KV + 架构注记（Dispatch+Combine 标
+  「MC2 未启用」）。
+- **hc MTP 投机步**：主遍末窗后首个 ArgMax（主采样）→ 下一主遍首窗之间的窗口按
+  ArgMax 分组；有效步判据 = 组内 ≤3 窗且注意证据（idx/comp/sa 或 attn）与 MoE 证据
+  齐备——普通采样尾的 ArgMax 落在窗内部、永不闭合分组，天然区分。命中窗标
+  `spec/specStep`（短窗），首窗带 `specPreS/E`（主 ArgMax 末~首窗起 = 步前处理）、
+  末窗带 `specPostS/E`（末窗末~闭组 ArgMax 末 = 步后处理，含 verify）；步数 =
+  `mtpN`（**不计层数**）；verify/sample 双 ArgMax 空组跳过；步号按主遍重置。
+- **前处理锚点**：hc 前处理 = 首窗前最后一个 `aclnnIndex_IndexAiCore_Index`
+  （`markers.hc.preStart`）~ 首窗 HcPre；缺 Index 回退 Cast（合法版本差异，不告警），
+  两锚皆缺才告警。详见下文 whole 口径。
 
 **GLM 工具链（无 HcPre/HcPost 标记，按算子链切窗；`SEMANTICS.markers.glm`，Name 子串包含；
 两代工具链 seg.js 按事件结构自动判别，A3 优先）**
@@ -201,9 +229,14 @@ Recurrent×30，混合迭代归 Prefill）。
 
 **整模型（whole，需求 3.1 口径）**
 - 主模型起 = 主遍内首个 `GeScalar_CastAiCore_Cast` 的 Start（缺 → 首窗 HcPre 起点 + 警告）；
+  **hc 链例外**：DeepSeek-V4 主模型起 = 首窗前最后一个 `aclnnIndex_IndexAiCore_Index` 的
+  Start（`modelStartUs` = 锚点起点、`preUs` = 锚点~首窗 HcPre；IndexCheck 不含该子串不
+  误判；缺 Index 回退 Cast，合法版本差异不告警）；
 - 主模型止 = 末窗结束后首个 `ArgMaxV2AiCore_ArgMaxV2`（缺 → 回退末窗 HcPost 结束 + 警告）；
 - 前处理 = [文件首, 主模型起)；后处理 = (末窗 HcPost 末, 主模型止]；
-- **投机推理** = 主模型止之后每个 ArgMax 计 1 次；
+- **投机推理两口径**：`specCount` = 主模型止之后每个 ArgMax 计 1 次（计数口径，verify 亦
+  计入）；`mtpN` = 结构化投机步数（Qwen 草稿链 / hc 主 ArgMax 后 SWA+MoE 短窗组 + ArgMax
+  分组，见上文各链节），**不计层数**；无投机证据的 profile 两值均为 0，界面按需隐藏；
 - 无 HcPre/HcPost 且 MiniMax/Qwen/GLM 链标记亦不齐 → 退化视图：全文件算子序列 + 全模型统计表 +
   警告条（含标记普查与近似命中提示，见上文「结构未识别自诊断」）。
 - **单卡 PP 前缀分片识别**（整模型未命中时回退，用户实测【GLM5.1】Prefill-PP4DP1TP8-A3
@@ -257,6 +290,13 @@ Recurrent×30，混合迭代归 Prefill）。
   C128A×20 + SWA×2**，块边界 `blockBoundaries=[0,2,42,43]`）、`DeepSeek-V4-Pro`
   （61 层 = SWA×2 + (C4A,C128A)×29 + C4A，即 C4A×30 + C128A×29，边界 `[0,2,60,61]`）；
   「架构示意图 / 每层阶段子行 / 模块汇总条」的类型标注与配色均读本库展开层表。
+- **DeepSeek 层型证据校验（`hcStructureCheck`，ver 9 起）**：exact 命中 hc 族且记录内有
+  窗级证据（`idx`/`comp`）时逐层比对——`idx`→C4A、`comp`（无 idx）→C128A、皆无跳过
+  （避免算子改名的 C4A 层与无证据的 SWA 层误报）；不符仅警告（层号 + 预期/实测 +
+  原因，明细上限 10 条），命中/置信不变（「保持命中 + 详细警告」口径）；PP 末段分片
+  按全局层号偏移 `模型层数 − 卡内层数` 后比对；记录无证据直接返回（旧数据零影响）；
+  run 多卡形态本版不校验（后续项）。MoE 实测形态聚合 `dominantMoeForm`（众数）→
+  `summary.moeForm`。
 - 内置：`GLM5.1`（78 层 = **Dense×3 + DSA+MoE×75**，块边界 `[0,3,78]`）。Dense 层为整层
   **单窗**（`singleTypes:['Dense']`），DSA 层为注意+MoE **对窗**——匹配时除层数外还逐位
   校验单位形态（`_unitKinds` 预展开 78 项：count 相同但形态不符 → 未知 + 「单位形态不符」
@@ -299,7 +339,8 @@ Recurrent×30，混合迭代归 Prefill）。
   保存刷新即可；结构结论只来自 HcPre/HcPost 硬计数，匹配失败显示
   **「未知模型（实测 N 层）」** 仍完整渲染。
 - `SEMANTICS.markers`（models.js）：改 `layerStart/layerEnd`（前缀容差 `HcPre_<hash>_0`）、
-  `mainStart`（Cast 子串）、`mainEnd`（ArgMax）匹配规则；`utilCols` 为统计表 util 列配置。
+  `mainStart`（Cast 子串）、`mainEnd`（ArgMax）匹配规则；`markers.hc`（DeepSeek 层型 /
+  MoE 形态证据子串，含 `moeForms` 形态判定序）见 §2 hc 节；`utilCols` 为统计表 util 列配置。
 
 ---
 
@@ -338,7 +379,8 @@ Recurrent×30，混合迭代归 Prefill）。
   结构更新后，旧缓存数据集无需重新导入即按新结构渲染类型标注/架构图/模块汇总条）；
 - **引擎版本戳 + 打开时自动迁移**：解析/组装语义升级（如 Qwen 模型尾窗剔除、遍相位
   证据扩充、GLM A3 链识别、退化 whole schema 补全、单卡 PP 分片识别、MiniMax-M3 链
-  识别）会 bump `dataset.ENGINE_VER`，
+  识别、DeepSeek-V4 结构口径）会 bump `dataset.ENGINE_VER`（当前 9：
+  hc 前处理 Index 锚 / 层型证据校验 / MoE 形态识别 / hc MTP 投机步），
   记录组装时戳
   `rec._ver`——旧引擎导入固化的缓存记录（如修复前 35B 的「未知模型 实测 41 层」、
   A3 修复前的退化 whole）在**重新打开时自动用缓存的 CSV blob 重解析
@@ -355,7 +397,7 @@ Recurrent×30，混合迭代归 Prefill）。
 
 ```bash
 # 在仓库根目录
-node test/workload-analysis/test.js               # 引擎无头回归（CSV/语义/统计/数据集/导入编排/迁移）—— 840 项全绿
+node test/workload-analysis/test.js               # 引擎无头回归（CSV/语义/统计/数据集/导入编排/迁移）—— 1063 项全绿
                            #   含 GLM5.1：算子链切窗 153 窗/QBM3 缺失回退/尾缺失兜底/
                            #   Hc 方案守卫/形态感知匹配（count 相同形态不符拒配）
                            #   含 GLM5.1 A3（双 ANB 层链）：切窗 153 窗（3 单+75 对）/
@@ -401,7 +443,25 @@ node test/workload-analysis/test.js               # 引擎无头回归（CSV/语
                            #   含引擎迁移：assemble 戳 ENGINE_VER / remigrate 用缓存
                            #   blob 重解析（旧「未知模型 41 层」恢复 exact 35B、保留
                            #   id/name/createdAt、err 卡保留、无缓存 → null）
-node test/workload-analysis/accept-smoke.js       # 浏览器无头验收（需 Chrome；CHROME 环境变量可指定）—— 174 项
+                           #   含 DeepSeek-V4 层型证据（typed fixture）：窗级 idx/comp/sa
+                           #   （Indexer→C4A/Compressor→C128A/SparseAttn→SWA）+ 4 种
+                           #   MoE 形态（MegaMoE/MoeTokenUnpermute/DispatchFFNCombine/
+                           #   Dispatch+Combine 两算子=MC2 未启用）+ slim 透传
+                           #   （idx/comp/sa/moeForm/hcPreStart）
+                           #   含 DeepSeek-V4 层型校验：不符仅告警不降级（C4A↔C128A
+                           #   明细 + Indexer 改名提示/SWA 专属提示/旧 fixture 证据门
+                           #   零扰动）+ PP 前缀·末段分片全局层号偏移告警（层 40）
+                           #   含 DeepSeek-V4 Index 前处理锚：preUs = 锚~首窗/
+                           #   modelStartUs = 锚起点/IndexCheck 不误判/无 Cast 仅 Index
+                           #   不告警/缺锚回退 Cast 原口径
+                           #   含 DeepSeek-V4 MTP 投机步：3×(SWA+MoE) 突发段 →
+                           #   spec/specStep 1..3/specPre·specPost 段归属/遍级
+                           #   mtp+specStep=3/43 层不被污染/mtpN=3·specCount=5（verify
+                           #   串计入）/mtp:0 无标记·旧采样尾窗不误判
+                           #   含 unknown 层数警告 PP 提示（单卡仅含部分层 → 导入
+                           #   全 stage 卡重建）+ hc 谓词导出断言（Indexer/PreStart/
+                           #   Compressor/SparseAttn/MoeHint 消歧矩阵）
+node test/workload-analysis/accept-smoke.js       # 浏览器无头验收（需 Chrome；CHROME 环境变量可指定）—— 190 项
                            #   file:// 打开 → 空态 → 合成 whole/run 真实渲染管线断言
                            #   含新功能：架构图 43 格联动定位/模块汇总条 chip/
                            #   阶段子行展开选中/表头排序三态/筛选清除
@@ -462,6 +522,15 @@ node test/workload-analysis/accept-smoke.js       # 浏览器无头验收（需 
                            #   重新打开自动用缓存重解析恢复，_ver 刷新为当前引擎
                            #   修复回归：kernel_details.csv 重命名（kernel_details_
                            #   0925.csv）模糊命中端到端导入 + 无命中精确文案
+                           #   DeepSeek-V4-Flash 层型证据：合成 typed 86 窗（SWA/C4A/
+                           #   C128A 按层序 + MegaMoE）+ Index 锚 + IndexCheck 干扰 +
+                           #   MTP×2（SWA+MoE 对窗 + verify 串）→ exact 43 层/零警告/
+                           #   preUs·mtpN·moeForm 摘要「MoE 形态 MegaMoE 全融合 ·
+                           #   MTP×2（SWA+MoE）」/架构注记 C4A×21 + MoE 形态/树
+                           #   「投机步 1·2」「投机推理（MTP×2 · SWA+MoE）」「SWA 注意」/
+                           #   modbar 未计入占比注记/图例 MTP 投机（SWA+MoE）
+                           #   DeepSeek-V4 Dispatch+Combine 形态：第二挂载 → 摘要与
+                           #   架构注记「Dispatch+Combine（MC2 未启用）」
 ```
 
 `node test/workload-analysis/test.js real <目录>` 可对真实 Profiling 目录跑集成（阶段 0 的 cc192/A2/0728 数据另有
@@ -489,7 +558,9 @@ js/
   store.js         IndexedDB（kv / 数据集级 / gzip blob / 精简 seg）
   importer.js      导入编排（逐 rank 解析 → 记录 → 缓存）+ remigrate 缓存重解析迁移，
                    Node 可测
-  md.js            Markdown → HTML（测试与独立页仍可引用；壳加载 `/agent/md.js`）
+  md.js            Markdown → HTML（测试与独立页仍可引用；站点环境壳加载 `/agent/md.js`
+                   与 `dist/agent.bundle.js`——**file:// 下跳过挂载**，避免静态根路径引用
+                   报 ERR_FILE_NOT_FOUND，控制台保持零错误；ui 侧 PA.agent 判空防护）
   ui.js            渲染层：树(含层→注意(层型专属名)/MoE·FFN 阶段子行)/架构示意条带/
                    模块汇总条/条带(canvas)/统计表(排序+筛选)/抽屉/对话框
   main.js          应用编排 + 浏览器自启动 + 旧记录打开时 _ver 比对自动迁移
@@ -499,7 +570,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 ```
 
 助手源码与产物在 **`frontend/agent/`**（`npm run build` → `dist/agent.bundle.js`），不在本目录。
-自动化测试在仓库根 `test/workload-analysis/`（`test.js` 840 断言、`accept-smoke.js`）。
+自动化测试在仓库根 `test/workload-analysis/`（`test.js` 1063 断言、`accept-smoke.js`）。
 
 ### 验收对照
 
@@ -534,6 +605,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 | B24 | 架构图超深模型溢出防护（用户实测 GLM5.1 78 层：前 3 Dense + 后 75 DSA、PP 高亮 20 层，单行渲染尾部溢出左列）：左列内容宽 ~272px，层格最小 2px + 缝 3px → 单行极限 48 层；`renderArch` 超出即切**网格多行均分**（`#arch.multi` CSS + 行内 `repeat(ceil(n/行数), 1fr)`：≤96 层 2 行、更深 3 行，层序逐行从左到右），≤48 层保持原单行 flex 布局零变化；整模型与单卡 PP 分片（78 格含淡格）同规则 | accept-smoke GA/GS 断言（archCls 含 multi + archGrid = `repeat(39, 1fr)`，整模型 + 分片双场景） |
 | B25 | 算子统计列模板公共化确认 + 无利用率列数据高亮警示（用户实测 GLM A3 视图只见 Name/Input Shapes/Count 等列，期望与 DeepSeek-V4/Qwen3.5 一致展示 aic_mac_ratio 等 19 列）：模板本就是模型无关公共模块（`stats.js aggregate` 按 CSV 表头存在性驱动、`models.js utilCols/tableCols` 列序 = 需求清单，`aic_mac_time(us)` 重复列去重），time 列 SUM / ratio 列耗时加权平均；排查结论——2026-06 GLM A3 双机实测的 kernel_details.csv 及全部伴生文件（operator_details.csv / op_statistic.csv / trace_view.json / SQLite db TASK·COMPUTE_TASK_INFO 表）均无任何 aic/aiv 列 → `present=0`，界面在图例位显示**高亮警示条**「⚠ 当前Profiling数据中未包含vec_time、vec_ratio等参数，请显示开启PipeUtilization。」（warn 配色加粗、任意模型同规则、不静默缺列）；新版工具数据自动展示全部 19 列 | 真实数据端到端验证（Qwen3.5 实测 CSV present=19、SUM/加权值正确；GLM A3 实测 CSV present=0）+ accept-smoke GA 断言（警示文案两关键词 + warn 底色非透明样式，fixture 切换为旧版工具链 4 列表头） |
 | B26 | MiniMax-M3 模块链整模型：`GemmaRmsNorm`+`AddRmsNormBias`+SA 证据（split_qkv_rmsnorm_rope / MsaIndexScore / SparseAttentionScore）→ **mm3 链优先于 Qwen 方案**（同用 Gemma/ANB，以 SA 证据区分；证据缺退 Qwen 链 + 近似命中提示）；**3 FA 全注意层单窗**（GQA `FusedInferAttentionScore`、Partial RoPE `_triton_rope`、起始 `DynamicQuantV2`+`QuantBatchMatmulV3`、`ClippedSwiglu`）+ **57 SA 稀疏注意层对窗**（attn 半层 ANB 起 + moe 半层 `MoeGatingTopK`/`MegaMoE`…）= 60 层 / 121 窗（+tail final norm·lm_head 不计层 + 3 MTP 投机单短窗独立采样遍）；Gemma 对 run≥3 = 遍起点（无 ArgMax 的 PP 卡可靠此切遍）；**60 层 MoE 与 Qwen3.5-397B 同层数同 FFN → 链族门控双向互斥**；投机遍「全窗均 short」两分类（decode 投机遍占多数 87/116，时长阈值失效）；投机计数 = 主模型止后 ArgMax 数（decode specCount 4 = verify+3 MTP；PP 末段无 verify → 3）；单卡 PP 分片 28 前缀 / 32 末段（**28+32 非均分**，±2 容差 + 末段 ArgMax 判别 + 末 L 层形态逐位）；run 对齐 profiler 丢行残遍剔除（<20% 同步剔除保 exact）；UI：架构注记 FA×3·SA×57、层格 tooltip、FA/SA 图例、SparseAttention 阶段名、层形态 3 单窗+57 对窗、60 格 2 行网格 | test.js 引擎断言（96 项：切窗 121 窗/链族门控双向/PP 前缀+末段分片 layerRefs/多遍 decode 投机计数/PP2 run 组装 28+32=60/丢行残遍剔除/SA 证据缺退化）+ accept-smoke MiniMax 双场景（整模型 60 层 exact 渲染全链断言 + PP 末段分片 60 格 32 实 28 淡格/树层 29-60，23 项）+ 真实数据 diag 验证（decode 64k cc16 3s：29 主遍 + 87 采样遍，主遍 3 FA+57 SA 对+tail+3 MTP，specCount=4/遍；prefill 128k PP2：pp0 4 遍 × 28 层前缀 / pp1 32 层末段 + 3 MTP 无 verify） |
+| B27 | DeepSeek-V4-Flash 结构识别增强（层型证据 / MoE 形态 / Index 锚 / MTP 投机步）：hc 窗内算子证据（`markers.hc`）标 `idx/comp/sa`（Indexer→C4A、Compressor→C128A、SparseAttn→SWA）+ `moeForm`（4 种版本形态，优先级 MegaMoE > MoeTokenUnpermute > DispatchFFNCombine > Dispatch+Combine 同窗两算子 = **MC2 未启用**），slim 透传；exact 命中后**层型校验仅告警不降级**（记录级证据门（无 idx/comp 直接返回）+ 无证据层跳过 + 逐层明细上限 10 条；PP 末段按全局层号偏移 `模型层数−卡内层数`；run 多卡本版不校验）；hc 前处理 = `aclnnIndex_IndexAiCore_Index` 锚（IndexCheck 不含该子串天然消歧；缺则回退 Cast，合法版本差异不告警）；hc MTP 投机步 = 主 ArgMax 后 SWA+MoE 短窗组逐 ArgMax 闭合成步（`spec/specStep` + 首末窗 `specPre/PostS/E` 段归属；`mtpN` **不计层数**；普通采样尾窗 ArgMax 落在窗内永不闭合，天然区分）；UI：摘要「MoE 形态」KV（Dispatch+Combine 标「MC2 未启用」）+ 架构注记、「MTP×N（SWA+MoE）」标签（摘要/树分组/modbar 未计入占比注记/图例）、树「投机步 N」子节点与「SWA 注意」阶段名；unknown 层数警告附 PP（流水线并行）提示；`index.html` 修复：`/agent/*` 脚本 file:// 下条件挂载（消除双击打开时控制台 404，站点环境加载不变）；ENGINE_VER bump → 9（旧记录打开自动迁移） | test.js 引擎断言（223 项：typed 层型证据 + 4 形态 + slim 透传 + 校验仅告警 + PP 前缀/末段分片偏移 + Index 锚消歧与 Cast 回退 + MTP 步/段归属/层数不污染 + mtp:0 兼容 + PP 提示 + 谓词消歧矩阵）+ accept-smoke DeepSeek-V4 双场景（typed 86 窗 + Index 锚 + MTP×2 + MegaMoE 渲染全链断言；dispatchpair 第二挂载「MC2 未启用」标注，16 项） |
 | C1 | 重启秒开（缓存结构树）→ 懒解析算子 | 浏览器手动 |
 | C2 | A2 全流程、prof_0728 退化视图（noMarkers）不崩 | test.js real 数据 + 浏览器手动 |
 | C3 | 删除级联、配额提示 | store.js 单测 + 手动 |

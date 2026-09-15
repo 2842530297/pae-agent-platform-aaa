@@ -5,7 +5,13 @@
  * 不做模型匹配/跨卡拼接（dataset.js 职责）；不聚合统计（stats.js 职责）。
  *
  * 窗语义（阶段0 实测校准，详见 probe-report.md 结论段）：
- *   - HcPre..HcPost 一个「半层窗」：注意力半层或 MoE 半层，严格交替；模型 1 层 = 2 窗（attn+moe）。
+ *   - HcPre..HcPost 一个「层窗」（DeepSeek 工具链）：实测两种形态，unitsOfWindows
+ *     奇偶自适应兼容 —— 半层窗（注意力半层 / MoE 半层，严格交替，1 层 = 2 窗）或
+ *     整层窗（1 层 = 1 窗，窗内含注意+MoE 两段算子）。DeepSeek-V4 起（markers.hc）
+ *     另在窗内置层型证据字段（仅 scheme='hc' 产出，旧数据无证据时字段缺席、行为
+ *     不变）：w.idx（含 Indexer → C4A 证据）/ w.comp（Compressor）/ w.sa（SparseAttn）
+ *     / w.moeForm（MoE 实测形态 4 种），dataset.hcStructureCheck 据此按层型序校验
+ *     （Indexer→C4A / Compressor→C128A，仅告警不降级匹配）。
  *   - GLM 工具链（无 Hc 标记）：按算子链切窗，两代工具链自动判别 ——
  *     A2（单 ANB 层）：Dense 层 [Slice(可选)|RmsNorm → AddRmsNormBias 后的
  *     MatmulCommon_MatMulV2] 整层单窗（role='single'）；DSA 半层
@@ -186,6 +192,64 @@ function () {
       if (nm.indexOf(c.moeHints[i]) >= 0) return true;
     }
     return false;
+  }
+  /* ---------- DeepSeek 工具链层型证据标记（markers.hc；Name 子串包含） ----------
+   * HcPre/HcPost 层窗（黑盒）内的层型/MoE 证据算子（DeepSeek-V4-Flash/Pro）：
+   *   preStart   aclnnIndex_IndexAiCore_Index：前处理锚（IndexCheck 名不含该子串，
+   *              天然消歧；dataset 前处理锚点用，缺则回退 Cast）；
+   *   indexer    VllmQuantLightningIndexer 等：C4A 层证据（aclnnIndex_Index* 前处理
+   *              算子无 'Indexer' 子串且在层窗外，双重防误判）；
+   *   compressor Compressor：C4A/C128A 层证据（C128A 与 C4A 的区别 = 无 Indexer）；
+   *   sparseAttn SparseAttn：SWA/C4A/C128A 共有注意证据；
+   *   moeHints   MoE 证据算子（供窗级 moe 归类）；
+   *   moeForms   MoE 实测形态判定（窗内小写包含，见 hcMoeFormEv）——4 种：MegaMoE
+   *              全融合 / MoeTokenUnpermute / DispatchFFNCombine / Dispatch+Combine
+   *              两算子（= MC2 未启用），聚合为 w.moeForm 供 dataset/UI 展示。 */
+  function hcCfg(sem) { return (sem.markers && sem.markers.hc) || null; }
+  function isHcPreStartName(nm, sem) { // aclnnIndex_IndexAiCore_Index：前处理锚
+    var c = hcCfg(sem);
+    return !!c && nm.indexOf(c.preStart.value) >= 0;
+  }
+  function isHcIndexerName(nm, sem) { // Indexer：C4A 层证据
+    var c = hcCfg(sem);
+    return !!c && nm.indexOf(c.indexer.value) >= 0;
+  }
+  function isHcCompressorName(nm, sem) { // Compressor：C4A/C128A 层证据
+    var c = hcCfg(sem);
+    return !!c && nm.indexOf(c.compressor.value) >= 0;
+  }
+  function isHcSparseAttnName(nm, sem) { // SparseAttn：三类层共有注意证据
+    var c = hcCfg(sem);
+    return !!c && nm.indexOf(c.sparseAttn.value) >= 0;
+  }
+  function isHcMoeHintName(nm, sem) { // MoE 证据算子（4 形态 + MoeGatingTopK）
+    var c = hcCfg(sem);
+    if (!c || !c.moeHints) return false;
+    for (var i = 0; i < c.moeHints.length; i++) {
+      if (nm.indexOf(c.moeHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function lcAny(lc, arr) { // 小写子串包含（moeForms 等大小写不敏感判定用）
+    if (!arr) return false;
+    for (var i = 0; i < arr.length; i++) {
+      if (lc.indexOf(String(arr[i]).toLowerCase()) >= 0) return true;
+    }
+    return false;
+  }
+  /** MoE 形态证据行内归类（markers.hc.moeForms 小写包含；ev 就地置位）。
+   *  行内按序先命中先归：DispatchFFNCombine 名内同时含 Dispatch/Combine 子串，
+   *  须先于两者判定，避免全融合单算子被误记两算子形态。窗级优先级见下方
+   *  窗证据扫描（MegaMoE > MoeTokenUnpermute > DispatchFFNCombine > Dispatch+Combine）。 */
+  function hcMoeFormEv(nm, ev, sem) {
+    var c = hcCfg(sem);
+    if (!c || !c.moeForms) return;
+    var f = c.moeForms, lc = nm.toLowerCase();
+    if      (lcAny(lc, f.mega))        ev.mega = true;
+    else if (lcAny(lc, f.unpermute))   ev.unp = true;
+    else if (lcAny(lc, f.dispatchFfn)) ev.dfc = true;
+    else if (lcAny(lc, f.dispatch))    ev.disp = true;
+    else if (lcAny(lc, f.combine))     ev.comb = true;
   }
 
   /* 半层窗类型提示（仅用于配对校验与未知模型灰字猜测；不做结构断言）。
@@ -659,6 +723,106 @@ function () {
     return wins;
   }
 
+  /* ---------- DeepSeek（hc 方案）MTP 投机步识别 ----------
+   * 实测形态（P-3.5K_1.5K-cc192 pp3 卡）：主模型遍 → 主 ArgMax（采样/verify）→
+   * N×(SWA 注意窗+MoE 窗) 连续投机突发段（同遍，窗间仅数 µs）→ verify ArgMax
+   * 串（段后 ~0.7ms 起，5-6 个）→ 下一主模型遍。步与步之间没有 ArgMax —— 按
+   * 「注意窗开新组」分步，不按 ArgMax 分组。主遍判据 = 遍内含层型证据窗
+   * （idx/comp，即 C4A/C128A 层）；投机段的注意窗是纯 SWA（sa 无 idx/comp）不
+   * 算主遍，且其窗耗时可越过短窗阈值（实测末段 2.4-2.9ms），不能用「含非短
+   * 窗」判定。旧数据/fixture 无 Indexer/Compressor 算子 → 无主遍，整体跳过。
+   * 一步有效判据（与普通采样尾的区分，全部满足才标记）：
+   *   ① 组内窗数 ≤3（SWA 草稿层 = 注意窗+MoE 窗，至多再拆一窗）；
+   *   ② 组含注意证据（kind='attn' 或 idx/comp/sa）且含 MoE 证据（kind='moe' 或
+   *      moeForm）—— 纯 MoE 采样尾（无注意窗）永不满足；
+   *   ③ 组由下一注意窗（步界）或 ArgMax 闭合 —— ArgMax 落在窗内部的旧采样窗
+   *      不属于任何组，保持原样；区域末尾无 ArgMax 闭合的末组不判（截断安全）；
+   *      连续 ArgMax 间的空组跳过（verify+sample 多重采样容错）。
+   * 命中 → 组内窗 spec/specStep/short（不计模型层数）；首窗 specPreS/specPreE
+   * （上一 ArgMax ~ 本步起点 = 前处理，仅 ArgMax 后首组设），末窗 specPostS/
+   * specPostE（末窗末 ~ 闭合 ArgMax 末 = verify/采样，仅 ArgMax 闭组设）。步号
+   * 按主遍重置（12 次 decode × 3 步 → 步号恒 1..3，mtpN=3=投机深度）；其后
+   * parse 的遍级兜底（全 spec 遍）把含步遍标 sampling/mtp 供 UI 分组。无投机
+   * 的 profile 天然无候选区，不受影响。 */
+  function hcCloseSpecGroup(st, group, arg, openE, openFromArg) { // hcSpecSteps 内部：闭合判定+标记
+    if (!group.length) return;          // 空组：连续 ArgMax（多重采样）间无窗 → 跳过
+    if (group.length > 3) return;       // 窗数过多 → 普通采样突发段，保持原样
+    var hasAttn = false, hasMoe = false;
+    for (var g = 0; g < group.length; g++) {
+      var gw = group[g];
+      if (gw.kind === 'attn' || gw.idx || gw.comp || gw.sa) hasAttn = true;
+      if (gw.kind === 'moe' || gw.moeForm) hasMoe = true;
+    }
+    if (!hasAttn || !hasMoe) return;    // 证据不全（纯 MoE 采样尾等）→ 保持原样
+    st.step++;
+    var w0 = group[0], wL = group[group.length - 1];
+    for (var i = 0; i < group.length; i++) {
+      group[i].spec = true;
+      group[i].specStep = st.step;
+      group[i].short = true;
+    }
+    if (openFromArg && w0.s > openE) { w0.specPreS = openE; w0.specPreE = w0.s; }
+    if (arg && arg.e > wL.e) { wL.specPostS = wL.e; wL.specPostE = arg.e; }
+  }
+  function hcSpecSteps(wins, passes, args) {
+    if (!args || !args.length) return;
+    var mainPi = []; // 主遍（含 idx/comp 层型证据窗）下标；纯 SWA+MoE 投机突发段不算
+    for (var pi = 0; pi < passes.length; pi++) {
+      for (var wl = passes[pi].winLo; wl <= passes[pi].winHi; wl++) {
+        if (wins[wl].idx || wins[wl].comp) { mainPi.push(pi); break; }
+      }
+    }
+    for (var mi = 0; mi < mainPi.length; mi++) {
+      var p = passes[mainPi[mi]];
+      var lastMainE = -Infinity;
+      for (var wl2 = p.winLo; wl2 <= p.winHi; wl2++) {
+        if (wins[wl2].e > lastMainE) lastMainE = wins[wl2].e;
+      }
+      var argLo = -1; // 主 ArgMax = 末窗结束后的首个 ArgMax；无 → 本遍后无投机区（PP 前缀卡）
+      for (var ai = 0; ai < args.length; ai++) {
+        if (args[ai].s >= lastMainE) { argLo = ai; break; }
+      }
+      if (argLo < 0) continue;
+      var mainArg = args[argLo];
+      var nextMainS = (mi + 1 < mainPi.length) ? wins[passes[mainPi[mi + 1]].winLo].s : Infinity;
+      var rArgs = []; // 区域 ArgMax（主 ArgMax 后、下一主遍首窗前；均已时间序）
+      for (var aj = argLo + 1; aj < args.length && args[aj].s < nextMainS; aj++) rArgs.push(args[aj]);
+      var rWins = []; // 区域窗（主 ArgMax 结束后才起的窗；与主 ArgMax 重叠的保守不取）
+      for (var wj = 0; wj < wins.length; wj++) {
+        if (wins[wj].s > mainArg.e && wins[wj].s < nextMainS) rWins.push(wins[wj]);
+      }
+      // 归并扫描：ArgMax 完全在窗前 → 闭组；ArgMax 落窗内 → 该窗弃（旧采样尾）；
+      // 注意窗且当前组非空 → 步界闭组（无后处理段）后开新组
+      var st = { step: 0 }, group = [], openE = mainArg.e, openFromArg = true, rai = 0;
+      for (var ri = 0; ri < rWins.length; ri++) {
+        var w = rWins[ri];
+        while (rai < rArgs.length && rArgs[rai].e <= w.s) {
+          hcCloseSpecGroup(st, group, rArgs[rai], openE, openFromArg);
+          group = [];
+          openE = rArgs[rai].e;
+          openFromArg = true;
+          rai++;
+        }
+        if (rai < rArgs.length && rArgs[rai].s < w.e) continue; // ArgMax 在窗内部 → 弃
+        var wAttn = !!(w.kind === 'attn' || w.idx || w.comp || w.sa);
+        if (wAttn && group.length) { // 新注意窗 = 下一投机步：闭当前组（步界闭组）
+          hcCloseSpecGroup(st, group, null, openE, openFromArg);
+          openE = group[group.length - 1].e;
+          openFromArg = false;
+          group = [];
+        }
+        group.push(w);
+      }
+      while (rai < rArgs.length) { // 尾随 verify ArgMax：首个闭末组，其余空组跳过
+        hcCloseSpecGroup(st, group, rArgs[rai], openE, openFromArg);
+        group = [];
+        openE = rArgs[rai].e;
+        openFromArg = true;
+        rai++;
+      }
+    }
+  }
+
   /* ---------- 主入口 ----------
    * parse(rows2d, headerMap, sem, opts)
    *   rows2d 由 csv.parseCsvText 产出（rows2d[0] = 表头行）
@@ -669,9 +833,10 @@ function () {
    *   nKernels, minStart,        // 有效行数、文件最小 start（归零基准, µs）
    *   windows: [{ k, s, e, d, short, kind, role, preIdx, postIdx }], // 时间序；s/e/d 已归零；
    *                                                             // role: GLM 方案 'single'/'attn'/'moe'，Hc 方案 null
+   *                                                             // hc 方案另置层型证据 idx/comp/sa 与 MoE 形态 moeForm
    *   passes:  [{ k, s, e, d, nWin, nShort, winLo, winHi, phase }], // 遍；winLo..winHi 为 windows 下标；
    *                                                             // phase: 'prefill'|'decode'|null（算子名证据，phaseHints 可配）
-   *   markers: { cast: [{s}], argMaxExact: [{s}], argMaxAll: [{s}] },
+   *   markers: { cast: [{s}], argMaxExact: [{s}], argMaxAll: [{s}], hcPreStart: [{s,e}] },
    *   unpairedPre / unpairedPost, mode, warnings
    *   scheme: 'hc'|'qwen'|'glm'|null,  // 命中的分层方案（HcPre/HcPost > Qwen 模块链 > GLM A3 层链 > GLM A2 算子链）
    *   probe: { hc, gemma, norm, anb, qbm3, tail, anbPair }  // 方案标记普查（Name 子串命中行数；anbPair=相邻双 ANB 计数）
@@ -713,7 +878,8 @@ function () {
     // --- 事件扫描（层标记 + Cast/ArgMax；三方案：HcPre/HcPost、GLM 算子链、Qwen 模块链）---
     /* 事件种类 k：1=HcPre 2=HcPost 3=Cast 4=ArgMaxV2(精确) 5=ArgMax(子串)
      *   6=GLM Slice 7=GLM RmsNorm 8=AddRmsNormBias(GLM/Qwen 共用) 9=GLM QuantBatchMatmulV3
-     *   10=GLM MatmulCommon_MatMulV2 11=GLM MoE 提示算子 12=Qwen GemmaRmsNorm */
+     *   10=GLM MatmulCommon_MatMulV2 11=GLM MoE 提示算子 12=Qwen GemmaRmsNorm
+     *   13=hc 前处理锚 aclnnIndex_IndexAiCore_Index（markers.hc.preStart） */
     var evs = []; // {ri, s, k}
     var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0;
     for (var ri4 = 1; ri4 < rows.length; ri4++) {
@@ -737,6 +903,7 @@ function () {
       else if (isGlmQbm3Name(nm4, sem)) { k4 = 9; nQbm3++; }
       else if (isGlmMm2Name(nm4, sem)) { k4 = 10; nGlmTail++; }
       else if (isGlmMoeHintName(nm4, sem)) k4 = 11;
+      else if (isHcPreStartName(nm4, sem)) k4 = 13; // hc 前处理锚（与 k1-12 无名重叠，置于链尾不抢类）
       if (isMm3SaName(nm4, sem)) nMm3Sa++; // MiniMax SA 证据（独立于 k 分类，mm3 机器自扫描行）
       if (k4 === 1 || k4 === 2) nHc++;
       if (k4) evs.push({ ri: ri4, s: s4, k: k4 });
@@ -770,13 +937,14 @@ function () {
     var wins = [];
     var stack = []; // LIFO：兼容嵌套与串行两种形态；串行时等价 FIFO
     var unpairedPre = [], unpairedPost = [];
-    var cast = [], argMaxExact = [], argMaxAll = [];
+    var cast = [], argMaxExact = [], argMaxAll = [], hcPreStart = [];
     for (var ei = 0; ei < evs.length; ei++) {
       var ev = evs[ei];
       var mEnd = ev.s + (rowD[ev.ri] || 0); // 结束 = Start + Duration
       if (ev.k === 3) cast.push({ s: ev.s, e: mEnd, ri: ev.ri });
       else if (ev.k === 4) { argMaxExact.push({ s: ev.s, e: mEnd, ri: ev.ri }); argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri }); }
       else if (ev.k === 5) argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri });
+      else if (ev.k === 13) hcPreStart.push({ s: ev.s, e: mEnd, ri: ev.ri });
       else if (useHc) {
         if (ev.k === 1) { stack.push(ev); continue; }
         if (ev.k === 2) {
@@ -820,17 +988,42 @@ function () {
       var w = wins[wi];
       var hints = {};
       var scanned = 0;
+      // hc 方案：窗内层型/MoE 形态证据（DeepSeek-V4 结构识别；旧数据无该类算子时
+      // 字段缺席/为假，下游行为不变。抽样同 400 行上限——均窗 ~33 行远未触顶）
+      var hEv = (scheme === 'hc')
+        ? { idx: false, comp: false, sa: false, mega: false, unp: false, dfc: false, disp: false, comb: false }
+        : null;
       // 行号区间 [preIdx, postIdx] 的行即窗内容（文件按时间序时精确）
       var lo = Math.min(w.preIdx, w.postIdx), hi = Math.max(w.preIdx, w.postIdx);
       for (var rj = lo + 1; rj < hi && scanned < 400; rj++) {
         var n5 = rowN[rj];
         if (!n5) continue;
         hints[n5] = (hints[n5] || 0) + 1;
+        if (hEv) {
+          if (isHcIndexerName(n5, sem)) hEv.idx = true;
+          if (isHcCompressorName(n5, sem)) hEv.comp = true;
+          if (isHcSparseAttnName(n5, sem)) hEv.sa = true;
+          hcMoeFormEv(n5, hEv, sem);
+        }
         scanned++;
       }
       w.kind = windowKindHint(hints);
       // GLM/Qwen 方案窗：算子名无提示时按 role 定阶段（attn/moe）
       if (!w.kind && (w.role === 'attn' || w.role === 'moe')) w.kind = w.role;
+      if (hEv) {
+        // 层型证据（dataset.hcStructureCheck 按层型序校验：Indexer→C4A/Compressor→C128A）
+        w.idx = hEv.idx; w.comp = hEv.comp; w.sa = hEv.sa;
+        // MoE 实测形态（窗级优先级：MegaMoE 全融合 > MoeTokenUnpermute >
+        // DispatchFFNCombine > Dispatch+Combine 两算子同窗 = MC2 未启用）
+        w.moeForm = hEv.mega ? 'MegaMoE' : hEv.unp ? 'MoeTokenUnpermute'
+          : hEv.dfc ? 'DispatchFFNCombine' : (hEv.disp && hEv.comb) ? 'Dispatch+Combine' : null;
+        // kind 补强：全局 KIND_HINTS 未命中时按 hc 证据定阶段（裸 Dispatch/Combine
+        // 子串对全局表过宽不入表，仅此处受控使用；不覆盖已有判定）
+        if (!w.kind) {
+          if (w.moeForm) w.kind = 'moe';
+          else if (hEv.idx || hEv.comp || hEv.sa) w.kind = 'attn';
+        }
+      }
     }
 
     // --- 遍（处理片）切分 ---
@@ -919,6 +1112,10 @@ function () {
         }
       }
 
+      // DeepSeek-V4（hc 方案）MTP 投机步：主 ArgMax 后被 ArgMax 闭合的注意+MoE 小窗
+      // 组逐步标记 spec（判据见 hcSpecSteps）；无投机证据的数据不受影响
+      if (scheme === 'hc') hcSpecSteps(wins, passes, argMaxExact.length ? argMaxExact : argMaxAll);
+
       // MiniMax 遍级两分类：投机遍为单短窗（mm3 状态机 short 标记），其遍总耗时即投机
       // 耗时 —— decode 文件投机遍可占多数（实测 87/116），中位遍总耗时被拉到投机量级，
       // 上方时长阈值失效；改按「遍内全部窗均 short」判定（主遍 60 层窗 + tail 恒非全短）。
@@ -933,9 +1130,10 @@ function () {
         }
       }
 
-      // Qwen3.5-35B MTP：主链之后的短链 FA+MoE 窗已打 spec。整遍窗均 spec →
-      // 强制采样遍（时长兜底对 FA+MoE 投机步可能不敏），并透出步号供 UI 分组。
-      if (scheme === 'qwen') {
+      // Qwen3.5-35B MTP / DeepSeek-V4（hc）MTP：主链之后的短链 FA+MoE / SWA+MoE 窗
+      // 已打 spec（qwenChainWindows / hcSpecSteps）。整遍窗均 spec → 强制采样遍
+      // （时长兜底对 FA+MoE 投机步可能不敏），并透出步号供 UI 分组。
+      if (scheme === 'qwen' || scheme === 'hc') {
         for (var piQ = 0; piQ < passes.length; piQ++) {
           var nSpec = 0, nAll = 0, stepQ = 0;
           for (var wlQ = passes[piQ].winLo; wlQ <= passes[piQ].winHi; wlQ++) {
@@ -968,7 +1166,8 @@ function () {
     return {
       map: map, rows: rows,
       nKernels: nKernels, nWithTime: nWithTime, minStart: minStart,
-      windows: wins, passes: passes, markers: { cast: cast, argMaxExact: argMaxExact, argMaxAll: argMaxAll },
+      windows: wins, passes: passes,
+      markers: { cast: cast, argMaxExact: argMaxExact, argMaxAll: argMaxAll, hcPreStart: hcPreStart },
       unpairedPre: unpairedPre.length, unpairedPost: unpairedPost.length,
       mode: mode, scheme: scheme, probe: probe, warnings: warnings
     };
@@ -1025,6 +1224,11 @@ function () {
     isQwenLaName: isQwenLaName,
     isQwenFfnName: isQwenFfnName,
     isQwenMoeHintName: isQwenMoeHintName,
+    isHcPreStartName: isHcPreStartName,
+    isHcIndexerName: isHcIndexerName,
+    isHcCompressorName: isHcCompressorName,
+    isHcSparseAttnName: isHcSparseAttnName,
+    isHcMoeHintName: isHcMoeHintName,
     windowKindHint: windowKindHint,
     phaseOfPass: phaseOfPass,
     KIND_HINTS: KIND_HINTS,

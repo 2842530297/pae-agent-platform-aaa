@@ -50,11 +50,14 @@ function () {
    *      仅告警不降级匹配）；MoE 实测形态识别（4 形态，Dispatch+Combine = MC2 未
    *      启用）；hc MTP 投机步（主 ArgMax 后 SWA+MoE 小窗组逐 ArgMax 闭合标记
    *      spec，不计层数）；
-   *  10 = GLM5.2 结构口径：78 层全对窗 3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3 与
+      *  10 = GLM5.2 结构口径：78 层全对窗 3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3 与
    *      GLM5.1（3 单窗 Dense+75 对窗）互斥；AddRmsNorm（非 Bias）FFN 半层界；
    *      层型证据 Indexer→DSA / 仅 SFA→SFA（周期校验）；前处理 Index~首 RmsNorm；
-   *      ArgMax 后模糊 MTP；MoE 形态同 hc。 */
-  var ENGINE_VER = 10;
+   *      ArgMax 后模糊 MTP；MoE 形态同 hc；
+   *  11 = GLM5.1/5.2 互斥收紧：LightningIndex 模糊命中（含 LightningIndexer）；
+   *      5.1 混合形态亦走 DSA/SFA 周期（SFA 无 Indexer → 拒 5.1）；5.2 允许前
+   *      leadingSingles 层 FFN 未切开仍为单窗。 */
+  var ENGINE_VER = 11;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -238,8 +241,10 @@ function () {
       for (var j = 0; j < uk.length; j++) {
         if (uk[j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
       }
-    } else if (mP > 0) { // 全对窗声明（Qwen3.5 系列：每层恒注意+FFN/MoE 对窗）
-      if (nS > 0) return false;                    // 实测含单窗单位 → 不匹配
+      // GLM5.1 每层 DSA 均有 LightningIndex：SFA 无 Indexer 的 5.2 周期不得命中 5.1
+      if (!attnCycleOk(m, units, 0)) return false;
+    } else if (mP > 0) { // 全对窗声明（Qwen3.5 系列 / GLM5.2）
+      if (nS > 0 && !leadingSinglesOk(m, units, 0)) return false;
       if (!ffnEvidenceOk(m, units)) return false;
       if (!attnCycleOk(m, units, 0)) return false;
     } else if (mS > 0) { // 全单窗声明 → 实测须全单窗
@@ -261,8 +266,9 @@ function () {
       for (var j = 0; j < units.length; j++) {
         if (uk[j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
       }
-    } else if (mP > 0) { // 全对窗声明：分片须全对窗 + 后半模块形态证据 + 前缀 LA/FA 周期
-      if (nS > 0) return false;
+      if (!attnCycleOk(m, units, 0)) return false;
+    } else if (mP > 0) { // 全对窗声明：分片须全对窗（GLM5.2 允许前缀 FFN 单窗）+ 周期
+      if (nS > 0 && !leadingSinglesOk(m, units, 0)) return false;
       if (!ffnEvidenceOk(m, units)) return false;
       if (!attnCycleOk(m, units, 0)) return false;
     } else if (mS > 0) {
@@ -281,7 +287,25 @@ function () {
     for (var j = 0; j < L; j++) {
       if (uk[uk.length - L + j] !== (units[j].kind === 'pair' ? 'pair' : 'single')) return false;
     }
-    return ffnEvidenceOk(m, units) && attnCycleOk(m, units, uk.length - L);
+    var fromIdx = uk.length - L;
+    if (m.unitForm === 'pair') {
+      var nSufS = 0;
+      for (var si = 0; si < units.length; si++) if (units[si].kind !== 'pair') nSufS++;
+      if (nSufS > 0 && !leadingSinglesOk(m, units, fromIdx)) return false;
+    }
+    return ffnEvidenceOk(m, units) && attnCycleOk(m, units, fromIdx);
+  }
+  /** GLM5.2 前 leadingSingles 层允许单窗（DSA+FFN 未切成对窗，形态会像 5.1）。
+   *  fromIdx = 展开表 0 基偏移：仅全局层 1..leadingSingles 可单窗，其余必须对窗。 */
+  function leadingSinglesOk(m, units, fromIdx) {
+    var lead = m.leadingSingles || 0;
+    if (!lead) return false;
+    fromIdx = fromIdx || 0;
+    for (var i = 0; i < units.length; i++) {
+      if (units[i].kind === 'pair') continue;
+      if (fromIdx + i >= lead) return false;
+    }
+    return true;
   }
   /** 对窗 w1 的 MoE 证据表决（Qwen 系 Dense FFN vs MoE 变体判别；整模型/前缀两路复用）：
    *  seg 置 w.moe（MoeGatingTopK/DispatchFFNCombine…），MoE 声明 → 证据须过半；

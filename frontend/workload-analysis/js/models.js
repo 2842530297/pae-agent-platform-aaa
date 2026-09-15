@@ -74,16 +74,18 @@
       singleTypes: ['Dense'],
       typeHints: {
         Dense: ['SwiGLU', 'Gelu'],
-        DSA: ['LightningIndexer', 'SparseFlashAttention'],
+        DSA: ['LightningIndex', 'SparseFlashAttention'],
         MoE: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
     },
     /* GLM5.2：78 层 + 1 MTP（不计层）= 3×(DSA+FFN) + 18×(3×(SFA+MoE)+1×(Indexer+SFA+MoE))
      * + 3×(SFA+MoE)。与 GLM5.1 同 78 层同 glm 链，靠单位形态区分：5.1 = 3 单窗 Dense
      * + 75 对窗；5.2 = 全对窗（DSA+FFN 亦注意+FFN 对窗，非 Dense 整层单窗）。
-     * 层型序：DSA×3 → 18×(SFA×3 + DSA×1) → SFA×3（DSA = LightningIndexer+SFA，
+     * 层型序：DSA×3 → 18×(SFA×3 + DSA×1) → SFA×3（DSA = LightningIndex(er)+SFA，
      * SFA = SparseFlashAttention 无 Indexer）。前处理 = IndexAiCore_Index ~ 首个
-     * RmsNorm（preIndex）；投机 MTP 模糊识别（Indexer+SFA+MoE → ArgMax）。 */
+     * RmsNorm（preIndex）；投机 MTP 模糊识别（Indexer+SFA+MoE → ArgMax）。
+     * leadingSingles:3 = 前 3 层 DSA+FFN 若未切对窗（形态像 5.1 的 Dense 单窗）
+     * 仍可命中；与 5.1 的互斥靠 Indexer 周期（5.1 每层 DSA 均有 LightningIndex）。 */
     {
       id: 'GLM5.2',
       chain: 'glm',
@@ -94,9 +96,10 @@
         { repeat: 3,  parts: [['SFA', 1]] }
       ],
       unitForm: 'pair',
+      leadingSingles: 3,
       preIndex: true,
       typeHints: {
-        DSA: ['LightningIndexer'],
+        DSA: ['LightningIndex'],
         SFA: ['SparseFlashAttention'],
         FFN: ['QuantMatmul'],
         MoE: ['MoeGatingTopK', 'MoeInitRoutingCustom', 'MoeTokenUnpermute',
@@ -297,7 +300,7 @@
         ffnStart:{ kind: 'contains', value: 'AddRmsNorm', exclude: 'AddRmsNormBias' },
         attnEnd: { kind: 'contains', value: 'QuantBatchMatmulV3' },
         tailEnd: { kind: 'contains', value: 'MatmulCommon_MatMulV2' },
-        indexer: { kind: 'contains', value: 'LightningIndexer' },
+        indexer: { kind: 'contains', value: 'LightningIndex' },
         sfa:     { kind: 'contains', value: 'SparseFlashAttention' },
         ffnHints: ['QuantMatmul'],
         moeHints: ['MoeGatingTopK', 'MoeInitRoutingCustom', 'MoeTokenUnpermute',

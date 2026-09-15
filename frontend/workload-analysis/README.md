@@ -387,8 +387,8 @@ Recurrent×30，混合迭代归 Prefill）。
   结构更新后，旧缓存数据集无需重新导入即按新结构渲染类型标注/架构图/模块汇总条）；
 - **引擎版本戳 + 打开时自动迁移**：解析/组装语义升级（如 Qwen 模型尾窗剔除、遍相位
   证据扩充、GLM A3 链识别、退化 whole schema 补全、单卡 PP 分片识别、MiniMax-M3 链
-  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 10：
-  GLM5.2 全对窗 DSA/SFA 周期 / AddRmsNorm FFN 半层界 / Index 前处理 / 模糊 MTP），
+  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 11：
+  LightningIndex 模糊命中 + 5.1/5.2 按 Indexer 周期互斥，FFN 未切开亦可认 5.2），
   记录组装时戳
   `rec._ver`——旧引擎导入固化的缓存记录（如修复前 35B 的「未知模型 实测 41 层」、
   A3 修复前的退化 whole）在**重新打开时自动用缓存的 CSV blob 重解析

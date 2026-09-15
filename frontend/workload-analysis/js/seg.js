@@ -125,7 +125,7 @@ function () {
     }
     return false;
   }
-  function isGlmIndexerName(nm, sem) { // LightningIndexer：DSA 层型证据
+  function isGlmIndexerName(nm, sem) { // LightningIndex：模糊含 LightningIndexer
     var g = glmCfg(sem);
     return !!g && g.indexer && nm.indexOf(g.indexer.value) >= 0;
   }

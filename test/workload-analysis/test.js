@@ -966,6 +966,10 @@ function glmA3FileRows(opts) {
       addKernel(rows, HEAD, G_SLICE, s + 180, 10);
       addKernel(rows, HEAD, G_MM2A3, s + 270, 400);  // 注意半层内 MM2（A3 改名）
       if (i <= nDense) {                             // Dense 整层单窗（后半无 MoE 提示）
+        if (opts.denseAttn) {                        // GLM5.2 FFN 未切开：单窗内仍有 Indexer+SFA
+          addKernel(rows, HEAD, G_IDX, s + 400, 80);
+          addKernel(rows, HEAD, G_SFA, s + 500, 200);
+        }
         addKernel(rows, HEAD, G_QBM3, s + 760, 30);
         addKernel(rows, HEAD, G_ADD, s + 850, 10);   // ANB#1
         addKernel(rows, HEAD, G_QBM3, s + 940, 30);
@@ -976,7 +980,9 @@ function glmA3FileRows(opts) {
         addKernel(rows, HEAD, G_SLICE, s + 2030, 10);
         winE = last ? s + 2040 : s + 1980;
       } else {                                       // DSA+MoE 对窗
-        addKernel(rows, HEAD, G_IDX, s + 850, 100);
+        if (opts.idxCycle !== 'glm52' || glm52Type(i) === 'DSA') {
+          addKernel(rows, HEAD, G_IDX, s + 850, 100);
+        }
         addKernel(rows, HEAD, G_SFA, s + 1000, 600);
         addKernel(rows, HEAD, G_QBM3, s + 1700, 30);
         addKernel(rows, HEAD, G_ADD, s + 1790, 10);  // ANB#1（注意半层止）
@@ -1232,6 +1238,9 @@ sec('GLM5.2: 模型库展开与形态互斥（vs GLM5.1）', function () {
   ok(S.isGlmFfnHintName(G_QMM, SEM) && !S.isGlmFfnHintName(G_QBM3, SEM),
      'QuantMatmul ≠ QuantBatchMatmulV3');
   ok(S.isGlmIndexerName(G_IDX, SEM) && S.isGlmSfaName(G_SFA, SEM), 'Indexer/SFA 谓词');
+  ok(S.isGlmIndexerName('LightningIndexAiCore_LightningIndex', SEM),
+     'LightningIndex 模糊命中（无 er）');
+  ok(!S.isGlmIndexerName(DS_IDX, SEM), 'IndexAiCore_Index 不误判为 LightningIndex');
   ok(!S.isGlmNormName(G_FFNN, SEM), 'AddRmsNorm 不误判为层起 RmsNorm');
 });
 
@@ -1313,6 +1322,32 @@ sec('GLM5.2: 单卡 PP 前缀 20 层 + slim 透传', function () {
   var wSfa = out.seg.windows.filter(function (w) { return w.sfa && !w.dsa; })[0];
   ok(!!wSfa, 'slim 透传 sfa');
   ok(out.seg.windows.some(function (w) { return w.moeForm === 'MegaMoE'; }), 'slim 透传 moeForm');
+});
+
+sec('GLM5.2: 前 3 层 FFN 未切开（3 单+75 对）靠 Indexer 周期命中，拒 GLM5.1', function () {
+  // 实测：DSA+FFN 未切对窗 → 形态与 5.1 相同；层 4-6 无 Indexer、层 7 有 → 5.2
+  var f = glmA3FileRows({ denseAttn: true, idxCycle: 'glm52', nArg: 0 });
+  var seg = parseGlm(f);
+  var rec = D.buildWhole({ key: 'g52c', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'GLM5.2', '3 单+75 对但 SFA 周期 → GLM5.2（非 5.1）');
+  eq(rec.confidence, 'exact', 'exact');
+  eq(rec.layerRefs[0].kind, 'single', '层1 FFN 未切开 = 单窗');
+  eq(rec.layerRefs[3].kind, 'pair', '层4 对窗');
+  var w4 = seg.windows[rec.layerRefs[3].w0];
+  ok(w4.sfa && !w4.dsa, '层4 SFA 无 Indexer');
+  var w7 = seg.windows[rec.layerRefs[6].w0];
+  ok(w7.dsa, '层7 有 LightningIndex');
+
+  function mkMix52() {
+    return Array.from({ length: 78 }, function (_, i) {
+      var g = i + 1;
+      if (g <= 3) return { kind: 'single', w0: { dsa: true, sfa: true } };
+      var dsa = glm52Type(g) === 'DSA';
+      return { kind: 'pair', w0: dsa ? { dsa: true, sfa: true } : { sfa: true }, w1: { moe: true } };
+    });
+  }
+  eq(D.matchModel(mkMix52(), MODELS).model && D.matchModel(mkMix52(), MODELS).model.id, 'GLM5.2',
+     'units 口径：3 单+75 对 + 5.2 周期 = GLM5.2');
 });
 
 /* ================= D2b. PP 前缀分片模型识别（单卡 whole 开 PP） ================= */

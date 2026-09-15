@@ -69,8 +69,12 @@ function () {
    *      投机之间会把 MTP 并进下一 chunk，81 层无法识别）；
    *  16 = Prefill 投机粘连：Index+slot 在 MTP 之前时保持 afterMain，投机标 spec 后
    *      再硬断主 chunk（否则 78+3=81）；Qwen GDN 优先于 MiniMax（mrope ≠ rope），
-   *      避免 27B 被 mm3 切成约 61 层未知。 */
-  var ENGINE_VER = 16;
+   *      避免 27B 被 mm3 切成约 61 层未知。
+   *  17 = Qwen3.5-35B：10×(3×(GDN+MoE)+1×(GQA+MoE))=40 层；slot_mapping 单独即切
+   *      下一 Prefill chunk / Decode；Decode 层窗数同 Prefill 不得当采样；Prefill/
+   *      Decode = 算子名 + 时长（Decode 明显短于 Prefill）；GQA = FusedInferAttentionScore
+   *      （Prefill/Decode 同算子）。 */
+  var ENGINE_VER = 17;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {

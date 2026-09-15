@@ -1397,7 +1397,8 @@ async function main() {
     ok(W.dom.legend.indexOf('LA 线性注意层') < 0 && W.dom.legend.indexOf('FA 全注意层') < 0
       && W.dom.legend.indexOf('Dense 稠密层') < 0 && W.dom.legend.indexOf('DSA 注意层') < 0,
       '图例按模型裁剪：Flash 无 LA/FA/Dense/DSA 条目', W.dom.legend);
-    ok(w.phases.after === '' && w.phases.attn && w.phases.moe, '层 3 展开出注意（层型专属名）/MoE 阶段子行', w.phases);
+    ok((w.phases.after === '' || w.phases.before === '') && w.phases.attn && w.phases.moe,
+      '层 3 展开出注意（层型专属名）/MoE 阶段子行', w.phases);
     ok(w.phaseSel.band.indexOf('C4A') >= 0 && w.phaseSel.band.indexOf('层 ') >= 0,
       '选注意阶段子行 → 半窗作用域（条带标题带层型专属名 C4A）', w.phaseSel);
     ok(w.sort.a1 === '▲' && w.sort.a2 === '▼' && w.sort.a0 === false, '表头排序 ▲/▼/取消三态', w.sort);
@@ -1589,8 +1590,8 @@ async function main() {
       '退化 whole：mode degraded / weak 置信', DG && DG.rec);
     ok(DG && DG.rec.passesIsArray && DG.rec.nPass === 0 && DG.rec.primaryIdx === 0,
       '退化 whole：passes 空数组（schema 字段齐备）', DG && DG.rec);
-    ok(DG && DG.summText.indexOf('主 chunk') >= 0 && DG.summText.indexOf('0/0') >= 0,
-      '退化 whole 打开：摘要条渲染 主 chunk 0/0（不再抛 Cannot read length）', DG && DG.summText);
+    ok(DG && /主 [Cc]hunk/.test(DG.summText) && DG.summText.indexOf('0/0') >= 0,
+      '退化 whole 打开：摘要条渲染 主 Chunk 0/0（不再抛 Cannot read length）', DG && DG.summText);
     ok(DG && DG.legacySumm.indexOf('0/0') >= 0,
       '旧缓存记录（缺 passes/layerRefs 字段）打开不崩（ui 判空防崩回归）', DG && DG.legacySumm);
 

@@ -161,7 +161,7 @@ function () {
     var q = qwenCfg(sem);
     return !!q && nm.indexOf(q.addNorm.value) >= 0;
   }
-  function isQwenFaName(nm, sem) { // FusedInferAttentionScore：全注意(GQA)特征算子
+  function isQwenFaName(nm, sem) { // FusedInferAttentionScore：全注意(GQA)；Prefill/Decode 同算子
     var q = qwenCfg(sem);
     return !!q && nm.indexOf(q.faHint.value) >= 0;
   }
@@ -188,17 +188,14 @@ function () {
     return !!(m.qwen && m.qwen.slotMap && nm.indexOf(m.qwen.slotMap.value) >= 0);
   }
   function isQwenSlotMapName(nm, sem) { return isSlotMapName(nm, sem); }
-  /** Index 后紧跟的 slot_mapping 时刻 = 下一主 chunk 起点（首 chunk 前处理不算切分）。 */
+  /** `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点
+   *  （首 chunk 前处理里那次会被 applyChunkCutBreaks 因 ≤ 首窗而跳过）。 */
   function collectChunkCuts(rowN, rowS, sem) {
-    var cuts = [], lastIdx = -Infinity;
+    var cuts = [];
     for (var i = 1; i < rowN.length; i++) {
       var nm = rowN[i], s = rowS[i];
       if (!nm || isNaN(s)) continue;
-      if (isHcPreStartName(nm, sem)) lastIdx = s;
-      else if (isSlotMapName(nm, sem) && lastIdx !== -Infinity && s >= lastIdx) {
-        cuts.push(s);
-        lastIdx = -Infinity;
-      }
+      if (isSlotMapName(nm, sem)) cuts.push(s);
     }
     return cuts;
   }
@@ -694,7 +691,8 @@ function () {
    *   chunk 起点 = Index 后的 _compute_slot_mapping_kernel（硬断，投机不并入下一 chunk）；
    *   链起点 = GemmaRmsNorm（仅第 1 层注意；层 2 起注意以 AddRmsNormBias 起）；
    *   模块边界 = AddRmsNormBias：注意（GDN LA / GQA FA）与 FFN/MoE 严格交替；
-   *   周期 = [LA×3 + FA×1]，27B 重复 12 次；FA = 窗内 FusedInferAttentionScore；
+   *   周期 = [LA×3 + FA×1]：27B 重复 12 次、35B 重复 10 次；FA = 窗内 FusedInferAttentionScore
+   *     （Prefill / Decode 同算子）；
    *   LA = 窗内 ChunkGateDelta/ChunkGatedDelta + Conv1D/CausalConv1D（la 标记）；
    *   FFN = 窗内 SwiGLU/QuantMatmul/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；
    *   后处理 = 链末奇数模块 AddRmsNormBias ~ ArgMaxV2（tail，不计层）；
@@ -778,8 +776,7 @@ function () {
         closeChainTail();
       }
     }
-    function onNewChunkPre(s, ri) { // Index / slot_mapping：下一主 chunk 前处理
-      if (!sawMain) return;
+    function onNewChunkPre(s, ri) { // Index / slot_mapping：下一 Prefill chunk 或 Decode
       if (cur) closeAt(s, ri);
       if (chain) finishQwenChain(null, null);
       chain = false;
@@ -1395,13 +1392,19 @@ function () {
 
       // chunk 级两分类（兜底）：chunk 总耗时 < 中位 chunk 总耗时×samplingPassFrac → 整个 chunk 为采样/投机 chunk
       // （cc192 pp3：12 chunk ≈100-160ms vs 12 采样 chunk ≈3-4ms；个别采样窗时长可越过窗级短窗
-      //   阈值混入，chunk 级判定修正——采样 chunk 所有窗一律 short，不贡献模型层数）
+      //   阈值混入，chunk 级判定修正——采样 chunk 所有窗一律 short，不贡献模型层数）。
+      // Decode 主模型耗时 ≪ Prefill，但层窗数与 Prefill 同量级 → 不得当采样。
       var totals = passes.map(function (p) { return p.d; });
       totals.sort(function (a, b) { return a - b; });
       var medTotal = pct(totals, 0.5);
       var pFrac = (sp.samplingPassFrac != null) ? sp.samplingPassFrac : 0.5;
+      var maxNWin = 0;
+      for (var pn = 0; pn < passes.length; pn++) {
+        if (passes[pn].nWin > maxNWin) maxNWin = passes[pn].nWin;
+      }
       for (var pi = 0; pi < passes.length; pi++) {
         if (passes[pi].d < medTotal * pFrac) {
+          if (maxNWin >= 8 && passes[pi].nWin * 2 >= maxNWin) continue;
           passes[pi].sampling = true;
           for (var wl = passes[pi].winLo; wl <= passes[pi].winHi; wl++) wins[wl].short = true;
         }
@@ -1446,16 +1449,18 @@ function () {
         }
       }
 
-      // --- chunk 相位（Prefill/Decode）：按 chunk 内算子名证据判定（models.js phaseHints 可配）---
+      // --- chunk 相位（Prefill/Decode）：算子名证据 + 时长兜底 ---
       // prefill 证据（如 GDN 分块扫描 Chunk*）优先于 decode：vLLM chunked prefill
       // 迭代可同时携带 decode token（Chunk*+Recurrent* 并存，实测归 Prefill）；
-      // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → null（不标注，兼容旧配置）
+      // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → 时长兜底。
+      // Decode 前处理+主模型+后处理明显短于 Prefill（slot_mapping 切开后的主 chunk）。
       var ph = sem.phaseHints || {};
       var preK = ph.prefill || [], decK = ph.decode || [];
       for (var ppi = 0; ppi < passes.length; ppi++) {
         passes[ppi].phase = (preK.length || decK.length) ?
           phaseOfPass(passes[ppi], rowN, rowS, preK, decK) : null;
       }
+      refinePhaseByDuration(passes, sp.phaseDurRatio);
     }
 
     return {
@@ -1500,6 +1505,30 @@ function () {
     return nPre > 0 ? 'prefill' : (nDec > 0 ? 'decode' : null);
   }
 
+  /** Decode 前处理+主模型+后处理明显短于 Prefill：主模型 chunk 最长/最短 ≥ ratio
+   *  时，短侧标 decode；未标注的长侧标 prefill。采样/MTP chunk 不参与。 */
+  function refinePhaseByDuration(passes, ratio) {
+    ratio = ratio != null ? ratio : 5;
+    var idxs = [];
+    for (var i = 0; i < passes.length; i++) {
+      if (!passes[i].sampling && !passes[i].mtp) idxs.push(i);
+    }
+    if (idxs.length < 2) return;
+    var maxD = 0, minD = Infinity;
+    for (var j = 0; j < idxs.length; j++) {
+      var d = passes[idxs[j]].d;
+      if (d > maxD) maxD = d;
+      if (d < minD) minD = d;
+    }
+    if (!(minD > 0 && maxD >= minD * ratio)) return;
+    var cut = Math.sqrt(maxD * minD);
+    for (var k = 0; k < idxs.length; k++) {
+      var p = passes[idxs[k]];
+      if (p.d < cut) p.phase = 'decode';
+      else if (!p.phase) p.phase = 'prefill';
+    }
+  }
+
   return {
     parse: parse,
     isLayerStartName: isLayerStartName,
@@ -1533,6 +1562,7 @@ function () {
     isHcMoeHintName: isHcMoeHintName,
     windowKindHint: windowKindHint,
     phaseOfPass: phaseOfPass,
+    refinePhaseByDuration: refinePhaseByDuration,
     KIND_HINTS: KIND_HINTS,
     pct: pct, median: median
   };

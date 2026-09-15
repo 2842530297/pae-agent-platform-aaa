@@ -211,12 +211,15 @@ GLM 工具链每个处理片起点均有 Cast（主模型起标记），chunk �
 probe-report 校准行为、Qwen chunk 边界为 ArgMax 断链硬断，均不经此路径）；Cast < 2 或不足
 chunk 数一半（合成数据/无标记工具链）不启用，既有数据行为不变。
 
-**chunk 相位（Prefill / Decode）**：`SEMANTICS.phaseHints` 配置两族算子名子串证据（prefill：
+**chunk 相位（Prefill / Decode）**：先按 `SEMANTICS.phaseHints` 算子名子串计数（prefill：
 GDN 分块扫描 `ChunkGatedDeltaRule` / `ChunkFwdO`、FA `PromptFlashAttention`、DSA 稀疏注意
 `SparseFlashAttention` / `SparseAttnSharedkv` / `LightningIndexer`；decode：
-`RecurrentGatedDeltaRule` 递归、`PagedAttention`）—— chunk 时间域内逐算子名计数，**prefill
-证据优先**（chunked prefill 迭代内可混 decode 算子 → 整个 chunk 归 Prefill），仅 decode 证据 →
-decode，皆无 → null（不标注）。证据来源：Qwen3.5-35B（20260903，Chunk*/Recurrent*）、
+`RecurrentGatedDeltaRule` 递归、`PagedAttention`）—— **prefill 证据优先**（chunked prefill
+迭代内可混 decode 算子 → 整个 chunk 归 Prefill），仅 decode 证据 → decode。
+`_compute_slot_mapping_kernel` = **下一 Prefill chunk 或 Decode 的起点**。
+再按时长兜底：Decode 的前处理+主模型+后处理明显短于 Prefill（主模型 chunk 最长/最短
+≥ `phaseDurRatio`，默认 5）→ 短侧 Decode；未标注的长侧 Prefill。层窗数与 Prefill
+同量级的短 Decode **不得**因耗时短被当成采样 chunk。证据来源：Qwen3.5-35B（20260903，Chunk*/Recurrent*）、
 GLM5.1 A3 双机（20260610，SparseFlashAttention/LightningIndexer，25 chunk 全 Prefill）、
 DeepSeek-V4 cc192（20260825，SparseAttnSharedkv/VllmQuantLightningIndexer，12 chunk 全
 prefill chunk，Input Shapes 首维 1094-2024 token）——三族链全覆盖；GLM/DeepSeek 的 decode
@@ -325,9 +328,12 @@ Recurrent×30，混合迭代归 Prefill）。
   模型专属不污染跨模型联合关键字）。若需 64 层变体（16 周期），仅改一处
   `layers:64, repeat:16` 即可。
 - 内置：`Qwen3.5-35B / 122B / 397B`（**MoE 结构**，与 27B 同一套模块链与周期
-  [LA×3 + FA×1]，后半模块 FFN→MoE）：**35B = 10 周期 40 层（LA×30+FA×10）、
-  122B = 12 周期 48 层（LA×36+FA×12）、397B = 15 周期 60 层（LA×45+FA×15）**。
-  `moeFFN:true` 声明后半层为 MoE —— UI 显示「MoE 阶段」，匹配要求对窗 w1 的 MoE 证据
+  **10×(3×(GDN+MoE)+1×(GQA+MoE))** 即 [LA×3 + FA×1]，后半模块 FFN→MoE）：**35B = 10
+  周期 40 层（LA×30+FA×10）、122B = 12 周期 48 层（LA×36+FA×12）、397B = 15 周期
+  60 层（LA×45+FA×15）**。  `preIndex:true`；chunk 起点 = `_compute_slot_mapping_kernel`
+  （下一 Prefill chunk 或 Decode）。GQA 证据为 `FusedInferAttentionScore`
+  （Prefill / Decode 同算子）。`moeFFN:true` 声明后半层为 MoE —— UI
+  显示「MoE 阶段」，匹配要求对窗 w1 的 MoE 证据
   算子过半（**27B 与 122B 同为 48 层，正靠此区分**；无证据 → 拒 MoE 声明 / Dense 声明
   须无过半证据）。397B 层数按周期数 15×4=60（需求原文「15*4=48层」为笔误——122B 已占
   48 层；若实际 48 层则与 122B 结构全同、无法区分，改 `layers:48, repeat:12` 一处即可）。
@@ -393,7 +399,9 @@ Recurrent×30，混合迭代归 Prefill）。
   结构更新后，旧缓存数据集无需重新导入即按新结构渲染类型标注/架构图/模块汇总条）；
 - **引擎版本戳 + 打开时自动迁移**：解析/组装语义升级（如 Qwen 模型尾窗剔除、chunk 相位
   证据扩充、GLM A3 链识别、退化 whole schema 补全、单卡 PP 分片识别、MiniMax-M3 链
-  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 16：
+  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 17：
+  Qwen3.5-35B 按 10×(3×(GDN+MoE)+1×(GQA+MoE)) 识别；slot_mapping 单独即切下一 Prefill
+  chunk / Decode；Decode 耗时短但层数同 Prefill 不得当采样；16 =
   Prefill 中 Index+slot 在 MTP 之前时投机不并入下一 chunk；Qwen GDN 优先于 MiniMax，
   避免 27B 投机 mrope 被认成 61 层；15 = Index 后 slot_mapping 为跨族 chunk 起点），
   记录组装时戳
@@ -634,6 +642,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 | B28 | GLM5.2 结构识别（78 层全对窗 + 1 MTP 不计层）：`3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3` = DSA×21+SFA×57，与 GLM5.1（3 单窗 Dense+75 对窗）同 78 层同 glm 链靠形态互斥；DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合）+ QuantMatmul；SFA = SparseFlashAttention 无 Indexer；MoE 形态同 hc（含 Dispatch+Combine = MC2 未启用 / MegaMoE 全融合）；前处理 Index~首 RmsNorm；ArgMax 断主模型后模糊 MTP（Indexer+SFA+MoE）；层数不符提示 PP，结构证据不符仅告警；run 多卡拼单位形态但不走 PP 前缀回退；ENGINE_VER bump → 10 | test.js 引擎断言（模型库展开/整模型 exact+Index+MegaMoE+MTP/DispatchFFNCombine/Dispatch+Combine/融合 FFN/周期拒配+PP 提示/20 层 PP4 分片+slim）+ accept-smoke GLM5.2 双场景（78 对窗渲染全链 11 项 + 前 20/78 分片 3 项） |
 | B29 | 跨族 chunk 起点：`aclnnIndex_IndexAiCore_Index` 后的 `_compute_slot_mapping_kernel` 对随后首窗打 brk（GLM/Qwen/hc/mm3 共用），投机段不得并入下一 chunk；GLM 不再用 Cast 结束 MTP（Cast 常夹在 ArgMax 与投机之间，会把 MTP 算进下一 chunk → 81 层无法识别）；Cast/Index/slot 仍作 GLM decode 过切合并锚。ENGINE_VER bump → 15 | test.js 引擎断言（GLM5.2 Index+slot 硬断 + ArgMax 后夹 Cast 仍 78 层；Qwen3.5-27B 投机 FA+FFN 不并入下一 chunk） |
 | B30 | Prefill 投机粘连：Index+slot 出现在 MTP 之前时保持 afterMain，投机标 spec 后再硬断下一主 chunk（78+3≠81）；Qwen3.5-27B 的 `split_qkv_rmsnorm_mrope` 不再命中 MiniMax SA（GDN 优先于 mm3），避免被切成约 61 层未知。左树 Prefill/Decode 子项统一为 `Chunk k/n`。ENGINE_VER bump → 16 | test.js（GLM slotThenMtp 仍 78；Qwen mrope 仍 qwen/48）+ accept-smoke Chunk k/n 标签 |
+| B31 | Qwen3.5-35B：结构 10×(3×(GDN+MoE)+1×(GQA+MoE))=40 层；`_compute_slot_mapping_kernel` 单独即切下一 Prefill chunk 或 Decode；Decode 层窗数与 Prefill 同量级不得因耗时短被标采样；Prefill/Decode = 算子名（Chunk* 优先 / Recurrent*）+ 时长兜底（Decode 前处理+主模型+后处理明显短于 Prefill）；GQA = FusedInferAttentionScore（Prefill/Decode 同算子）。ENGINE_VER bump → 17 | test.js（35B 周期展开 / FIA 为 GQA / 无 Index 双 Prefill 各 40 层 / Prefill+短 Decode 相位与不当采样） |
 | C1 | 重启秒开（缓存结构树）→ 懒解析算子 | 浏览器手动 |
 | C2 | A2 全流程、prof_0728 退化视图（noMarkers）不崩 | test.js real 数据 + 浏览器手动 |
 | C3 | 删除级联、配额提示 | store.js 单测 + 手动 |

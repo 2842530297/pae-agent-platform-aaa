@@ -142,12 +142,18 @@
       }
     },
     /* Qwen3.5-35B/122B/397B（MoE 结构）：与 27B 同一套 GemmaRmsNorm/AddRmsNormBias
-     * 模块链、同一周期 [LA×3 + FA×1]，差异仅在后半模块由 FFN 换成 MoE（窗内含
-     * MoeGatingTopK 及 MoeTokenUnpermute / DispatchFFNCombine（旧版 Dispatch+Combine
-     * 两算子）/ MegaMoE 全融合，见 markers.qwen.moeHints）——moeFFN 声明，匹配时按
-     * 对窗 w1 的 MoE 证据多数表决：27B 与 122B 同为 48 层，正靠此区分 Dense/MoE。
+     * 模块链、同一周期 [LA×3 + FA×1] = 10×(3×(GDN+MoE)+1×(GQA+MoE))，差异仅在后半
+     * 模块由 FFN 换成 MoE（窗内含 MoeGatingTopK 及 MoeTokenUnpermute /
+     * DispatchFFNCombine（旧版 Dispatch+Combine 两算子）/ MegaMoE 全融合，见
+     * markers.qwen.moeHints）——moeFFN 声明，匹配时按对窗 w1 的 MoE 证据多数表决：
+     * 27B 与 122B 同为 48 层，正靠此区分 Dense/MoE。
      * 层数：35B = 10 周期 40 层、122B = 12 周期 48 层、397B = 15 周期 60 层
      * （15×4=60；需求原文「15*4=48层」为笔误——122B 已占 48 层，397B 以周期数为准）。
+     * 前处理 = Index ~ 首个 GemmaRmsNorm（preIndex；缺 Index 回退 Cast）；
+     *   chunk 起点 = `_compute_slot_mapping_kernel`（下一 Prefill chunk 或 Decode）。
+     * Prefill / Decode：算子名证据（ChunkGatedDeltaRule vs RecurrentGatedDeltaRule）
+     *   优先；Decode 的前处理+主模型+后处理耗时明显小于 Prefill → 时长兜底。
+     * GQA 证据（Prefill/Decode 相同）：注意模块内 FusedInferAttentionScore。
      * Qwen3.5-35B 投机推理（MTP）：主模型 ArgMax 之后 n 步，每步形态 = FA 全注意 + MoE
      * （非 27B 的 GDN 草稿链）。一步 = GemmaRmsNorm 起 → 窗内 FusedInferAttentionScore
      * → AddRmsNormBias 为 attention/MoE 边界 → 下一 AddRmsNormBias 至 ArgMaxV2 为本步
@@ -162,6 +168,7 @@
       ],
       unitForm: 'pair',
       moeFFN: true,
+      preIndex: true,
       typeHints: {
         LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
              'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
@@ -178,6 +185,7 @@
       ],
       unitForm: 'pair',
       moeFFN: true,
+      preIndex: true,
       typeHints: {
         LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
              'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
@@ -194,6 +202,7 @@
       ],
       unitForm: 'pair',
       moeFFN: true,
+      preIndex: true,
       typeHints: {
         LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
              'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
@@ -326,7 +335,8 @@
        *     边界算子前一行的 Start+Duration（前序行结束时刻的最大值，不越过
        *     下一边界起点）。层 2 起注意模块亦以 ANB 起（不再出现 GemmaRmsNorm）。
        *     主模型末再一个 ANB 至 ArgMaxV2 = 后处理（tail，不计层）；
-       *   faHint：FusedInferAttentionScore —— 注意模块内出现 → FullAttention GQA；
+       *   faHint：FusedInferAttentionScore —— 注意模块内出现 → FullAttention GQA
+       *     （Prefill / Decode 同算子，不用 PromptFlashAttention / PagedAttention 判层型）；
        *   laHints：LinearAttention GDN 证据 —— ChunkGateDelta / ChunkGatedDelta
        *     （计算核，版本融合名不同）+ CausalConv1D/Conv1D 卷积；旧名 GdnUpdate
        *     兜底。窗记 la，与 fa 互斥判别周期 [LA×3+FA×1]；
@@ -335,8 +345,8 @@
        *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe，区分 27B Dense FFN
        *     与 35B/122B/397B MoE）——MoeGatingTopK + TokenUnpermute / 旧版
        *     Dispatch+Combine / MegaMoE。
-       *   slotMap：_compute_slot_mapping_kernel —— Index 之后的 chunk 起点
-       *     （投机段不得并入下一 chunk）；
+       *   slotMap：_compute_slot_mapping_kernel —— 下一 Prefill chunk 或 Decode 起点
+       *     （投机段不得并入下一 chunk；不必紧跟 Index）；
        *   ArgMaxV2（mainEnd）出现即断链：主模型止 / 一次投机推理止。 */
       qwen: {
         gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
@@ -394,8 +404,12 @@
        *   （不计入模型层数）。实测 pp3 短窗 0.37–0.70ms vs 大窗 ≥3.6ms，比值 >5×。 */
       shortWindowFrac: 0.3,
       /* samplingPassFrac — chunk 级兜底：chunk 总耗时 < 中位 chunk 总耗时 × 此系数 → 整个 chunk 采样 chunk
-       *   （个别采样窗可超过窗级阈值，chunk 级修正）。cc192 pp3：chunk 100-160ms vs 采样 chunk 3-4ms。 */
+       *   （个别采样窗可超过窗级阈值，chunk 级修正）。cc192 pp3：chunk 100-160ms vs 采样 chunk 3-4ms。
+       *   Decode 主模型 chunk 耗时 ≪ Prefill，但层窗数与 Prefill 同量级 → 不得当采样。 */
       samplingPassFrac: 0.5,
+      /* phaseDurRatio — Prefill/Decode 时长兜底：主模型 chunk 最长/最短 ≥ 此倍数
+       *   （Decode 前处理+主模型+后处理明显短于 Prefill）→ 短侧 Decode、未标注长侧 Prefill。 */
+      phaseDurRatio: 5,
       /* ppStages — PP 前缀分片匹配的级数候选（dataset.ppPrefixMatch）：单卡 whole
        *   实测层数 L ∈ [floor(layers/s), ceil(layers/s)] 且单位形态为该模型前 L 层
        *   → 命中整模型（s 取首个命中级数，记录推断 PP≥s）。覆盖 1/2、1/3、1/4、
@@ -412,9 +426,12 @@
       altClusterFactor: 2,
       exactTime: false
     },
-    /* chunk 相位（Prefill/Decode）判定：chunk 时间域内算子名子串证据计数 —— prefill 证据
-     * 命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取 prefill 优先）；
-     * 否则 decode 证据 → 'decode'；皆无 → null（不标注）。
+    /* chunk 相位（Prefill/Decode）判定：
+     *   1) 算子名证据（phaseHints）：prefill 命中 → 'prefill'（chunked prefill 可混
+     *      decode 算子，取 prefill 优先）；否则 decode 证据 → 'decode'；皆无暂不标。
+     *   2) `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点。
+     *   3) 时长兜底：Decode 前处理+主模型+后处理明显短于 Prefill（最长/最短 ≥
+     *      splitProfile.phaseDurRatio）→ 短侧 Decode，未标注长侧 Prefill。
      * Qwen3.5 实测（35B, 20260903）：prefill chunk = GDN 分块扫描 ChunkGatedDeltaRule+
      * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode chunk = RecurrentGatedDeltaRule
      * （每 LA 层 1，11-45ms）；混合 chunk（chunked prefill 携带 decode token）两者并存。

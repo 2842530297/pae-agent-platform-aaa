@@ -431,6 +431,133 @@ const SCEN = String.raw`
       }
     };
   }
+  function glm52Type(i) {
+    if (i <= 3) return 'DSA';
+    if (i > 75) return 'SFA';
+    return ((i - 4) % 4 === 3) ? 'DSA' : 'SFA';
+  }
+  function glm52Rows(nLayers, nMtp, nArg) {
+    // GLM5.2：78 层全对窗 3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3；前处理 Index 锚；
+    // 可选 MTP（主 ArgMax 后 Indexer+SFA+MoE）。nArg=0 用于 PP 前缀分片。
+    var NORM='aclnnRmsNorm_RmsNormAiCore_RmsNorm',
+        ADD='aclnnAddRmsNormBias_AddRmsNormBiasAiCore_AddRmsNormBias',
+        FFNN='aclnnAddRmsNorm_AddRmsNormAiCore_AddRmsNorm',
+        QMM='aclnnQuantMatmul_QuantMatmulAiCore_QuantMatmul',
+        IDX='LightningIndexerAiCore_LightningIndexer',
+        SFA='SparseFlashAttentionAiCore_SparseFlashAttention',
+        GATE='MoeGatingTopKAiCore_MoeGatingTopK', MEGA='MegaMoEFusionOp',
+        ROPE='KvRmsNormRopeCacheAiCore_KvRmsNormRopeCache',
+        INDEX='aclnnIndex_IndexAiCore_Index',
+        INDEXCK='aclnnIndex_IndexCheck_IndexCheck';
+    nMtp = nMtp || 0;
+    nArg = nArg == null ? 1 : nArg;
+    var rows = [];
+    addKernel(rows, 'RooflineFillOp', 100, 20);
+    addKernel(rows, INDEXCK, 1600, 10);
+    addKernel(rows, INDEX, 2000, 40);
+    addKernel(rows, 'GeScalar_CastAiCore_Cast', 2080, 50);
+    var s = 4000;
+    for (var i = 1; i <= nLayers; i++) {
+      var ty = glm52Type(i), dsaFfn = i <= 3;
+      if (i === 1) addKernel(rows, NORM, s, 8);
+      else addKernel(rows, ADD, s, 10);
+      addKernel(rows, ROPE, s + 40, 20);
+      if (ty === 'DSA') addKernel(rows, IDX, s + 80, 40);
+      addKernel(rows, SFA, s + 160, 180);
+      if (dsaFfn) {
+        addKernel(rows, FFNN, s + 400, 10);
+        addKernel(rows, QMM, s + 520, 60);
+        s = s + 620;
+      } else {
+        addKernel(rows, ADD, s + 400, 10);
+        addKernel(rows, GATE, s + 430, 25);
+        addKernel(rows, MEGA, s + 470, 100);
+        addKernel(rows, QMM, s + 600, 40);
+        s = s + 680;
+      }
+    }
+    var cursor = s;
+    if (nArg > 0) {
+      addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', s + 200, 100);
+      cursor = s + 300;
+    }
+    for (var m = 0; m < nMtp; m++) {
+      var ms = cursor + 40;
+      addKernel(rows, NORM, ms, 8);
+      addKernel(rows, IDX, ms + 30, 25);
+      addKernel(rows, SFA, ms + 70, 70);
+      addKernel(rows, ADD, ms + 160, 10);
+      addKernel(rows, GATE, ms + 180, 20);
+      addKernel(rows, MEGA, ms + 210, 50);
+      addKernel(rows, QMM, ms + 280, 25);
+      addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', ms + 330, 80);
+      cursor = ms + 410;
+    }
+    return rows;
+  }
+  function mountGlm52(id) {
+    var rows = glm52Rows(78, 2, 1);
+    var text = csvOf(rows);
+    var full = PA.parse.parseFull(text, 'g52');
+    var slim = PA.parse.parseText(text, 'g52').seg;
+    var rec = PA.dataset.assemble({ form: 'whole', ranks: [{ key: 'g52', dir: '合成GLM5.2', seg: slim }],
+                                    models: PA.models.MODELS, sem: PA.models.SEMANTICS });
+    PA.ui.mount({ id: id, rec: rec, meta: { name: '合成·GLM5.2' }, segs: new Map([['g52', full]]) });
+    function rowOf(g) {
+      return [].slice.call(document.querySelectorAll('#tree .t-row')).filter(function (r) {
+        var lb = r.querySelector('.lb');
+        return lb && lb.textContent === '层 ' + g;
+      })[0] || null;
+    }
+    function tagOfRow(r) { var t = r && r.querySelector('.tag'); return t ? t.textContent : null; }
+    function phaseText(r) { var c = r ? r.parentNode.querySelector('.t-children') : null; return c ? c.textContent : ''; }
+    var r1 = rowOf(1), r4 = rowOf(4);
+    var arch = [].slice.call(document.querySelectorAll('#arch .arch-cell'));
+    return {
+      rec: { form: rec.form, conf: rec.confidence, model: rec.model && rec.model.id, layers: rec.layers,
+             nPass: rec.passes.length, nWin: slim.windows.length, nLayerRefs: (rec.layerRefs || []).length,
+             mtpN: rec.summary.mtpN, moeForm: rec.summary.moeForm, specCount: rec.summary.specCount,
+             modelStartUs: rec.summary.modelStartUs, preUs: rec.summary.preUs,
+             warns: rec.warnings.length, warnText: rec.warnings.join('；') },
+      dom: {
+        archCells: arch.length,
+        archMeta: (document.getElementById('archMeta') || {}).textContent || '',
+        archNote: (document.getElementById('archNote') || {}).textContent || '',
+        archTitle1: arch[0] ? arch[0].title : null,
+        archTitle4: arch[3] ? arch[3].title : null,
+        modText: (document.getElementById('modbar') || {}).textContent || '',
+        summText: (document.getElementById('summbar') || {}).textContent || '',
+        legend: (document.getElementById('legend') || {}).textContent || '',
+        treeLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
+          return e.textContent;
+        }),
+        tag1: tagOfRow(r1), phase1: phaseText(r1),
+        tag4: tagOfRow(r4), phase4: phaseText(r4)
+      }
+    };
+  }
+  function mountGlm52Shard(id) {
+    var rows = glm52Rows(20, 0, 0);
+    var text = csvOf(rows);
+    var full = PA.parse.parseFull(text, 'g52s');
+    var slim = PA.parse.parseText(text, 'g52s').seg;
+    var rec = PA.dataset.assemble({ form: 'whole', ranks: [{ key: 'g52s', dir: '合成GLM5.2-PP', seg: slim }],
+                                    models: PA.models.MODELS, sem: PA.models.SEMANTICS });
+    PA.ui.mount({ id: id, rec: rec, meta: { name: '合成·GLM5.2-PP分片' }, segs: new Map([['g52s', full]]) });
+    var arch = [].slice.call(document.querySelectorAll('#arch .arch-cell'));
+    return {
+      rec: { form: rec.form, conf: rec.confidence, model: rec.model && rec.model.id, layers: rec.layers,
+             nLayerRefs: (rec.layerRefs || []).length, ppPrefix: rec.ppPrefix || null,
+             warns: rec.warnings.length, warnText: rec.warnings.join('；') },
+      dom: {
+        archCells: arch.length,
+        archNa: document.querySelectorAll('#arch .arch-cell.na').length,
+        archMeta: (document.getElementById('archMeta') || {}).textContent || '',
+        archNote: (document.getElementById('archNote') || {}).textContent || '',
+        summText: (document.getElementById('summbar') || {}).textContent || ''
+      }
+    };
+  }
   function mountDegraded(id) {
     // 退化 whole（无任何链标记）→ noMarkers → buildWhole degraded。回归：用户实测
     // 「打开失败：Cannot read properties of undefined (reading 'length')」——退化记录
@@ -1092,6 +1219,12 @@ const SCEN = String.raw`
     // ===== GLM5.1 A3 单卡 PP 分片（前 20/78 层，无采样头）→ 整模型回退命中 =====
     out.glmA3Shard = mountGlmA3Shard('smoke-glm-a3-shard');
 
+    // ===== GLM5.2：78 全对窗 DSA/SFA 周期 + Index 前处理 + MegaMoE + MTP =====
+    out.glm52 = mountGlm52('smoke-glm52');
+
+    // ===== GLM5.2 单卡 PP 前缀 20 层（无采样头）→ 整模型回退命中 =====
+    out.glm52Shard = mountGlm52Shard('smoke-glm52-shard');
+
     // ===== 退化 whole（noMarkers）：schema 补全 + 旧记录缺字段打开回归 =====
     out.degraded = mountDegraded('smoke-degraded');
 
@@ -1410,6 +1543,45 @@ async function main() {
       'GLM A3 分片结构树：层 1-20（覆盖段），无层 21+', GS && GS.dom);
     ok(GS && GS.dom.passLabels.join('|') === '遍序列（1）|Prefill（1 遍 · 分块预填充）|Chunk 1 · 主模型',
       'GLM A3 分片遍序列相位分组：Prefill 组 → Chunk 1（分片与整模型同规则）', GS && GS.dom.passLabels);
+
+    console.log('== 场景：GLM5.2 整模型（78 对窗 DSA×21+SFA×57 + Index 前处理 + MTP）==');
+    const G52 = w.glm52;
+    ok(!!G52 && G52.rec.model === 'GLM5.2' && G52.rec.conf === 'exact' && G52.rec.form === 'whole',
+      'GLM5.2 装配完成：exact GLM5.2（非 5.1 混合形态）', G52 && G52.rec);
+    ok(G52 && G52.rec.layers === 78 && G52.rec.nLayerRefs === 78 && G52.rec.warns === 0,
+      'GLM5.2 结构：78 层全对窗 / MTP 不计层 / 无结构警告', G52 && G52.rec);
+    ok(G52 && G52.rec.moeForm === 'MegaMoE' && G52.rec.mtpN === 2,
+      'GLM5.2 摘要：MoE 形态 MegaMoE + MTP×2', G52 && G52.rec);
+    ok(G52 && Math.abs(G52.rec.modelStartUs - 1900) < 1e-6,
+      'GLM5.2 前处理锚：主模型起 = Index（2000−100 Fill）', G52 && G52.rec.modelStartUs);
+    ok(G52 && G52.dom.archCells === 78 && G52.dom.archNote.indexOf('DSA×21') >= 0
+      && G52.dom.archNote.indexOf('SFA×57') >= 0 && G52.dom.archNote.indexOf('DSA+FFN') >= 0,
+      'GLM5.2 架构注记：DSA×21 · SFA×57 · 前 3 层 DSA+FFN', G52 && G52.dom.archNote);
+    ok(G52 && G52.dom.archTitle1.indexOf('DSA+FFN') >= 0 && G52.dom.archTitle4.indexOf('SFA') >= 0,
+      'GLM5.2 架构格 tooltip：层1 DSA+FFN / 层4 SFA', { t1: G52 && G52.dom.archTitle1, t4: G52 && G52.dom.archTitle4 });
+    ok(G52 && G52.dom.tag1 === 'DSA' && G52.dom.tag4 === 'SFA',
+      'GLM5.2 结构树：层1 DSA / 层4 SFA', G52 && G52.dom);
+    ok(G52 && G52.dom.phase1.indexOf('DSA') >= 0 && G52.dom.phase1.indexOf('FFN 阶段') >= 0
+      && G52.dom.phase4.indexOf('SparseFlashAttention') >= 0 && G52.dom.phase4.indexOf('MoE 阶段') >= 0,
+      'GLM5.2 阶段子行：层1 DSA+FFN / 层4 SparseFlashAttention+MoE', G52 && G52.dom);
+    ok(G52 && G52.dom.summText.indexOf('MegaMoE') >= 0 && G52.dom.summText.indexOf('MTP×2（Indexer+SFA+MoE）') >= 0,
+      'GLM5.2 摘要条：MegaMoE + MTP×2（Indexer+SFA+MoE）', G52 && G52.dom.summText);
+    ok(G52 && G52.dom.legend.indexOf('DSA 注意层') >= 0 && G52.dom.legend.indexOf('SFA 注意层') >= 0
+      && G52.dom.legend.indexOf('Dense 稠密层') < 0,
+      'GLM5.2 图例：DSA/SFA（无 Dense）', G52 && G52.dom.legend);
+    ok(G52 && G52.dom.treeLabels.indexOf('投机推理（MTP×2 · Indexer+SFA+MoE）') >= 0,
+      'GLM5.2 结构树：MTP 分组标签 Indexer+SFA+MoE', G52 && G52.dom.treeLabels);
+
+    console.log('== 场景：GLM5.2 单卡 PP 前缀 20 层 → 整模型回退命中 ==');
+    const G52S = w.glm52Shard;
+    ok(!!G52S && G52S.rec.model === 'GLM5.2' && G52S.rec.conf === 'exact',
+      'GLM5.2 分片装配：exact GLM5.2（前缀周期吻合）', G52S && G52S.rec);
+    ok(G52S && G52S.rec.ppPrefix && G52S.rec.ppPrefix.stage === 4 && G52S.rec.ppPrefix.layers === 20
+      && G52S.rec.ppPrefix.total === 78 && !G52S.rec.ppPrefix.tail,
+      'GLM5.2 分片 ppPrefix：PP≥4 前 20/78（非末段）', G52S && G52S.rec.ppPrefix);
+    ok(G52S && G52S.dom.archCells === 78 && G52S.dom.archNa === 58
+      && G52S.dom.archMeta.indexOf('GLM5.2') >= 0 && G52S.dom.summText.indexOf('PP 分片') >= 0,
+      'GLM5.2 分片界面：78 格 58 淡格 + PP 分片标注', G52S && G52S.dom);
 
     console.log('== 场景：退化 whole 打开（noMarkers schema 补全 + 旧记录缺字段防崩）==');
     const DG = w.degraded;

@@ -49,8 +49,12 @@ function () {
    *      Cast，合法版本差异不告警）；层型证据校验（Indexer→C4A/Compressor→C128A，
    *      仅告警不降级匹配）；MoE 实测形态识别（4 形态，Dispatch+Combine = MC2 未
    *      启用）；hc MTP 投机步（主 ArgMax 后 SWA+MoE 小窗组逐 ArgMax 闭合标记
-   *      spec，不计层数）。 */
-  var ENGINE_VER = 9;
+   *      spec，不计层数）；
+   *  10 = GLM5.2 结构口径：78 层全对窗 3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3 与
+   *      GLM5.1（3 单窗 Dense+75 对窗）互斥；AddRmsNorm（非 Bias）FFN 半层界；
+   *      层型证据 Indexer→DSA / 仅 SFA→SFA（周期校验）；前处理 Index~首 RmsNorm；
+   *      ArgMax 后模糊 MTP；MoE 形态同 hc。 */
+  var ENGINE_VER = 10;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -93,7 +97,7 @@ function () {
       else if (w.specPostS != null && w.specPostE != null) {
         st.postUs = Math.max(0, w.specPostE - w.specPostS);
       }
-      if (w.role === 'attn' && w.fa && !w.specPost) st.faUs = w.d;
+      if (w.role === 'attn' && !w.specPost) st.faUs = w.d;
       else if (w.role === 'moe') st.moeUs = w.d;
       else if (!w.role && w.kind === 'attn' && !w.specPost) st.faUs = w.d; // hc SWA 注意窗
       else if (!w.role && w.kind === 'moe') st.moeUs = w.d;                // hc MoE 窗
@@ -154,7 +158,8 @@ function () {
    *    未声明形态的模型（DeepSeek 系列）仅按层数命中（兼容整模型单窗/对窗两种实测形态）；
    *  - matchModel(units, models, ffnForm, { scheme, sem })：整模型未命中且给了
    *    seg 方案 → PP 前缀分片回退（ppPrefixMatch，单卡 whole 开 PP 场景）。
-   *    命中时 layers 返回整模型层数并附 ppPrefix: { stage, layers, total }。 */
+   *    命中时 layers 返回整模型层数并附 ppPrefix: { stage, layers, total }。
+   *    opts.noPpPrefix：run 多卡路径禁止该回退（缺卡 = 不完整 run，不是单卡分片）。 */
   function matchModel(unitCount, models, ffnForm, opts) {
     opts = opts || {};
     var units = null;
@@ -169,7 +174,7 @@ function () {
       return { model: m, layers: unitCount };
     }
     // 整模型未命中 → PP 前缀分片回退（仅数组形态 = whole 路径，且需 seg 方案做链族门控）
-    if (units && opts.scheme) {
+    if (units && opts.scheme && !opts.noPpPrefix) {
       var pp = ppPrefixMatch(units, models, ffnForm, opts);
       if (pp) return pp;
     }
@@ -293,16 +298,17 @@ function () {
     if (m.denseFFN && ev * 2 > wtot) return false;
     return true;
   }
-  /** Qwen LA/FA 周期：模型展开表为 LA 的层须 !w0.fa，FA 层须 w0.fa。
-   *  27B = 12×(LA×3+FA×1)；无 LA/FA 层型的模型直接通过。fromIdx = 展开表 0 基偏移
-   *  （整模型/前缀 = 0，PP 末段 = total-L）。 */
+  /** Qwen LA/FA 周期 + GLM5.2 DSA/SFA 周期：模型展开表层型与窗证据对照。
+   *  27B = 12×(LA×3+FA×1)；GLM5.2 = DSA×3 + 18×(SFA×3+DSA) + SFA×3。
+   *  无 LA/FA/DSA/SFA 层型的模型直接通过。无窗级证据的层跳过（算子改名不误拒）。
+   *  fromIdx = 展开表 0 基偏移（整模型/前缀 = 0，PP 末段 = total-L）。 */
   function attnCycleOk(m, units, fromIdx) {
     var exp = m._expanded;
     if (!exp) return true;
     var need = false, t;
     for (t = 1; t <= exp.layers; t++) {
       var ty0 = exp[t] && exp[t].type;
-      if (ty0 === 'LA' || ty0 === 'FA') { need = true; break; }
+      if (ty0 === 'LA' || ty0 === 'FA' || ty0 === 'DSA' || ty0 === 'SFA') { need = true; break; }
     }
     if (!need) return true;
     fromIdx = fromIdx || 0;
@@ -310,11 +316,12 @@ function () {
       var spec = exp[fromIdx + i + 1];
       if (!spec) return false;
       var ty = spec.type;
-      if (ty !== 'LA' && ty !== 'FA') continue;
       var w0 = units[i].w0;
       if (!w0) continue;
       if (ty === 'FA') { if (!w0.fa) return false; }
-      else if (w0.fa) return false;
+      else if (ty === 'LA') { if (w0.fa) return false; }
+      else if (ty === 'DSA') { if (w0.sfa && !w0.dsa) return false; } // 仅 SFA 证据、无 Indexer
+      else if (ty === 'SFA') { if (w0.dsa) return false; }            // 有 Indexer → 不是 SFA
     }
     return true;
   }
@@ -358,6 +365,49 @@ function () {
     if (bad.length > MAX) lines.push('…另有 ' + (bad.length - MAX) + ' 层不符（略）');
     warnings.push('结构证据校验：与 ' + model.id + ' 层型序不符共 ' + bad.length +
       ' 层（匹配按层数保持，仅告警；明细见下）');
+    warnings.push.apply(warnings, lines);
+  }
+  /** GLM5.2 层型/FFN 证据校验（仅告警，不降级）：DSA = Indexer，SFA = 仅 SparseFlashAttention；
+   *  前 3 层后半应为 FFN（非 MoE），其后后半应为 MoE。无证据层跳过。 */
+  function glmStructureCheck(model, units, fromIdx, warnings) {
+    var exp = model._expanded;
+    if (!exp) return;
+    var any = false;
+    for (var i = 0; i < units.length; i++) {
+      if (units[i].w0 && (units[i].w0.dsa || units[i].w0.sfa)) { any = true; break; }
+    }
+    if (!any) return;
+    fromIdx = fromIdx || 0;
+    var bad = [];
+    for (var j = 0; j < units.length; j++) {
+      var spec = exp[fromIdx + j + 1];
+      if (!spec) continue;
+      var w0 = units[j].w0, w1 = units[j].w1;
+      var g = fromIdx + j + 1;
+      var evTy = w0 && w0.dsa ? 'DSA' : (w0 && w0.sfa ? 'SFA' : null);
+      if (evTy && spec.type !== evTy) {
+        bad.push({ g: g, exp: spec.type, ev: evTy, why: 'attn' });
+      }
+      if (w1 && spec.type === 'DSA' && g <= 3 && w1.moe && !w1.ffn) {
+        bad.push({ g: g, exp: 'FFN', ev: 'MoE', why: 'ffn' });
+      }
+      if (w1 && g > 3 && w1.ffn && !w1.moe && (spec.type === 'SFA' || spec.type === 'DSA')) {
+        bad.push({ g: g, exp: 'MoE', ev: 'FFN', why: 'moe' });
+      }
+    }
+    if (!bad.length) return;
+    var MAX = 10, lines = [];
+    for (var b = 0; b < Math.min(bad.length, MAX); b++) {
+      var x = bad[b];
+      var hint = x.why === 'ffn' ? '——前 3 层应为 DSA+FFN（后半非 MoE）'
+        : x.why === 'moe' ? '——该层后半应为 MoE（SFA+MoE / Indexer+SFA+MoE）'
+        : (x.exp === 'DSA' ? '——疑缺 LightningIndexer（或误判为 SFA）'
+          : '——检出 Indexer，该层应为无 Indexer 的 SFA');
+      lines.push('层 ' + x.g + ' 预期 ' + x.exp + '，窗口证据为 ' + x.ev + hint);
+    }
+    if (bad.length > MAX) lines.push('…另有 ' + (bad.length - MAX) + ' 层不符（略）');
+    warnings.push('结构证据校验：与 ' + model.id + ' 层型序不符共 ' + bad.length +
+      ' 层（匹配按层数/形态保持，仅告警；明细见下）');
     warnings.push.apply(warnings, lines);
   }
   /** MoE 实测形态聚合（众数）：各卡 MoE 窗 moeForm 计数取最大（DeepSeek hc 链，
@@ -486,6 +536,16 @@ function () {
       var offS = (ppPrefix && ppPrefix.tail) ? (matched.layers - best.units.length) : 0;
       hcStructureCheck(matched, best.units, offS, warnings);
     }
+    if (conf === 'exact' && matched && matched.chain === 'glm' && matched._expanded) {
+      var hasSfa = false;
+      for (var ts = 1; ts <= matched._expanded.layers; ts++) {
+        if (matched._expanded[ts].type === 'SFA') { hasSfa = true; break; }
+      }
+      if (hasSfa) {
+        var offG = (ppPrefix && ppPrefix.tail) ? (matched.layers - best.units.length) : 0;
+        glmStructureCheck(matched, best.units, offG, warnings);
+      }
+    }
     // 主模型语义（需求 3.1；seg 时间已归零）。实测锚点均落在层窗外：
     //   Cast 每遍 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
     var mk = seg.markers;
@@ -516,7 +576,8 @@ function () {
     // hc（DeepSeek-V4）：前处理锚 = 首窗前最后 aclnnIndex_IndexAiCore_Index（前处理
     // 头；IndexCheck 名不含该子串不误判），缺则回退 Cast（合法版本差异，不告警）
     var anchorIdx = null;
-    if (seg.scheme === 'hc') {
+    var useIdx = seg.scheme === 'hc' || (matched && matched.preIndex);
+    if (useIdx) {
       var mIdx = mk.hcPreStart || [];
       for (var ii = 0; ii < mIdx.length; ii++) {
         if (mIdx[ii].s <= firstW.s) anchorIdx = mIdx[ii];
@@ -527,7 +588,7 @@ function () {
     var mainStart = preAnchor ? preAnchor.s : firstW.s;
     var mainEnd = anchor ? anchor.e : lastW.e;
     if (preAnchor === null) {
-      warnings.push((seg.scheme === 'hc' ? '未找到 Cast/Index 前处理起始锚点' : '未找到 Cast 主模型起始锚点') +
+      warnings.push((useIdx ? '未找到 Cast/Index 前处理起始锚点' : '未找到 Cast 主模型起始锚点') +
         '，以首窗 HcPre 起点代替');
     }
     if (anchor === null) warnings.push('未找到 ArgMax 结束锚点，以末窗 HcPost 结束代替');
@@ -554,7 +615,7 @@ function () {
         var tw = seg.windows[ti];
         if (tw && tw.tail && !tw.spec) { postLo = tw.s; break; }
       }
-    } else if (seg.scheme === 'hc' && anchorIdx) {
+    } else if ((seg.scheme === 'hc' || (matched && matched.preIndex)) && anchorIdx) {
       preUs = Math.max(0, firstW.s - anchorIdx.s);
     }
     // 投机推理 = 主模型结束锚点之后、下一主模型遍之前的每个 ArgMax（每多一个计 1 次）
@@ -664,7 +725,7 @@ function () {
       }
       // 该 stage 各层遍的层单位数（剔除采样遍与短窗）；同时累计对窗 w1 的
       // MoE 证据（非 Qwen 方案窗无 moe 标记 → 恒 0，不影响 DeepSeek/GLM 匹配）
-      var altStages = [], passPhases = [];   // 单位数与遍相位（Prefill/Decode）同序对齐
+      var altStages = [], passPhases = [], passUnits = [];
       rep.seg.passes.forEach(function (p) {
         if (p.sampling) return;
         var ws = modelWindowsOfPass(rep.seg, p);
@@ -674,7 +735,11 @@ function () {
           evWin++;
           if (u.units[ui].w1.moe) evMoe++;
         }
-        if (u.units.length > 0) { altStages.push(u.units.length); passPhases.push(p.phase || null); }
+        if (u.units.length > 0) {
+          altStages.push(u.units.length);
+          passPhases.push(p.phase || null);
+          passUnits.push(u.units);
+        }
       });
       // 一致性：多数层遍须同单位数
       var tally = Object.create(null);
@@ -686,10 +751,15 @@ function () {
       if (altStages.length && bestC / altStages.length < 0.8) {
         warnings.push('pp' + st.pp + '（' + rep.dir + '）各遍层数不稳定，整模型重建置信降级');
       }
+      var modalUnits = null;
+      for (var pu = 0; pu < passUnits.length; pu++) {
+        if (passUnits[pu].length === bestN) { modalUnits = passUnits[pu]; break; }
+      }
       stageLayerCounts.push(bestN);
       st._perPass = altStages;
       st._phases = passPhases;
       st._modalN = bestN;
+      st._modalUnits = modalUnits;
       st._rep = rep;
     }
     var totalLayers = stageLayerCounts.reduce(function (a, b) { return a + b; }, 0);
@@ -705,7 +775,14 @@ function () {
     // 后半模块形态表决（仅影响声明了 denseFFN/moeFFN 的 Qwen 系模型；无对窗证据
     // （Hc 方案窗）→ null 不过滤，DeepSeek/GLM 按层数照常匹配）
     var ffnForm = evWin > 0 && evMoe * 2 > evWin ? 'moe' : (evWin > 0 ? 'dense' : null);
-    var mm = matchModel(totalLayers, models, ffnForm, { scheme: runScheme, sem: sem });
+    // 跨 stage 拼接模态遍单位（GLM5.1 混合形态 vs GLM5.2 全对窗同 78 层；拼接失败回退计数）
+    var runUnits = [];
+    for (var ru = 0; ru < stages.length; ru++) {
+      if (stages[ru]._modalUnits) runUnits.push.apply(runUnits, stages[ru]._modalUnits);
+    }
+    var mm = (runUnits.length === totalLayers && runUnits.length > 0)
+      ? matchModel(runUnits, models, ffnForm, { scheme: runScheme, sem: sem, noPpPrefix: true })
+      : matchModel(totalLayers, models, ffnForm, { scheme: runScheme, sem: sem });
     var conf = mm.model ? 'exact' : 'unknown';
     if (totalLayers === 0) conf = 'weak';
     // 遍间一致性（exact/weak 判定）：Σ_s perPass[k] 对所有 k 恒等？个别遍因 profiler
@@ -843,6 +920,7 @@ function () {
     globalRanges: globalRanges,
     unitFormText: unitFormText,
     hcStructureCheck: hcStructureCheck,
+    glmStructureCheck: glmStructureCheck,
     dominantMoeForm: dominantMoeForm,
     ENGINE_VER: ENGINE_VER
   };

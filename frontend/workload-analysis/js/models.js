@@ -23,7 +23,9 @@
     /* chain：该模型的层窗来自哪条算子链（seg.scheme 同族词）——'hc'（HcPre/HcPost）
      * / 'glm'（GLM 算子链）/ 'qwen'（GemmaRmsNorm 模块链）。PP 前缀分片匹配
      * （dataset.ppPrefixMatch）按此门控：单卡分片层数撞别的族时不算命中
-     * （如 20 层 GLM 分片 = ceil(78/4)，也落在 DeepSeek-Pro 的 ceil(61/3) 区间内）。 */
+     * （如 20 层 GLM 分片 = ceil(78/4)，也落在 DeepSeek-Pro 的 ceil(61/3) 区间内）。
+     * GLM5.1 与 GLM5.2 同 78 层同 glm 链：5.1 = 3 单窗+75 对窗，5.2 = 78 对窗
+     * + DSA/SFA 周期，formMatches 双向互斥。 */
     {
       id: 'DeepSeek-V4-Flash',
       chain: 'hc',
@@ -74,6 +76,31 @@
         Dense: ['SwiGLU', 'Gelu'],
         DSA: ['LightningIndexer', 'SparseFlashAttention'],
         MoE: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
+      }
+    },
+    /* GLM5.2：78 层 + 1 MTP（不计层）= 3×(DSA+FFN) + 18×(3×(SFA+MoE)+1×(Indexer+SFA+MoE))
+     * + 3×(SFA+MoE)。与 GLM5.1 同 78 层同 glm 链，靠单位形态区分：5.1 = 3 单窗 Dense
+     * + 75 对窗；5.2 = 全对窗（DSA+FFN 亦注意+FFN 对窗，非 Dense 整层单窗）。
+     * 层型序：DSA×3 → 18×(SFA×3 + DSA×1) → SFA×3（DSA = LightningIndexer+SFA，
+     * SFA = SparseFlashAttention 无 Indexer）。前处理 = IndexAiCore_Index ~ 首个
+     * RmsNorm（preIndex）；投机 MTP 模糊识别（Indexer+SFA+MoE → ArgMax）。 */
+    {
+      id: 'GLM5.2',
+      chain: 'glm',
+      layers: 78,
+      blocks: [
+        { repeat: 3,  parts: [['DSA', 1]] },
+        { repeat: 18, parts: [['SFA', 3], ['DSA', 1]] },
+        { repeat: 3,  parts: [['SFA', 1]] }
+      ],
+      unitForm: 'pair',
+      preIndex: true,
+      typeHints: {
+        DSA: ['LightningIndexer'],
+        SFA: ['SparseFlashAttention'],
+        FFN: ['QuantMatmul'],
+        MoE: ['MoeGatingTopK', 'MoeInitRoutingCustom', 'MoeTokenUnpermute',
+              'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
     },
     /* Qwen3.5-27B：48 层 Dense 混合注意。主模型结构（kernel_details 算子链）：
@@ -249,18 +276,39 @@
        *     出现、QBM3 每层多个、Slice 层中间也有 —— 三者均不再作边界。切窗：
        *     注意半层 [RmsNorm 起 → ANB#1 起) + 后半 [ANB#1 → ANB#2 止]；后半含 MoE 提示
        *     算子 → DSA 对窗，否则 Dense 整层单窗；每遍末层实测无 ANB#2 → 兜底封窗。
-       *   norm.exclude：AddRmsNormBias 名内含 RmsNorm，须排除以免误判层起点
+       *   GLM5.2 扩展：DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合，
+       *     ffnStart；后半 QuantMatmul = ffnHints）→ 注意+FFN 对窗（非 Dense 单窗）；
+       *     层型证据 indexer/sfa（LightningIndexer → DSA，仅 SparseFlashAttention → SFA）；
+       *     MoE 形态 moeForms 同 hc（MegaMoE / Unpermute / DispatchFFNCombine /
+       *     Dispatch+Combine = MC2 未启用）；ArgMax 断主模型，其后模糊 MTP。
+       *   norm.exclude：AddRmsNorm（含 Bias）名内含 RmsNorm，须排除以免误判层起点
        *   （层内 KvRmsNormRopeCache 亦含 RmsNorm——A3 以「首个 RmsNorm 为准」吸收，无需排除）。
        *   moeHints：AddRmsNormBias 之后出现这些算子 → 该层后半为 MoE（区分 Dense 单窗
        *   与 QBM3 缺失的 DSA 回退）；Dispatch/Combine 兼容新旧版本（旧版 Dispatch+Combine
        *   两算子 / 新版 MegaMoE 全融合）。 */
       glm: {
         slice:   { kind: 'contains', value: 'Contiguous_Slice' },
-        norm:    { kind: 'contains', value: 'RmsNorm', exclude: 'AddRmsNormBias' },
+        /* exclude AddRmsNorm（含 AddRmsNormBias）：FFN 起始 AddRmsNorm 不得当层起
+         * RmsNorm；Bias 本就含子串 AddRmsNorm，一处排除覆盖两者。 */
+        norm:    { kind: 'contains', value: 'RmsNorm', exclude: 'AddRmsNorm' },
         addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
+        /* ffnStart = AddRmsNorm（非 Bias；可与 DynamicQuantV2 融合，名内仍带
+         * AddRmsNorm）——DSA+FFN 注意/FFN 半层界（GLM5.2 前 3 层）。 */
+        ffnStart:{ kind: 'contains', value: 'AddRmsNorm', exclude: 'AddRmsNormBias' },
         attnEnd: { kind: 'contains', value: 'QuantBatchMatmulV3' },
         tailEnd: { kind: 'contains', value: 'MatmulCommon_MatMulV2' },
-        moeHints: ['MoeGatingTopK', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
+        indexer: { kind: 'contains', value: 'LightningIndexer' },
+        sfa:     { kind: 'contains', value: 'SparseFlashAttention' },
+        ffnHints: ['QuantMatmul'],
+        moeHints: ['MoeGatingTopK', 'MoeInitRoutingCustom', 'MoeTokenUnpermute',
+                   'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine'],
+        moeForms: {
+          mega:        ['MegaMoE', 'MegaMoe'],
+          unpermute:   ['MoeTokenUnpermute'],
+          dispatchFfn: ['DispatchFFNCombine'],
+          dispatch:    ['Dispatch'],
+          combine:     ['Combine']
+        }
       },
       /* Qwen 工具链层结构标记（kernel_details.csv 算子链；均为 Name 子串包含）：
        *   gemma：GemmaRmsNorm —— 链起点（主模型首层；27B 前处理终于此）；
@@ -474,8 +522,8 @@
 
   /* 预展开 + 块边界（Flash: [0,2,42,43]；Pro: [0,2,60,61]）+ 单位形态表
    * _unitKinds：声明 singleTypes 的模型（如 GLM5.1 = 3 单窗 Dense + 75 对窗 DSA）
-   * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5-27B，每层恒
-   * 注意+FFN 对窗）给出全 'pair'；供 dataset.matchModel 形态校验；未声明者保持
+   * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5 系列 / GLM5.2，
+   * 每层恒注意+FFN/MoE 对窗）给出全 'pair'；供 dataset.matchModel 形态校验；未声明者保持
    * null（仅按层数匹配，兼容整模型单窗/对窗两种实测形态）。 */
   for (var i = 0; i < PA_MODELS.length; i++) {
     var m = PA_MODELS[i];

@@ -1194,7 +1194,7 @@ function glm52FileRows(opts) {
   for (var p = 0; p < nPass; p++) {
     if (p > 0) {
       s = s + (glue ? 50 : BIG_GAP);
-      if (!skipPassPre) {
+      if (!skipPassPre && !(opts.slotThenMtp && p > 0)) {
         addKernel(rows, HEAD, DS_IDX, s - 120, 40);
         addKernel(rows, HEAD, Q_SLOT, s - 90, 20);
         if (!opts.skipCast) addKernel(rows, HEAD, G_CAST, s - 60, 50);
@@ -1237,6 +1237,10 @@ function glm52FileRows(opts) {
       addKernel(rows, HEAD, G_ARG, a1.s, a1.d);
       info.arg.push(a1);
       s = a1.e;
+    }
+    if (opts.slotThenMtp && nMtp > 0) {
+      addKernel(rows, HEAD, DS_IDX, s + 10, 20);
+      addKernel(rows, HEAD, Q_SLOT, s + 35, 15);
     }
     if (opts.castBeforeMtp && nMtp > 0) addKernel(rows, HEAD, G_CAST, s + 5, 20);
     for (var m = 0; m < nMtp; m++) {
@@ -1373,6 +1377,17 @@ sec('GLM5.2: Index+slot_mapping 切开投机，Cast 夹在 ArgMax 与 MTP 之间
     .map(function (p) { return p.layerUnits; });
   eq(nsC[0], 78, 'chunk1 仍 78');
   eq(nsC[1], 78, 'chunk2 仍 78');
+});
+
+sec('GLM5.2: Index+slot 在 MTP 之前（Prefill 下一步 prepare）不把投机并入下一 chunk', function () {
+  var f = glm52FileRows({ nPass: 2, mtp: 3, glueMtp: true, slotThenMtp: true });
+  var rec = D.buildWhole({ key: 'g52pre', dir: 'd', seg: parseGlm(f) }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'GLM5.2', 'ArgMax→Index/slot→MTP→下一主层 仍命中');
+  eq(rec.layers, 78, '78 层（非 81）');
+  var ns = rec.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(ns[0], 78, 'chunk1 = 78');
+  eq(ns[1], 78, 'chunk2 = 78（MTP 未并入）');
 });
 
 sec('GLM5.2: 文件头 MTP×3 并入首 chunk（81 层）剥头后命中', function () {
@@ -1565,10 +1580,12 @@ function qwenFileRows(opts) {
   var s0 = PRE0;
   var cursor = PRE0;
   for (var p = 0; p < nPass; p++) {
-    if (p > 0) {
+    if (p > 0 && !opts.slotThenMtp) {
       s0 = cursor + (glue ? 80 : BIG_GAP);
       addKernel(rows, HEAD, DS_IDX, s0 - 60, 20);
       addKernel(rows, HEAD, Q_SLOT, s0 - 30, 15);
+    } else if (p > 0) {
+      s0 = cursor + (glue ? 80 : BIG_GAP);
     }
     for (var i = 1; i <= nLayers; i++) {
       var s = s0 + (i - 1) * Q_STEP;
@@ -1601,6 +1618,11 @@ function qwenFileRows(opts) {
     if (p === 0) info.arg = opts.noArg ? [] : [a1];
     else if (!opts.noArg) info.arg.push(a1);
     cursor = a1.e;
+    if (opts.slotThenMtp && nMtp && !opts.noArg) {
+      addKernel(rows, HEAD, DS_IDX, cursor + 5, 20);
+      addKernel(rows, HEAD, Q_SLOT, cursor + 30, 15);
+      cursor = cursor + 50;
+    }
     if (nMtp && !opts.noArg) {
       if (ffn === 'moe' || ffn === 'moeOld') {
         for (var si = 0; si < nMtp; si++) {
@@ -1821,6 +1843,21 @@ sec('Qwen3.5-27B: FA+FFN 投机不并入下一 chunk（Index+slot_mapping 硬断
   }], MODELS, SEM);
   eq(recR.model && recR.model.id, 'Qwen3.5-27B', 'run 仍命中 27B');
   eq(recR.layers, 48, 'run 48 层');
+});
+
+sec('Qwen3.5-27B: split_qkv_rmsnorm_mrope 不误入 MiniMax；Index+slot 在投机前仍 48 层', function () {
+  ok(!S.isMm3SaName(Q_SPLIT, SEM), 'mrope 不是 MiniMax SA（避免 27B 被切成 ~61 层）');
+  ok(S.isMm3SaName('split_qkv_rmsnorm_rope_kernel', SEM), 'MiniMax split_qkv_rmsnorm_rope 仍命中');
+  var f = qwenFileRows({ nPass: 2, mtp: 3, glueMtp: true, slotThenMtp: true });
+  var seg = parseQwen(f);
+  eq(seg.scheme, 'qwen', '有 GDN + mrope 仍走 qwen（非 mm3）');
+  var rec = D.buildWhole({ key: 'q27mm', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'Qwen3.5-27B', '命中 27B（非 61 层未知）');
+  eq(rec.layers, 48, '48 层');
+  var ns = rec.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(ns[0], 48, 'chunk1 = 48');
+  eq(ns[1], 48, 'chunk2 = 48');
 });
 
 sec('Qwen3.5-27B: 方案守卫（Hc 优先 / 链不齐退化 / GLM 共存 / ArgMax 缺失）', function () {

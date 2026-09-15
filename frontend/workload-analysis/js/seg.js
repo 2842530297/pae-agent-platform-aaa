@@ -208,8 +208,39 @@ function () {
     for (var c = 0; c < cuts.length; c++) {
       if (cuts[c] <= w0s) continue;
       for (var w = 1; w < wins.length; w++) {
-        if (wins[w].s >= cuts[c]) { wins[w].brk = true; break; }
+        // 跳过已标投机的窗：Index+slot 常在 MTP 之前（下一步 prepare），
+        // 硬断应落在投机之后的首个主模型窗，否则 3 MTP+78=81。
+        if (wins[w].s >= cuts[c] && !wins[w].spec) { wins[w].brk = true; break; }
       }
+    }
+  }
+  /** 下一主 chunk 开头误吃的 MTP：Index+slot 常在投机之前，3 层 MTP 会和后面 78 层
+   *  粘在同一 pass（81 层未知）。把开头 1..8 层投机窗并回上一 pass。 */
+  function isLeadSpecWin(w) {
+    return !!(w && w.spec);
+  }
+  function peelLeadingSpecPasses(wins, passes) {
+    if (!passes || passes.length < 2) return;
+    for (var i = 1; i < passes.length; i++) {
+      var p = passes[i], prev = passes[i - 1];
+      var j = p.winLo, nLay = 0;
+      while (j <= p.winHi && nLay < 8) {
+        if (!isLeadSpecWin(wins[j])) break;
+        j++;
+        nLay++;
+        if (j <= p.winHi && wins[j - 1].role === 'attn' && wins[j].role === 'moe') j++;
+      }
+      if (j <= p.winLo || (p.winHi - j + 1) < 16) continue;
+      for (var k = p.winLo; k < j; k++) {
+        wins[k].spec = true;
+        wins[k].short = true;
+      }
+      prev.winHi = j - 1;
+      prev.e = Math.max(prev.e, wins[j - 1].e);
+      p.winLo = j;
+      p.s = wins[j].s;
+      finalizePass(prev, wins);
+      finalizePass(p, wins);
     }
   }
   function isQwenMoeHintName(nm, sem) { // MoE 证据算子（MoeGatingTopK/Unpermute/Dispatch/Combine/MegaMoE）
@@ -234,7 +265,9 @@ function () {
     var c = mm3Cfg(sem);
     return !!c && nm.indexOf(c.faHint.value) >= 0;
   }
-  function isMm3SaName(nm, sem) { // SA 证据算子（split_qkv/MsaIndex/SparseAttentionScore）
+  function isMm3SaName(nm, sem) { // SA 证据算子（split_qkv_rmsnorm_rope / MsaIndex / SparseAttentionScore）
+    // Qwen3.5-27B 投机用 split_qkv_rmsnorm_mrope：含子串 rope 但不是 MiniMax SA
+    if (!nm || nm.indexOf('mrope') >= 0) return false;
     var c = mm3Cfg(sem);
     if (!c || !c.saHints) return false;
     for (var i = 0; i < c.saHints.length; i++) {
@@ -594,17 +627,20 @@ function () {
       specFrom = wins.length;
       nSpecLayers = 0;
     }
-    function onNewMainPre(ev) { // Index / slot_mapping：下一 chunk 前处理，结束 MTP
+    function onNewMainPre(ev) { // Index / slot_mapping：下一主 chunk 前处理
       if (!afterMain) return;
       if (pend || anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
       if (wins.length > specFrom) {
+        // MTP 已开始：这是下一主 chunk 的 Index/slot，收口投机
         specStep++;
         markSpecRange(specFrom, wins.length, specStep, null);
+        afterMain = false;
+        nSpecLayers = 0;
+        specFrom = wins.length;
       }
-      afterMain = false;
+      // MTP 尚未开始（Index/slot 夹在 ArgMax 与投机之间）：保持 afterMain，
+      // 后续 MTP 仍标 spec；pendingBrk 给投机之后的首个主层。
       pendingBrk = true;
-      specFrom = wins.length;
-      nSpecLayers = 0;
     }
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
@@ -759,6 +795,15 @@ function () {
       }
       if (isQwenGemmaName(nm, sem)) {          // 链起点（容错：层内出现亦按模块界处理）
         if (cur) closeAt(s, ri);
+        // Index/slot 常在投机 FA+FFN 之前：若当前链已是投机草稿，先收口再开下一主链
+        if (chain && sawMain) {
+          var hiG = wins.length - 1;
+          if (hiG >= chainWin0 && (looksSpecRun(chainWin0, hiG) ||
+              (hiG - chainWin0 + 1 <= 3 && wins[chainWin0] && wins[chainWin0].fa))) {
+            finishQwenChain(null, null);
+            chain = false;
+          }
+        }
         if (!chain) chainWin0 = wins.length;    // 新链首窗（链内 Gemma 容错不重置）
         chain = true; lastRole = 'attn';
         cur = { s: s, ri: ri, role: 'attn', maxE: e, fa: false, moe: false, la: false, ffn: false, brk: pendingBrk };
@@ -1103,7 +1148,7 @@ function () {
      *   14=GLM AddRmsNorm FFN 起（非 Bias） 15=GLM QuantMatmul（FFN 后半）
      *   16=_compute_slot_mapping_kernel（Index 后的跨族 chunk 起点） */
     var evs = []; // {ri, s, k}
-    var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0;
+    var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0, nQwenLa = 0;
     for (var ri4 = 1; ri4 < rows.length; ri4++) {
       var nm4 = rowN[ri4];
       if (!nm4) continue;
@@ -1130,6 +1175,7 @@ function () {
       else if (isSlotMapName(nm4, sem)) k4 = 16;
       else if (isHcPreStartName(nm4, sem)) k4 = 13; // hc/GLM5.2 前处理锚
       if (isMm3SaName(nm4, sem)) nMm3Sa++; // MiniMax SA 证据（独立于 k 分类，mm3 机器自扫描行）
+      if (isQwenLaName(nm4, sem)) nQwenLa++; // GDN 线性注意：有则优先 Qwen，避免 27B 投机 mrope 误入 mm3
       if (k4 === 1 || k4 === 2) nHc++;
       if (k4) evs.push({ ri: ri4, s: s4, k: k4 });
     }
@@ -1144,7 +1190,7 @@ function () {
      *   实测每层 2 个 ANB）优先于 A2 算子链（RmsNorm + ANB + 尾算子）；
      * 均无 → noMarkers 退化。 */
     var useHc = nHc > 0;
-    var useMm3 = !useHc && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0;
+    var useMm3 = !useHc && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0 && nQwenLa === 0;
     var useQwen = !useHc && !useMm3 && nGemma > 0 && nQwenAnb > 0;
     // A3 判别：k8(ANB) 后未见 k7(RmsNorm) 又现 k8 = 双 ANB 层（A2 每层仅 1 个 ANB）；
     // GLM5.2 DSA+FFN 的 AddRmsNorm（k=14）亦作半层界，计入 anbOpen
@@ -1158,7 +1204,7 @@ function () {
     var useGlm = !useHc && !useMm3 && !useQwen && !useGlmA3 && nGlmNorm > 0 && nGlmAddNorm > 0 && nGlmTail > 0;
     // 方案标记 + 普查（诊断用：noMarkers 时自报缺哪类标记；diag.js 同源复用）
     var scheme = useHc ? 'hc' : (useMm3 ? 'mm3' : (useQwen ? 'qwen' : ((useGlmA3 || useGlm) ? 'glm' : null)));
-    var probe = { hc: nHc, gemma: nGemma, norm: nGlmNorm, anb: nGlmAddNorm, qbm3: nQbm3, tail: nGlmTail, anbPair: nAnbPair, mm3Sa: nMm3Sa };
+    var probe = { hc: nHc, gemma: nGemma, norm: nGlmNorm, anb: nGlmAddNorm, qbm3: nQbm3, tail: nGlmTail, anbPair: nAnbPair, mm3Sa: nMm3Sa, qwenLa: nQwenLa };
 
     var wins = [];
     var stack = []; // LIFO：兼容嵌套与串行两种形态；串行时等价 FIFO
@@ -1345,6 +1391,7 @@ function () {
         for (var ri3 = 0; ri3 < merged.length; ri3++) merged[ri3].k = ri3;
         passes = merged;
       }
+      peelLeadingSpecPasses(wins, passes);
 
       // chunk 级两分类（兜底）：chunk 总耗时 < 中位 chunk 总耗时×samplingPassFrac → 整个 chunk 为采样/投机 chunk
       // （cc192 pp3：12 chunk ≈100-160ms vs 12 采样 chunk ≈3-4ms；个别采样窗时长可越过窗级短窗
@@ -1478,6 +1525,7 @@ function () {
     isQwenMoeHintName: isQwenMoeHintName,
     isQwenSlotMapName: isQwenSlotMapName,
     isSlotMapName: isSlotMapName,
+    isMm3SaName: isMm3SaName,
     isHcPreStartName: isHcPreStartName,
     isHcIndexerName: isHcIndexerName,
     isHcCompressorName: isHcCompressorName,

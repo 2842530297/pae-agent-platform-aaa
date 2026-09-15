@@ -1495,7 +1495,7 @@ async function main() {
       'GLM A3 结构树：层1 Dense / 层4 DSA 对窗 + MoE 阶段子行', GA && GA.dom);
     ok(GA && GA.dom.legend.indexOf('Dense 稠密层') >= 0 && GA.dom.legend.indexOf('DSA 注意层') >= 0,
       'GLM A3 图例：Dense/DSA 条目', GA && GA.dom.legend);
-    ok(GA && GA.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1 · 主模型',
+    ok(GA && GA.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1/1 · 主模型',
       'GLM A3 chunk 序列相位分组：Prefill 组 → Chunk 1（DSA 稀疏注意算子证据，实测 25 chunk 全 Prefill）',
       GA && GA.dom.passLabels);
     ok(GA && GA.dom.bandAfter.indexOf('层 4') >= 0 && GA.dom.bandAfter.indexOf('Prefill 1') >= 0,
@@ -1541,7 +1541,7 @@ async function main() {
       { t1: GS && GS.dom.archTitle1, t21: GS && GS.dom.archTitle21 });
     ok(GS && GS.dom.l1.indexOf('层 1') >= 0 && GS.dom.l20.indexOf('层 20') >= 0 && GS.dom.hasL21 === false,
       'GLM A3 分片结构树：层 1-20（覆盖段），无层 21+', GS && GS.dom);
-    ok(GS && GS.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1 · 主模型',
+    ok(GS && GS.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1/1 · 主模型',
       'GLM A3 分片 chunk 序列相位分组：Prefill 组 → Chunk 1（分片与整模型同规则）', GS && GS.dom.passLabels);
 
     console.log('== 场景：GLM5.2 整模型（78 对窗 DSA×21+SFA×57 + Index 前处理 + MTP）==');
@@ -1669,8 +1669,8 @@ async function main() {
       'Qwen run stage passPhases：[prefill, decode]（算子名证据端到端投递）', QR && QR.rec.passPhases);
     ok(QR && QR.rec.warns === 0, 'Qwen run 组装无警告', QR && QR.rec);
     ok(QR && QR.dom.chunkLabels.join('|') ===
-      'Prefill（1 · 分块预填充）|Chunk 1|Decode（1 · 自回归解码）|Decode 1',
-      '结构树 chunk 相位分组：Prefill 组（Chunk 1）+ Decode 组（Decode 1）——相位内 1 起编号',
+      'Prefill（1 · 分块预填充）|Chunk 1/1|Decode（1 · 自回归解码）|Chunk 1/1',
+      '结构树 chunk 相位分组：Prefill 组（Chunk 1/1）+ Decode 组（Chunk 1/1）',
       QR && QR.dom.chunkLabels);
     ok(QR && QR.dom.chunkChips.length === 2 && QR.dom.chunkChips[0] === 'Prefill 1'
       && QR.dom.chunkChips[1] === 'Decode 1',

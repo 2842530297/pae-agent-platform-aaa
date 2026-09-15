@@ -668,7 +668,8 @@ function () {
       row.appendChild(s);
     }
     if (n.sel) {
-      row.onclick = function () {
+      row.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
         if (!sel || !sameSel(sel, n.sel)) { setSel(n.sel); }
       };
       if (sel && sameSel(sel, n.sel)) row.classList.add('sel');
@@ -688,6 +689,7 @@ function () {
         wrap._open = open;
       };
       row.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
         if (ev.target === ar) { toggle(); return; }
         if (n.sel) {
           var same = sel && sameSel(sel, n.sel);
@@ -704,7 +706,8 @@ function () {
     return a && b && a.kind === b.kind && a.rk === b.rk && a.passIdx === b.passIdx
       && a.w0 === b.w0 && a.w1 === b.w1
       && a.t0 === b.t0 && a.t1 === b.t1
-      && a.spec === b.spec && a.specStep === b.specStep;
+      && a.spec === b.spec && a.specStep === b.specStep
+      && !a.phase === !b.phase && a.layerJ === b.layerJ;
   }
 
   /** whole：逐 chunk → 层单位叶子 + 前/后处理叶 */
@@ -768,7 +771,7 @@ function () {
         rowCls: nPhased ? null : 't1', // 分组时组名为节头、chunk 行降为普通行；平铺保持节头
         // 平铺（无相位）时保留相位 tag；分组时组名已表达相位，不再重复打 tag
         tag: (!nPhased && !p.sampling && p.phase) ? phaseTagOf(p.phase, phSeq[pi]) : null,
-        closed: !isPrimary, // 默认只展开主 chunk 的层叶子
+        closed: !isPrimary && !(sel && sel.kind !== 'file' && sel.passIdx === pi), // 默认只展开主 chunk；当前选中所在 chunk 保持展开
         children: [],
         sel: { rk: rk, kind: 'pass', passIdx: pi }
       };
@@ -814,7 +817,7 @@ function () {
           };
           if (isPair) {
             // 每层可展开出注意半层（层型专属名，如 LinearAttention）+ FFN/MoE 阶段两行
-            n.closed = true;
+            n.closed = !(sel && sel.kind === 'layer' && sel.passIdx === pi && sel.layerJ === g);
             n.children = phaseRowsOf(model, u, { rk: rk, passIdx: pi, layerJ: g });
           }
           pNode.children.push(n);
@@ -952,7 +955,7 @@ function () {
               : 'chunk ' + (k + 1),
             sub: units.length + ' 层 · ' + U.fmtUs(p.d) +
               ' · Chunk ' + (k + 1) + '/' + mpis.length,
-            closed: k > 0, // 只展开该 stage 首 chunk 的层叶子
+            closed: k > 0 && !(sel && sel.passIdx === pi),
             sel: { rk: st.repKey, kind: 'pass', passIdx: pi, st: st.pp, chunkK: k + 1 },
             children: []
           };
@@ -971,8 +974,7 @@ function () {
                      st: st.pp, chunkK: k + 1, layerJ: g }
             };
             if (isPair) {
-              // 每层可展开出注意半层（层型专属名，如 LinearAttention）+ FFN/MoE 阶段两行
-              ln.closed = true;
+              ln.closed = !(sel && sel.kind === 'layer' && sel.passIdx === pi && sel.layerJ === g);
               ln.children = phaseRowsOf(rec.model, u, {
                 rk: st.repKey, passIdx: pi, st: st.pp, chunkK: k + 1, layerJ: g
               });
@@ -1045,12 +1047,13 @@ function () {
       : '未知模型（实测 ' + rec.layers + ' 层）';
     head.push({ label: modelTxt, rowCls: 't1', sub: rec.form === 'run' ? 'run' : 'whole' });
     nodes.forEach(function (n) { head.push(n); });
-    // 架构图 / 分 chunk 汇总条点选定位：自动展开目标所在链
-    if (sel && ((sel.kind === 'layer' && sel.src === 'arch')
-      || (sel.kind === 'pass' && sel.src === 'chunk'))) openToPath(head, sel);
+    // 点选层/阶段/chunk 后重绘：沿选中节点展开祖先，避免 MoE 阶段被收进折叠里看起来像跳到下一层
+    if (sel) openToPath(head, sel);
     head.forEach(function (n) { tree.appendChild(nodeRow(n)); });
     var hw = $('treeHint');
     hw.textContent = (rec.form === 'run' ? '卡 → chunk → 层' : '层 / 前/后处理 / chunk');
+    var selRow = tree.querySelector('.t-row.sel');
+    if (selRow && selRow.scrollIntoView) selRow.scrollIntoView({ block: 'nearest' });
     renderArch();
   }
 

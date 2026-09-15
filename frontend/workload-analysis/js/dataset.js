@@ -58,8 +58,10 @@ function () {
    *      5.1 混合形态亦走 DSA/SFA 周期（SFA 无 Indexer → 拒 5.1）；5.2 允许前
    *      leadingSingles 层 FFN 未切开仍为单窗；
    *  12 = GLM5.2 主 ArgMax 后 MTP 硬断 chunk（brk+spec），不并入下一 chunk（否则
-   *      78+投机步=81 层导致整模型未识别）；下一 chunk 以 Cast/Index 或 DSA+FFN 起。 */
-  var ENGINE_VER = 12;
+   *      78+投机步=81 层导致整模型未识别）；下一 chunk 以 Cast/Index 或 DSA+FFN 起；
+   *  13 = GLM5.2 MTP 收紧：ArgMax 后仅 MoE 层标投机；无 MoE 的 DSA+FFN 单窗亦为
+   *      下一主 chunk；匹配允许剥掉首/尾 1..8 层 MoE 投机残留（81→78）。 */
+  var ENGINE_VER = 13;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -178,12 +180,47 @@ function () {
       if (units && !formMatches(m, units)) continue;
       return { model: m, layers: unitCount };
     }
+    // 整模型层数多 1..8：MTP 投机层并入本 chunk（81=3+78）时剥掉头/尾再配
+    if (units) {
+      var stripped = matchMtpStrip(units, models, ffnForm, opts);
+      if (stripped) return stripped;
+    }
     // 整模型未命中 → PP 前缀分片回退（仅数组形态 = whole 路径，且需 seg 方案做链族门控）
     if (units && opts.scheme && !opts.noPpPrefix) {
       var pp = ppPrefixMatch(units, models, ffnForm, opts);
       if (pp) return pp;
     }
     return { model: null, layers: unitCount };
+  }
+  /** 投机残留层：已打 spec，或同时有 Indexer + MoE（MTP = Indexer+SFA+MoE）。
+   *  DSA+FFN 无 MoE、SFA 无 Indexer 都不剥，避免把 5.2 末 3 层 SFA+MoE 当 MTP。 */
+  function looksLikeMtpUnit(u) {
+    if (!u) return false;
+    if ((u.w0 && u.w0.spec) || (u.w1 && u.w1.spec)) return true;
+    var moe = (u.w1 && u.w1.moe) || (u.w0 && u.w0.moe);
+    return !!(moe && u.w0 && u.w0.dsa);
+  }
+  function matchMtpStrip(units, models, ffnForm, opts) {
+    var maxExtra = 8;
+    for (var i = 0; i < models.length; i++) {
+      var m = models[i];
+      var extra = units.length - m.layers;
+      if (extra < 1 || extra > maxExtra) continue;
+      if (opts.scheme && m.chain && m.chain !== opts.scheme) continue;
+      if (ffnForm === 'moe' && m.denseFFN) continue;
+      if (ffnForm === 'dense' && m.moeFFN) continue;
+      var pre = units.slice(0, extra);
+      var rest = units.slice(extra);
+      if (pre.every(looksLikeMtpUnit) && formMatches(m, rest)) {
+        return { model: m, layers: m.layers, skipHead: extra };
+      }
+      var head = units.slice(0, m.layers);
+      var suf = units.slice(m.layers);
+      if (suf.every(looksLikeMtpUnit) && formMatches(m, head)) {
+        return { model: m, layers: m.layers, skipTail: extra };
+      }
+    }
+    return null;
   }
   /** PP 前缀/末段分片匹配（matchModel 整模型未命中后的回退；单卡 whole 开 PP 场景）：
    *  单卡 profiling 只含一个 stage 的层。首 stage（pp0）= 整模型前缀：实测
@@ -489,6 +526,7 @@ function () {
     // 整模型未命中时尝试 PP 前缀分片（单卡 whole 开 PP：L = 整模型前 ceil(layers/s) 层）
     var primary = null, primaryIdx = 0, best = null;
     var layers = null, matched = null, ppPrefix = null;
+    var skipHead = 0, skipTail = 0;
     for (var qi = 0; qi < modelPasses.length; qi++) {
       var ws = modelWindowsOfPass(seg, modelPasses[qi].p);
       var u = unitsOfWindows(ws);
@@ -500,7 +538,11 @@ function () {
         primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; layers = mm.model.layers;
         matched = mm.model;
         ppPrefix = mm.ppPrefix || null;
+        skipHead = mm.skipHead || 0;
+        skipTail = mm.skipTail || 0;
         best = u;
+        if (skipHead) best = { units: u.units.slice(skipHead), nPair: u.nPair, nWin: u.nWin, pairForm: u.pairForm };
+        else if (skipTail) best = { units: u.units.slice(0, u.units.length - skipTail), nPair: u.nPair, nWin: u.nWin, pairForm: u.pairForm };
         break;
       }
       if (!best) { best = u; primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; }
@@ -684,8 +726,11 @@ function () {
       layerRefs: (function () {
         var ws = modelWindowsOfPass(seg, primary);
         var u = unitsOfWindows(ws);
-        var off = (ppPrefix && ppPrefix.tail) ? (ppPrefix.total - u.units.length) : 0;
-        return u.units.map(function (unit, j) {
+        var units = u.units;
+        if (skipHead) units = units.slice(skipHead);
+        else if (skipTail) units = units.slice(0, units.length - skipTail);
+        var off = (ppPrefix && ppPrefix.tail) ? (ppPrefix.total - units.length) : 0;
+        return units.map(function (unit, j) {
           return { j: j + 1 + off, kind: unit.kind, w0: unit.w0.k, w1: unit.w1 ? unit.w1.k : -1 };
         });
       })(),
@@ -895,7 +940,7 @@ function () {
       mode: totalLayers === 0 ? 'degraded' : 'layered',
       confidence: conf,
       model: mm.model || null,
-      layers: totalLayers,
+      layers: mm.model ? mm.layers : totalLayers,
       warnings: warnings,
       summary: {
         nStage: stages.length,

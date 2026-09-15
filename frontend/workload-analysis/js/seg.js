@@ -20,6 +20,9 @@
  *     A3（双 ANB 层，实测【GLM5.1】A3双机：每层 2 个 AddRmsNormBias，MM2 只在
  *     注意半层内、QBM3 每层多个，均不作边界）：注意半层 [RmsNorm → ANB#1) +
  *     后半 [ANB#1 → ANB#2]；后半含 MoE 提示 → DSA 对窗，否则 Dense 整层单窗。
+ *     GLM5.2：DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合）+
+ *     后半 QuantMatmul → 注意+FFN 对窗；层型证据 LightningIndexer→DSA /
+ *     SparseFlashAttention 无 Indexer→SFA；ArgMax 断主模型，其后模糊 MTP。
  *     判别依据：两个 ANB 之间无 RmsNorm（A3 每层 #1#2 相邻）→ A3 优先。
  *   - Qwen 工具链（GemmaRmsNorm + AddRmsNormBias，优先于 GLM 方案）：按模块边界切窗 ——
  *     GemmaRmsNorm 起链（主模型首层 / 投机草模型首层），相邻 AddRmsNormBias 之间为一个
@@ -101,13 +104,34 @@ function () {
     var g = glmCfg(sem);
     return !!g && nm.indexOf(g.slice.value) >= 0;
   }
-  function isGlmNormName(nm, sem) { // RmsNorm：层起点（须排除 AddRmsNormBias——其名内含 RmsNorm）
+  function isGlmNormName(nm, sem) { // RmsNorm：层起点（须排除 AddRmsNorm/Bias——名内含 RmsNorm）
     var g = glmCfg(sem);
     return !!g && nm.indexOf(g.norm.value) >= 0 && nm.indexOf(g.norm.exclude) < 0;
   }
   function isGlmAddNormName(nm, sem) { // AddRmsNormBias：MoE 半层起点
     var g = glmCfg(sem);
     return !!g && nm.indexOf(g.addNorm.value) >= 0;
+  }
+  function isGlmFfnNormName(nm, sem) { // AddRmsNorm（非 Bias）：DSA+FFN 的 FFN 半层起点（可与 DynamicQuantV2 融合）
+    var g = glmCfg(sem);
+    if (!g || !g.ffnStart) return false;
+    return nm.indexOf(g.ffnStart.value) >= 0 && nm.indexOf(g.ffnStart.exclude) < 0;
+  }
+  function isGlmFfnHintName(nm, sem) { // QuantMatmul：FFN 后半证据（非 QuantBatchMatmulV3）
+    var g = glmCfg(sem);
+    if (!g || !g.ffnHints) return false;
+    for (var i = 0; i < g.ffnHints.length; i++) {
+      if (nm.indexOf(g.ffnHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function isGlmIndexerName(nm, sem) { // LightningIndexer：DSA 层型证据
+    var g = glmCfg(sem);
+    return !!g && g.indexer && nm.indexOf(g.indexer.value) >= 0;
+  }
+  function isGlmSfaName(nm, sem) { // SparseFlashAttention：SFA/DSA 共有注意证据
+    var g = glmCfg(sem);
+    return !!g && g.sfa && nm.indexOf(g.sfa.value) >= 0;
   }
   function isGlmQbm3Name(nm, sem) { // QuantBatchMatmulV3：DSA 半层终点
     var g = glmCfg(sem);
@@ -237,19 +261,26 @@ function () {
     }
     return false;
   }
-  /** MoE 形态证据行内归类（markers.hc.moeForms 小写包含；ev 就地置位）。
+  /** MoE 形态证据行内归类（moeForms 小写包含；ev 就地置位）。
    *  行内按序先命中先归：DispatchFFNCombine 名内同时含 Dispatch/Combine 子串，
    *  须先于两者判定，避免全融合单算子被误记两算子形态。窗级优先级见下方
    *  窗证据扫描（MegaMoE > MoeTokenUnpermute > DispatchFFNCombine > Dispatch+Combine）。 */
+  function moeFormEv(nm, ev, forms) {
+    if (!forms) return;
+    var lc = nm.toLowerCase();
+    if      (lcAny(lc, forms.mega))        ev.mega = true;
+    else if (lcAny(lc, forms.unpermute))   ev.unp = true;
+    else if (lcAny(lc, forms.dispatchFfn)) ev.dfc = true;
+    else if (lcAny(lc, forms.dispatch))    ev.disp = true;
+    else if (lcAny(lc, forms.combine))     ev.comb = true;
+  }
   function hcMoeFormEv(nm, ev, sem) {
     var c = hcCfg(sem);
-    if (!c || !c.moeForms) return;
-    var f = c.moeForms, lc = nm.toLowerCase();
-    if      (lcAny(lc, f.mega))        ev.mega = true;
-    else if (lcAny(lc, f.unpermute))   ev.unp = true;
-    else if (lcAny(lc, f.dispatchFfn)) ev.dfc = true;
-    else if (lcAny(lc, f.dispatch))    ev.disp = true;
-    else if (lcAny(lc, f.combine))     ev.comb = true;
+    moeFormEv(nm, ev, c && c.moeForms);
+  }
+  function glmMoeFormEv(nm, ev, sem) {
+    var g = glmCfg(sem);
+    moeFormEv(nm, ev, g && g.moeForms);
   }
 
   /* 半层窗类型提示（仅用于配对校验与未知模型灰字猜测；不做结构断言）。
@@ -327,46 +358,52 @@ function () {
   function glmChainWindows(evs, rowS, rowD, warnings) {
     var wins = [];
     var pend = null;    // {s, ri} 当前层起点（Slice/RmsNorm，先到者）
-    var moeS = null;    // {s, ri} AddRmsNormBias（MoE 半层起点）
-    var denseP = null;  // {s, ri} 无 QBM3 层的起点（Dense 候选）
+    var moeS = null;    // {s, ri} AddRmsNormBias / AddRmsNorm（后半起点）
+    var denseP = null;  // {s, ri} 无 QBM3 层的起点（Dense / DSA+FFN 候选）
     var moeHint = false;
+    var ffnHint = false; // QuantMatmul 或 FFN-norm 切分 → 注意+FFN 对窗（GLM5.2）
     function endOf(e) { return e.s + (rowD[e.ri] || 0); }
-    function pushW(s0, ri0, e1, role) {
+    function pushW(s0, ri0, e1, role, ffn) {
       var e = endOf(e1);
-      wins.push({ k: wins.length, s: s0, e: e, d: e - s0, short: false,
-                  kind: null, role: role, preIdx: ri0, postIdx: e1.ri });
+      var w = { k: wins.length, s: s0, e: e, d: e - s0, short: false,
+                kind: null, role: role, preIdx: ri0, postIdx: e1.ri };
+      if (ffn) w.ffn = true;
+      wins.push(w);
     }
-    function pushWEnd(s0, ri0, eVal, ri1, role) { // 显式终点（回退/兜底用）
-      wins.push({ k: wins.length, s: s0, e: eVal, d: eVal - s0, short: false,
-                  kind: null, role: role, preIdx: ri0, postIdx: ri1 });
+    function pushWEnd(s0, ri0, eVal, ri1, role, ffn) { // 显式终点（回退/兜底用）
+      var w = { k: wins.length, s: s0, e: eVal, d: eVal - s0, short: false,
+                kind: null, role: role, preIdx: ri0, postIdx: ri1 };
+      if (ffn) w.ffn = true;
+      wins.push(w);
     }
-    /** 封窗（尾算子 MM2 到达）：按 QBM3/MoE 提示判别 Dense 单窗或 DSA+MoE 对窗 */
+    function isFfnPair() { return ffnHint && !moeHint; }
+    /** 封窗（尾算子 MM2 到达）：按 QBM3/MoE 提示判别 Dense 单窗或 DSA+MoE/FFN 对窗 */
     function closeAtTail(ev) {
       if (denseP) {
-        if (moeHint && moeS) { // QBM3 缺失的 DSA 层：注意半层止于 AddRmsNormBias 起点
+        if ((moeHint || ffnHint) && moeS) { // QBM3 缺失的 DSA 层 / DSA+FFN：注意半层止于后半起点
           pushWEnd(denseP.s, denseP.ri, moeS.s, moeS.ri, 'attn');
-          pushW(moeS.s, moeS.ri, ev, 'moe');
+          pushW(moeS.s, moeS.ri, ev, 'moe', isFfnPair());
         } else {
           pushW(denseP.s, denseP.ri, ev, 'single'); // Dense 整层单窗
         }
       } else if (moeS) {
-        pushW(moeS.s, moeS.ri, ev, 'moe');
+        pushW(moeS.s, moeS.ri, ev, 'moe', isFfnPair());
       } else if (pend) { // 罕见：无 AddRmsNormBias 直接层尾 → 按整层单窗
         pushW(pend.s, pend.ri, ev, 'single');
       }
-      pend = null; moeS = null; denseP = null; moeHint = false;
+      pend = null; moeS = null; denseP = null; moeHint = false; ffnHint = false;
     }
     /** 兜底封窗（下一层起点/文件末行）：t 为终点时刻 */
     function closeFallback(t, riRef, warn) {
       if (warn) warnings.push('GLM 层尾缺 MatmulCommon_MatMulV2，已按后续边界兜底封窗');
       if (denseP) {
-        if (moeHint && moeS) {
+        if ((moeHint || ffnHint) && moeS) {
           pushWEnd(denseP.s, denseP.ri, moeS.s, moeS.ri, 'attn');
-          pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe');
+          pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe', isFfnPair());
         } else pushWEnd(denseP.s, denseP.ri, t, riRef, 'single');
-      } else if (moeS) pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe');
+      } else if (moeS) pushWEnd(moeS.s, moeS.ri, t, riRef, 'moe', isFfnPair());
       else if (pend) pushWEnd(pend.s, pend.ri, t, riRef, 'attn');
-      pend = null; moeS = null; denseP = null; moeHint = false;
+      pend = null; moeS = null; denseP = null; moeHint = false; ffnHint = false;
     }
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
@@ -377,15 +414,20 @@ function () {
         if (!pend) pend = { s: ev.s, ri: ev.ri };
       } else if (ev.k === 9) { // QuantBatchMatmulV3：DSA 半层终点
         if (pend) { pushW(pend.s, pend.ri, ev, 'attn'); pend = null; }
-      } else if (ev.k === 8) { // AddRmsNormBias：MoE 半层起点；无 QBM3 → Dense 候选
+      } else if (ev.k === 8 || ev.k === 14) { // AddRmsNormBias / AddRmsNorm：后半起点
         moeS = { s: ev.s, ri: ev.ri };
         if (pend) { denseP = { s: pend.s, ri: pend.ri }; pend = null; }
         moeHint = false;
-      } else if (ev.k === 11) { // MoE 提示算子：AddRmsNormBias 之后出现才算
+        if (ev.k === 14) ffnHint = true;
+      } else if (ev.k === 11) { // MoE 提示算子：后半出现才算
         if (moeS) moeHint = true;
+      } else if (ev.k === 15) { // QuantMatmul：FFN 后半证据
+        if (moeS) ffnHint = true;
       } else if (ev.k === 10) { // MatmulCommon_MatMulV2：层尾
         closeAtTail(ev);
       }
+      // A2 不以 ArgMax 封层：末层缺 MM2 仍走文件最大行兜底（GLM5.1 口径）。
+      // GLM5.2 / A3 双 ANB 链才用 ArgMax 断主模型并标 MTP。
     }
     // 末层缺 MM2 → 文件最大行结束（Start+Duration）兜底
     if (pend || denseP || moeS) {
@@ -416,43 +458,88 @@ function () {
    *   孤立 RmsNorm（无 ANB 边界）不成层，防伪窗。 */
   function glmA3ChainWindows(evs, rowS, rowD, warnings) {
     var wins = [];
-    var pend = null;      // {s, ri} 层起点（首个 RmsNorm 族算子）
-    var anb1 = null;      // {s, ri} AddRmsNormBias#1（注意半层终点 / 后半起点）
-    var moeHint = false;  // 后半内 MoE 提示算子（#1 与 #2 之间）
+    var pend = null;      // {s, ri} 层起点（首个 RmsNorm 族算子 / 层起 ANB）
+    var anb1 = null;      // {s, ri} 半层界（ANB#1 或 AddRmsNorm FFN 起）
+    var moeHint = false;  // 后半内 MoE 提示算子
+    var ffnHint = false;  // 后半 QuantMatmul / FFN-norm 切分
+    var ffnSplit = false; // #1 是 AddRmsNorm（非 Bias）→ DSA+FFN
     var lastMk = null;    // {e, ri} 最近标记算子结束（兜底封窗终点）
+    var afterMain = false; // 已过主模型 ArgMax → 后续窗为 MTP 投机
+    var specStep = 0;
+    var specFrom = 0;
     function endOf(e) { return e.s + (rowD[e.ri] || 0); }
-    function pushW(s0, ri0, e1, ri1, role) {
-      wins.push({ k: wins.length, s: s0, e: e1, d: e1 - s0, short: false,
-                  kind: null, role: role, preIdx: ri0, postIdx: ri1 });
+    function pushW(s0, ri0, e1, ri1, role, ffn) {
+      var w = { k: wins.length, s: s0, e: e1, d: e1 - s0, short: false,
+                kind: null, role: role, preIdx: ri0, postIdx: ri1 };
+      if (ffn) w.ffn = true;
+      wins.push(w);
     }
-    function closeLayer(endVal, riEnd) { // ANB#2 到达或兜底封层
+    function markSpecRange(lo, hi, step, arg) { // [lo, hi) 标投机步
+      if (hi <= lo || !step) return;
+      var w0 = wins[lo], wL = wins[hi - 1];
+      for (var i = lo; i < hi; i++) {
+        wins[i].spec = true;
+        wins[i].specStep = step;
+        wins[i].short = true;
+      }
+      if (arg && arg.e > wL.e) { wL.specPostS = wL.e; wL.specPostE = arg.e; }
+      if (lo === specFrom && w0 && lastArgE != null && w0.s > lastArgE) {
+        w0.specPreS = lastArgE;
+        w0.specPreE = w0.s;
+      }
+    }
+    var lastArgE = null;
+    function isFfnPair() { return (ffnHint || ffnSplit) && !moeHint; }
+    function closeLayer(endVal, riEnd) { // ANB#2 / QuantMatmul / 兜底封层
       if (anb1 && pend) {
-        if (moeHint) { // DSA+MoE 对窗：注意半层止于 #1 起点，后半 [ #1 → #2/兜底 ]
+        if (moeHint || ffnHint || ffnSplit) {
           pushW(pend.s, pend.ri, anb1.s, anb1.ri, 'attn');
-          pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe');
-        } else {       // Dense 整层单窗（后半无 MoE 证据）
+          pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', isFfnPair());
+        } else {       // Dense 整层单窗（后半无 MoE/FFN 证据）
           pushW(pend.s, pend.ri, endVal, riEnd, 'single');
         }
       } else if (anb1) { // 罕见：层起缺失只有后半
-        pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe');
+        pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', isFfnPair());
       }
-      // 孤立 pend（无 ANB 边界）→ 弃：不成层，交由后续层吸收
-      pend = null; anb1 = null; moeHint = false;
+      pend = null; anb1 = null; moeHint = false; ffnHint = false; ffnSplit = false;
+    }
+    function onArgMax(ev) {
+      if (pend || anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
+      var argE = endOf(ev);
+      if (afterMain) {
+        specStep++;
+        markSpecRange(specFrom, wins.length, specStep, { e: argE });
+      }
+      afterMain = true;
+      lastArgE = argE;
+      specFrom = wins.length;
     }
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
+      if (ev.k === 4 || ev.k === 5) { // ArgMax：主模型止 / 一次投机步止
+        onArgMax(ev);
+        continue;
+      }
       if (ev.k === 7) { // RmsNorm：层起点（前层 #2 缺 → 兜底封层；首个为准）
         if (anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
         if (!pend) pend = { s: ev.s, ri: ev.ri };
-      } else if (ev.k === 8) { // AddRmsNormBias：#1 后半起 / #2 层尾
-        if (!anb1) { anb1 = { s: ev.s, ri: ev.ri }; if (!pend) pend = { s: ev.s, ri: ev.ri }; moeHint = false; }
-        else closeLayer(endOf(ev), ev.ri);
-      } else if (ev.k === 11) { // MoE 提示：#1 之后出现才算（注意半层/层间忽略）
+      } else if (ev.k === 8 || ev.k === 14) { // ANB / AddRmsNorm：无 pend = 层起；有 pend = #1 半层界 / #2 层尾
+        if (!pend) {
+          pend = { s: ev.s, ri: ev.ri };
+          if (ev.k === 14) ffnSplit = true;
+        } else if (!anb1) {
+          anb1 = { s: ev.s, ri: ev.ri };
+          moeHint = false; ffnHint = false;
+          if (ev.k === 14) ffnSplit = true;
+        } else closeLayer(endOf(ev), ev.ri);
+      } else if (ev.k === 11) { // MoE 提示：#1 之后出现才算
         if (anb1) moeHint = true;
+      } else if (ev.k === 15) { // QuantMatmul：FFN 后半；亦为 GLM5.2 对窗层尾（下一层起 ANB 不再当 #2）
+        if (anb1) ffnHint = true;
+        if (pend && anb1 && (ffnSplit || moeHint)) closeLayer(endOf(ev), ev.ri);
       }
       // k6 Slice / k9 QBM3 / k10 MM2：A3 不作边界，仅推进兜底终点
-      // （k3/4/5 Cast/ArgMax 不推进——遍间通信间隙后的下一遍 Cast 会把末层窗拉过间隙）
-      if (ev.k >= 6 && ev.k <= 11) {
+      if ((ev.k >= 6 && ev.k <= 11) || ev.k === 14 || ev.k === 15) {
         var e2 = endOf(ev);
         if (!lastMk || e2 > lastMk.e) lastMk = { e: e2, ri: ev.ri };
       }
@@ -460,6 +547,10 @@ function () {
     if (pend || anb1) { // 文件末层兜底
       var endF = lastMk ? lastMk.e : (anb1 ? anb1.s : pend.s);
       closeLayer(endF, lastMk ? lastMk.ri : (anb1 ? anb1.ri : pend.ri));
+    }
+    if (afterMain && wins.length > specFrom) { // 末步无收尾 ArgMax 仍标投机（模糊）
+      specStep++;
+      markSpecRange(specFrom, wins.length, specStep, null);
     }
     return wins;
   }
@@ -879,7 +970,8 @@ function () {
     /* 事件种类 k：1=HcPre 2=HcPost 3=Cast 4=ArgMaxV2(精确) 5=ArgMax(子串)
      *   6=GLM Slice 7=GLM RmsNorm 8=AddRmsNormBias(GLM/Qwen 共用) 9=GLM QuantBatchMatmulV3
      *   10=GLM MatmulCommon_MatMulV2 11=GLM MoE 提示算子 12=Qwen GemmaRmsNorm
-     *   13=hc 前处理锚 aclnnIndex_IndexAiCore_Index（markers.hc.preStart） */
+     *   13=hc 前处理锚 aclnnIndex_IndexAiCore_Index（markers.hc.preStart）
+     *   14=GLM AddRmsNorm FFN 起（非 Bias） 15=GLM QuantMatmul（FFN 后半） */
     var evs = []; // {ri, s, k}
     var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0;
     for (var ri4 = 1; ri4 < rows.length; ri4++) {
@@ -900,10 +992,12 @@ function () {
         k4 = 8; nGlmAddNorm++;
         if (isQwenAnbName(nm4, sem)) nQwenAnb++;
       }
+      else if (isGlmFfnNormName(nm4, sem)) k4 = 14; // DSA+FFN 半层界（须后于 Bias）
       else if (isGlmQbm3Name(nm4, sem)) { k4 = 9; nQbm3++; }
       else if (isGlmMm2Name(nm4, sem)) { k4 = 10; nGlmTail++; }
       else if (isGlmMoeHintName(nm4, sem)) k4 = 11;
-      else if (isHcPreStartName(nm4, sem)) k4 = 13; // hc 前处理锚（与 k1-12 无名重叠，置于链尾不抢类）
+      else if (isGlmFfnHintName(nm4, sem)) k4 = 15;
+      else if (isHcPreStartName(nm4, sem)) k4 = 13; // hc/GLM5.2 前处理锚
       if (isMm3SaName(nm4, sem)) nMm3Sa++; // MiniMax SA 证据（独立于 k 分类，mm3 机器自扫描行）
       if (k4 === 1 || k4 === 2) nHc++;
       if (k4) evs.push({ ri: ri4, s: s4, k: k4 });
@@ -921,12 +1015,13 @@ function () {
     var useHc = nHc > 0;
     var useMm3 = !useHc && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0;
     var useQwen = !useHc && !useMm3 && nGemma > 0 && nQwenAnb > 0;
-    // A3 判别：k8(ANB) 后未见 k7(RmsNorm) 又现 k8 = 双 ANB 层（A2 每层仅 1 个 ANB）
+    // A3 判别：k8(ANB) 后未见 k7(RmsNorm) 又现 k8 = 双 ANB 层（A2 每层仅 1 个 ANB）；
+    // GLM5.2 DSA+FFN 的 AddRmsNorm（k=14）亦作半层界，计入 anbOpen
     var nAnbPair = 0, anbOpen = false;
     for (var pi2 = 0; pi2 < evs.length; pi2++) {
       var kk = evs[pi2].k;
       if (kk === 7) anbOpen = false;
-      else if (kk === 8) { if (anbOpen) nAnbPair++; anbOpen = true; }
+      else if (kk === 8 || kk === 14) { if (anbOpen) nAnbPair++; anbOpen = true; }
     }
     var useGlmA3 = !useHc && !useMm3 && !useQwen && nGlmNorm > 0 && nGlmAddNorm > 0 && nAnbPair > 0;
     var useGlm = !useHc && !useMm3 && !useQwen && !useGlmA3 && nGlmNorm > 0 && nGlmAddNorm > 0 && nGlmTail > 0;
@@ -993,6 +1088,9 @@ function () {
       var hEv = (scheme === 'hc')
         ? { idx: false, comp: false, sa: false, mega: false, unp: false, dfc: false, disp: false, comb: false }
         : null;
+      var gEv = (scheme === 'glm')
+        ? { dsa: false, sfa: false, ffn: false, moe: false, mega: false, unp: false, dfc: false, disp: false, comb: false }
+        : null;
       // 行号区间 [preIdx, postIdx] 的行即窗内容（文件按时间序时精确）
       var lo = Math.min(w.preIdx, w.postIdx), hi = Math.max(w.preIdx, w.postIdx);
       for (var rj = lo + 1; rj < hi && scanned < 400; rj++) {
@@ -1004,6 +1102,13 @@ function () {
           if (isHcCompressorName(n5, sem)) hEv.comp = true;
           if (isHcSparseAttnName(n5, sem)) hEv.sa = true;
           hcMoeFormEv(n5, hEv, sem);
+        }
+        if (gEv) {
+          if (isGlmIndexerName(n5, sem)) gEv.dsa = true;
+          if (isGlmSfaName(n5, sem)) gEv.sfa = true;
+          if (isGlmFfnHintName(n5, sem)) gEv.ffn = true;
+          if (isGlmMoeHintName(n5, sem)) gEv.moe = true;
+          glmMoeFormEv(n5, gEv, sem);
         }
         scanned++;
       }
@@ -1022,6 +1127,18 @@ function () {
         if (!w.kind) {
           if (w.moeForm) w.kind = 'moe';
           else if (hEv.idx || hEv.comp || hEv.sa) w.kind = 'attn';
+        }
+      }
+      if (gEv) {
+        w.dsa = gEv.dsa;
+        w.sfa = gEv.sfa;
+        if (gEv.ffn) w.ffn = true;
+        if (gEv.moe) w.moe = true;
+        w.moeForm = gEv.mega ? 'MegaMoE' : gEv.unp ? 'MoeTokenUnpermute'
+          : gEv.dfc ? 'DispatchFFNCombine' : (gEv.disp && gEv.comb) ? 'Dispatch+Combine' : (w.moeForm || null);
+        if (!w.kind) {
+          if (w.moeForm || gEv.moe || (w.ffn && w.role === 'moe')) w.kind = 'moe';
+          else if (gEv.dsa || gEv.sfa) w.kind = 'attn';
         }
       }
     }
@@ -1133,7 +1250,7 @@ function () {
       // Qwen3.5-35B MTP / DeepSeek-V4（hc）MTP：主链之后的短链 FA+MoE / SWA+MoE 窗
       // 已打 spec（qwenChainWindows / hcSpecSteps）。整遍窗均 spec → 强制采样遍
       // （时长兜底对 FA+MoE 投机步可能不敏），并透出步号供 UI 分组。
-      if (scheme === 'qwen' || scheme === 'hc') {
+      if (scheme === 'qwen' || scheme === 'hc' || scheme === 'glm') {
         for (var piQ = 0; piQ < passes.length; piQ++) {
           var nSpec = 0, nAll = 0, stepQ = 0;
           for (var wlQ = passes[piQ].winLo; wlQ <= passes[piQ].winHi; wlQ++) {
@@ -1218,6 +1335,10 @@ function () {
     isGlmQbm3Name: isGlmQbm3Name,
     isGlmMm2Name: isGlmMm2Name,
     isGlmMoeHintName: isGlmMoeHintName,
+    isGlmFfnNormName: isGlmFfnNormName,
+    isGlmFfnHintName: isGlmFfnHintName,
+    isGlmIndexerName: isGlmIndexerName,
+    isGlmSfaName: isGlmSfaName,
     isQwenGemmaName: isQwenGemmaName,
     isQwenAnbName: isQwenAnbName,
     isQwenFaName: isQwenFaName,

@@ -878,8 +878,9 @@ sec('GLM5.1: matchModel 形态校验与 unitsOfWindows role 路径', function ()
   // 计数口径（run 路径 / 兼容旧调用）：78 唯一 → GLM5.1
   eq(D.matchModel(78, MODELS).model.id, 'GLM5.1', '计数口径 78 → GLM5.1');
   // 数组口径：形态双重校验
-  eq(D.matchModel(mkUnits(fill(78, 'pair')), MODELS).model, null, '78 全对窗 ≠ GLM5.1（形态拒绝）');
-  eq(D.matchModel(mkUnits(fill(78, 'single')), MODELS).model, null, '78 全单窗 ≠ GLM5.1');
+  eq(D.matchModel(mkUnits(fill(78, 'pair')), MODELS).model && D.matchModel(mkUnits(fill(78, 'pair')), MODELS).model.id, 'GLM5.2',
+     '78 全对窗 = GLM5.2（≠ GLM5.1 混合形态）');
+  eq(D.matchModel(mkUnits(fill(78, 'single')), MODELS).model, null, '78 全单窗 ≠ GLM5.1/5.2');
   var mix = fill(3, 'single').concat(fill(75, 'pair'));
   eq(D.matchModel(mkUnits(mix), MODELS).model && D.matchModel(mkUnits(mix), MODELS).model.id, 'GLM5.1',
      '3 单窗+75 对窗 = GLM5.1');
@@ -1129,6 +1130,189 @@ sec('dataset: 退化 whole 记录 schema 补全（打开崩溃回归）', functi
   // renderSummary 同式复算：无层遍 → 主遍 '0/0'，不抛 TypeError
   var psDg = recDg.passes || [];
   eq(String(psDg.length ? (recDg.primaryIdx + 1) : 0) + '/' + psDg.length, '0/0', '主遍 0/0（renderSummary 口径）');
+});
+
+/* ================= D2d. GLM5.2 结构识别（DSA+FFN / SFA+MoE 周期 + Index 前处理 + MTP） ================= */
+var G_FFNN = 'aclnnAddRmsNorm_AddRmsNormAiCore_AddRmsNorm';
+var G_QMM = 'aclnnQuantMatmul_QuantMatmulAiCore_QuantMatmul';
+var G_MEGA = 'MegaMoEFusionOp';
+var G_ROPE = 'KvRmsNormRopeCacheAiCore_KvRmsNormRopeCache';
+function glm52Type(i) { // 1-based：DSA×3 + 18×(SFA×3+DSA) + SFA×3
+  if (i <= 3) return 'DSA';
+  if (i > 75) return 'SFA';
+  return ((i - 4) % 4 === 3) ? 'DSA' : 'SFA';
+}
+/** GLM5.2 合成：78 对窗 + Index 前处理 + 可选 MTP。DSA+FFN 用 AddRmsNorm+QuantMatmul 切对窗。 */
+function glm52FileRows(opts) {
+  opts = opts || {};
+  var nLayers = opts.nLayers == null ? 78 : opts.nLayers;
+  var nMtp = opts.mtp == null ? 0 : opts.mtp;
+  var moeOp = opts.moeOp || G_MEGA;
+  var rows = [HEAD.slice()];
+  rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
+  addKernel(rows, HEAD, DS_IDXCK, CAST_T - 400, 10);
+  addKernel(rows, HEAD, DS_IDX, CAST_T, 40);
+  addKernel(rows, HEAD, G_CAST, CAST_T + 80, 50);
+  var info = { minStart: FILL_T, index: CAST_T, arg: [], mtp: [] };
+  var s = PRE0;
+  for (var i = 1; i <= nLayers; i++) {
+    var ty = glm52Type(i);
+    var dsaFfn = i <= 3;
+    if (i === 1) addKernel(rows, HEAD, G_NORM, s, 8);
+    else addKernel(rows, HEAD, G_ADD, s, 10);
+    addKernel(rows, HEAD, G_ROPE, s + 40, 20);
+    if (ty === 'DSA') addKernel(rows, HEAD, G_IDX, s + 80, 40);
+    addKernel(rows, HEAD, G_SFA, s + 160, 180);
+    if (dsaFfn) {
+      addKernel(rows, HEAD, opts.fusedFfn ? 'AddRmsNormDynamicQuantV2AiCore' : G_FFNN, s + 400, 10);
+      addKernel(rows, HEAD, G_QMM, s + 520, 60);
+      s = s + 620;
+    } else {
+      addKernel(rows, HEAD, G_ADD, s + 400, 10);
+      addKernel(rows, HEAD, G_GATE, s + 430, 25);
+      if (opts.moePair) { // Dispatch+Combine 两算子分立 = MC2 未启用
+        addKernel(rows, HEAD, 'DispatchAiCore_Dispatch', s + 470, 50);
+        addKernel(rows, HEAD, 'CombineAiCore_Combine', s + 530, 50);
+      } else {
+        addKernel(rows, HEAD, moeOp, s + 470, 100);
+      }
+      addKernel(rows, HEAD, G_QMM, s + 600, 40);
+      s = s + 680;
+    }
+  }
+  info.lastE = s;
+  var nArg = opts.nArg == null ? 1 : opts.nArg;
+  var cursor = s;
+  if (nArg > 0) {
+    var a1 = { s: s + 200, d: 100, e: s + 300 };
+    addKernel(rows, HEAD, G_ARG, a1.s, a1.d);
+    info.arg.push(a1);
+    cursor = a1.e;
+  }
+  for (var m = 0; m < nMtp; m++) {
+    var ms = cursor + 40;
+    addKernel(rows, HEAD, G_NORM, ms, 8);
+    addKernel(rows, HEAD, G_IDX, ms + 30, 25);
+    addKernel(rows, HEAD, G_SFA, ms + 70, 70);
+    addKernel(rows, HEAD, G_ADD, ms + 160, 10);
+    addKernel(rows, HEAD, G_GATE, ms + 180, 20);
+    addKernel(rows, HEAD, moeOp, ms + 210, 50);
+    addKernel(rows, HEAD, G_QMM, ms + 280, 25);
+    var argS = ms + 330;
+    addKernel(rows, HEAD, G_ARG, argS, 80);
+    info.mtp.push({ s: ms, argE: argS + 80 });
+    info.arg.push({ s: argS, d: 80, e: argS + 80 });
+    cursor = argS + 80;
+  }
+  return { rows: rows, info: info };
+}
+
+sec('GLM5.2: 模型库展开与形态互斥（vs GLM5.1）', function () {
+  var m = null;
+  MODELS.forEach(function (x) { if (x.id === 'GLM5.2') m = x; });
+  ok(!!m, '模型库含 GLM5.2');
+  eq(m.layers, 78, '78 层');
+  eq(m.chain, 'glm', 'chain glm');
+  eq(m.blockBoundaries, [0, 3, 75, 78], '块边界 DSA3 + 18×4 + SFA3');
+  var exp = models.expandModel(m);
+  eq(exp[1].type, 'DSA', '层1 DSA（+FFN）');
+  eq(exp[3].type, 'DSA', '层3 DSA');
+  eq(exp[4].type, 'SFA', '层4 SFA');
+  eq(exp[6].type, 'SFA', '层6 SFA');
+  eq(exp[7].type, 'DSA', '层7 Indexer+SFA');
+  eq(exp[75].type, 'DSA', '层75 Indexer+SFA（周期末）');
+  eq(exp[76].type, 'SFA', '层76 SFA');
+  eq(exp[78].type, 'SFA', '层78 SFA');
+  var nD = 0, nS = 0;
+  for (var i = 1; i <= 78; i++) exp[i].type === 'DSA' ? nD++ : nS++;
+  eq([nD, nS], [21, 57], 'DSA×21 + SFA×57');
+  ok(m._unitKinds.every(function (k) { return k === 'pair'; }), '全对窗');
+  ok(S.isGlmFfnNormName(G_FFNN, SEM) && !S.isGlmFfnNormName(G_ADD, SEM),
+     'AddRmsNorm（非 Bias）= FFN 界；AddRmsNormBias 不是');
+  ok(S.isGlmFfnHintName(G_QMM, SEM) && !S.isGlmFfnHintName(G_QBM3, SEM),
+     'QuantMatmul ≠ QuantBatchMatmulV3');
+  ok(S.isGlmIndexerName(G_IDX, SEM) && S.isGlmSfaName(G_SFA, SEM), 'Indexer/SFA 谓词');
+  ok(!S.isGlmNormName(G_FFNN, SEM), 'AddRmsNorm 不误判为层起 RmsNorm');
+});
+
+sec('GLM5.2: 整模型 78 对窗 exact + Index 前处理 + MegaMoE + MTP', function () {
+  var f = glm52FileRows({ mtp: 2 });
+  var seg = parseGlm(f);
+  eq(seg.scheme, 'glm', '方案 glm');
+  eq(seg.mode, 'layered', 'layered');
+  var nSpec = 0, nPair = 0;
+  seg.windows.forEach(function (w) { if (w.spec) nSpec++; });
+  var rec = D.buildWhole({ key: 'g52', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.confidence, 'exact', 'confidence exact');
+  eq(rec.model && rec.model.id, 'GLM5.2', '命中 GLM5.2（非 5.1）');
+  eq(rec.layers, 78, '78 层（MTP 不计层）');
+  eq(rec.layerRefs.length, 78, 'layerRefs 78');
+  eq(rec.layerRefs[0].kind, 'pair', '层1 对窗（DSA+FFN，非 Dense 单窗）');
+  eq(rec.layerRefs[3].kind, 'pair', '层4 对窗');
+  ok(rec.warnings.length === 0, '结构吻合无警告 — ' + rec.warnings.join('；'));
+  close(rec.summary.preUs, PRE0 - CAST_T, '前处理 = Index ~ 首 RmsNorm', 1e-6);
+  close(rec.summary.modelStartUs, CAST_T - FILL_T, '主模型起 = Index 锚', 1e-6);
+  eq(rec.summary.moeForm, 'MegaMoE', 'MoE 形态 MegaMoE 全融合');
+  eq(rec.summary.mtpN, 2, 'MTP×2（不计层）');
+  ok(nSpec >= 4, '投机窗 ≥4（每步注意+MoE） — ' + nSpec);
+  var w0 = seg.windows[0], w1 = seg.windows[1];
+  eq(w0.role, 'attn', '层1 前半 attn');
+  eq(w1.role, 'moe', '层1 后半 FFN（role=moe）');
+  ok(w0.dsa, '层1 注意窗 dsa（LightningIndexer）');
+  ok(w1.ffn, '层1 后半 ffn');
+  var l4a = rec.layerRefs[3];
+  var wa = seg.windows[l4a.w0];
+  ok(wa.sfa && !wa.dsa, '层4 SFA 窗：有 SparseFlashAttention、无 Indexer');
+});
+
+sec('GLM5.2: DispatchFFNCombine 形态 + 融合 AddRmsNorm/DynamicQuantV2 + 周期不符拒配', function () {
+  var fD = glm52FileRows({ moeOp: 'DispatchFFNCombineAiCore_DispatchFFNCombine', mtp: 0 });
+  var recD = D.buildWhole({ key: 'g52d', dir: 'd', seg: parseGlm(fD) }, MODELS, SEM);
+  eq(recD.model && recD.model.id, 'GLM5.2', 'DispatchFFNCombine 仍命中 GLM5.2');
+  eq(recD.summary.moeForm, 'DispatchFFNCombine', '形态 DispatchFFNCombine');
+
+  var fPair = glm52FileRows({ moePair: true, mtp: 0 });
+  var recP = D.buildWhole({ key: 'g52p2', dir: 'd', seg: parseGlm(fPair) }, MODELS, SEM);
+  eq(recP.model && recP.model.id, 'GLM5.2', 'Dispatch+Combine 两算子仍命中');
+  eq(recP.summary.moeForm, 'Dispatch+Combine', '形态 Dispatch+Combine（MC2 未启用）');
+
+  var fF = glm52FileRows({ fusedFfn: true, mtp: 0 });
+  var recF = D.buildWhole({ key: 'g52f', dir: 'd', seg: parseGlm(fF) }, MODELS, SEM);
+  eq(recF.model && recF.model.id, 'GLM5.2', '融合 AddRmsNorm+DynamicQuantV2 仍切对窗命中');
+  eq(recF.layerRefs[0].kind, 'pair', '融合 FFN 界仍对窗');
+
+  function mkU(n, ev) {
+    return Array.from({ length: n }, function () {
+      return { kind: 'pair', w0: ev, w1: { moe: true } };
+    });
+  }
+  eq(D.matchModel(mkU(78, { dsa: true, sfa: true }), MODELS).model, null,
+     '78 对窗但全是 DSA 证据（SFA 槽有 Indexer）≠ GLM5.2');
+  var recAllDsa = D.buildWhole({ key: 'x', dir: 'd', seg: parseGlm(glmA3FileRows({ nDense: 0 })) }, MODELS, SEM);
+  eq(recAllDsa.confidence, 'unknown', '78 全 DSA 对窗 → unknown（5.1 要 3 单窗，5.2 要 SFA 周期）');
+  ok(recAllDsa.warnings.some(function (w) { return w.indexOf('PP') >= 0 || w.indexOf('流水线') >= 0; }),
+     'unknown 层数警告含 PP 提示');
+});
+
+sec('GLM5.2: 单卡 PP 前缀 20 层 + slim 透传', function () {
+  var f = glm52FileRows({ nLayers: 20, mtp: 0, nArg: 0 });
+  var seg = parseGlm(f);
+  var rec = D.buildWhole({ key: 'g52p', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'GLM5.2', '20 层前缀命中 GLM5.2');
+  eq(rec.confidence, 'exact', 'exact（分片推断）');
+  ok(rec.ppPrefix && rec.ppPrefix.stage === 4 && rec.ppPrefix.layers === 20,
+     'PP≥4 前 20/78');
+  ok(rec.warnings.some(function (w) { return w.indexOf('PP') >= 0 && w.indexOf('分片') >= 0; }),
+     '警告说明单卡 PP 分片');
+
+  var text = f.rows.map(function (r) { return r.join(','); }).join('\r\n');
+  var out = req('js/parse.worker.js').parseText(text, 'g52-dir');
+  ok(!out.err, 'parseText 无错误');
+  ok(out.seg.windows[0].dsa, 'slim 透传 dsa');
+  ok(out.seg.windows[1].ffn, 'slim 透传 ffn（DSA+FFN 后半）');
+  var wSfa = out.seg.windows.filter(function (w) { return w.sfa && !w.dsa; })[0];
+  ok(!!wSfa, 'slim 透传 sfa');
+  ok(out.seg.windows.some(function (w) { return w.moeForm === 'MegaMoE'; }), 'slim 透传 moeForm');
 });
 
 /* ================= D2b. PP 前缀分片模型识别（单卡 whole 开 PP） ================= */

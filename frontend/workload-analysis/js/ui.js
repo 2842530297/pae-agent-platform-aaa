@@ -178,7 +178,7 @@ function () {
     return false;
   }
   var CAT = { SWA: 'c-swa', C4A: 'c-c4a', C128A: 'c-c128', Dense: 'c-dense', DSA: 'c-dsa',
-              LA: 'c-la', FA: 'c-fa', SA: 'c-sa', MoE: 'c-moe', comm: 'c-comm', cast: 'c-cast',
+              SFA: 'c-sfa', LA: 'c-la', FA: 'c-fa', SA: 'c-sa', MoE: 'c-moe', comm: 'c-comm', cast: 'c-cast',
               argmax: 'c-arg', marker: 'c-mark', other: 'c-other' };
   /* 当前数据集模型（mount 时重链后设置）：catOf 的模型专属类别（GLM5.1 的
    * Dense 稠密层 / DSA 注意、Qwen3.5 系列的 LA 线性注意 / FA 全注意、MiniMax-M3 的
@@ -196,6 +196,7 @@ function () {
     if (CUR_MODEL) { // 模型专属类别；须先于 SWA（SparseFlashAttention 含 Attn 子串）
       if (CUR_MODEL.typeHints.Dense && hasAny(name, CUR_MODEL.typeHints.Dense)) return 'Dense';
       if (CUR_MODEL.typeHints.DSA && hasAny(name, CUR_MODEL.typeHints.DSA)) return 'DSA';
+      if (CUR_MODEL.typeHints.SFA && hasAny(name, CUR_MODEL.typeHints.SFA)) return 'SFA';
       if (CUR_MODEL.typeHints.LA && hasAny(name, CUR_MODEL.typeHints.LA)) return 'LA';
       if (CUR_MODEL.typeHints.FA && hasAny(name, CUR_MODEL.typeHints.FA)) return 'FA';
       if (CUR_MODEL.typeHints.SA && hasAny(name, CUR_MODEL.typeHints.SA)) return 'SA';
@@ -226,7 +227,7 @@ function () {
   function tyColorOf(ty) {
     return ty === 'SWA' ? catColor('SWA') : ty === 'C4A' ? catColor('C4A')
       : ty === 'C128A' ? catColor('C128A') : ty === 'Dense' ? catColor('Dense')
-      : ty === 'DSA' ? catColor('DSA') : ty === 'LA' ? catColor('LA')
+      : ty === 'DSA' ? catColor('DSA') : ty === 'SFA' ? catColor('SFA') : ty === 'LA' ? catColor('LA')
       : ty === 'FA' ? catColor('FA') : ty === 'SA' ? catColor('SA') : null;
   }
   /** Dense 模型（声明 denseFFN，如 Qwen3.5-27B）：后半层为 FFN 而非 MoE */
@@ -239,17 +240,18 @@ function () {
    *  LA=GDN 线性注意（LinearAttention）、FA=GQA 全注意（FullAttention）、
    *  SWA=滑窗注意（SlidingWindowAttention）、SA=稀疏注意（SparseAttention）；
    *  代号型层型（C4A/C128A/DSA/Dense）原样显示；层型未知（未命中模型）回退通用名 */
-  var ATTN_PHASE_NAME = { LA: 'LinearAttention', FA: 'FullAttention', SWA: 'SlidingWindowAttention', SA: 'SparseAttention' };
-  /** 半层窗的阶段名（kind 未知返回 null）：注意半层 = 层型专属名 */
+  var ATTN_PHASE_NAME = { LA: 'LinearAttention', FA: 'FullAttention', SWA: 'SlidingWindowAttention',
+                          SA: 'SparseAttention', SFA: 'SparseFlashAttention' };
+  function isFfnHalf(w) { return !!(w && w.kind === 'moe' && w.ffn && !w.moe); }
   function nameOfPhase(model, j, w) {
-    if (w.kind === 'moe') return moeLabel();
+    if (w.kind === 'moe') return isFfnHalf(w) ? 'FFN 阶段' : moeLabel();
     if (w.kind !== 'attn') return null;
     var ty = modelLayerType(model, j);
     return ty ? (ATTN_PHASE_NAME[ty] || ty) : '注意力阶段';
   }
   /** 半层窗阶段短名（树 tag / 采样窗副标题用） */
   function winKindName(w) {
-    return w.kind === 'attn' ? '注意' : w.kind === 'moe' ? (isDenseModel() ? 'FFN' : 'MoE') : null;
+    return w.kind === 'attn' ? '注意' : w.kind === 'moe' ? (isFfnHalf(w) || isDenseModel() ? 'FFN' : 'MoE') : null;
   }
   /** 半层窗颜色：MoE 半层 → MoE 色；注意半层 → 层型色；
    *  kind 未知但模型库层型已知时按「层 = 注意力半层 + MoE 半层」架构假设
@@ -386,7 +388,7 @@ function () {
       });
       out.push({
         label: '投机步 ' + st.step,
-        sub: (isHc ? 'SWA+MoE' : 'FA+MoE') + ' · ' + U.fmtUs(st.wins[st.wins.length - 1].e - st.wins[0].s),
+        sub: (isHc ? 'SWA+MoE' : mtpModTxt(seg)) + ' · ' + U.fmtUs(st.wins[st.wins.length - 1].e - st.wins[0].s),
         tag: 'MTP',
         closed: true,
         children: kids,
@@ -486,9 +488,9 @@ function () {
           }
           out.t0 = cs ? cs.s : 0;
           out.t1 = first.s;
-        } else if (seg.scheme === 'hc' && first) {
-          // hc 前处理带：首窗前最后一个 Index 锚点（aclnnIndex_IndexAiCore_Index）~ 首窗起点；
-          // 无 Index 证据（旧工具链/版本差异，合法）→ 保持 [0, first.s) 整段
+        } else if ((seg.scheme === 'hc' || seg.scheme === 'glm') && first) {
+          // hc / GLM5.2 前处理带：首窗前最后一个 Index 锚点 ~ 首窗起点；
+          // 无 Index 证据（旧工具链/GLM5.1）→ 保持 [0, first.s) 整段
           var idxs = (seg.markers && seg.markers.hcPreStart) || [];
           var ix = null;
           for (var xi = 0; xi < idxs.length; xi++) {
@@ -560,7 +562,7 @@ function () {
       if (s.preUs != null) kv(bar, '前处理', U.fmtUs(s.preUs));
       if (s.postUs != null) kv(bar, '后处理', U.fmtUs(s.postUs));
       if (s.moeForm) kv(bar, 'MoE 形态', moeFormLabel(s.moeForm));
-      if (s.mtpN > 0) kv(bar, '投机推理', 'MTP×' + s.mtpN + '（' + (recIsHc(rec) ? 'SWA+MoE' : 'FA+MoE') + '）');
+      if (s.mtpN > 0) kv(bar, '投机推理', 'MTP×' + s.mtpN + '（' + mtpModTxt(null, rec) + '）');
       else if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
       // 退化 whole（无层标记）记录 passes 为空集合（老缓存可能缺字段——判空防崩）
       var ps = rec.passes || [];
@@ -618,6 +620,13 @@ function () {
       if (s0 && s0.scheme === 'hc') return true;
     }
     return false;
+  }
+  /** MTP 模块标签：hc = SWA+MoE；GLM5.2 = Indexer+SFA+MoE；其余（含 GLM5.1）= FA+MoE */
+  function mtpModTxt(seg, rec) {
+    rec = rec || (vm && vm.rec);
+    if ((seg && seg.scheme === 'hc') || recIsHc(rec)) return 'SWA+MoE';
+    if (rec && rec.model && rec.model.id === 'GLM5.2') return 'Indexer+SFA+MoE';
+    return 'FA+MoE';
   }
 
   /* ---------------- 左树 ---------------- */
@@ -806,7 +815,7 @@ function () {
     }
     // 分组渲染：含相位证据 → Prefill / Decode / MTP 投机 / 采样·未标注（仅渲染存在的组；
     // 组内保持时序）；否则平铺（旧配置/未知链零改动），MTP 步抽成独立组以免混入层格。
-    var mtpGrp = mtpGroupNode(bMtp, seg.scheme === 'hc' ? 'SWA+MoE' : 'FA+MoE');
+    var mtpGrp = mtpGroupNode(bMtp, mtpModTxt(seg));
     if (nPhased) {
       var groups = [];
       if (bPre.length) groups.push({
@@ -971,7 +980,7 @@ function () {
             for (var mni = 0; mni < mNodes.length; mni++) mtpRun.push(mNodes[mni]);
           }
         }
-        var mtpRunGrp = mtpGroupNode(mtpRun, seg.scheme === 'hc' ? 'SWA+MoE' : 'FA+MoE');
+        var mtpRunGrp = mtpGroupNode(mtpRun, mtpModTxt(seg));
         if (mtpRunGrp) sNode.children.push(mtpRunGrp);
       } else {
         sNode.children.push({ label: '（该卡解析无层标记）', subWarn: true });
@@ -1033,11 +1042,13 @@ function () {
     { key: 'C128A', label: 'C128A 注意', cat: 'C128A' },
     { key: 'Dense', label: 'Dense 层',  cat: 'Dense' },
     { key: 'DSA',   label: 'DSA 注意',  cat: 'DSA' },
+    { key: 'SFA',   label: 'SFA 注意',  cat: 'SFA' },
     { key: 'LA',    label: 'LA 线性注意', cat: 'LA' },
     { key: 'FA',    label: 'FA 全注意', cat: 'FA' },
     { key: 'SA',    label: 'SA 稀疏注意', cat: 'SA' },
     { key: 'attn?', label: '注意(未知)', cat: 'other' },
     { key: 'MoE',   label: 'MoE 阶段',  cat: 'MoE' },
+    { key: 'FFN',   label: 'FFN 阶段',  cat: 'MoE' },
     { key: 'gap',   label: '窗间/未归属', cat: 'other' },
     { key: 'pre',   label: '前处理',    cat: 'cast' },
     { key: 'post',  label: '后处理',    cat: 'argmax' }
@@ -1077,7 +1088,7 @@ function () {
   /** 窗 → 模块桶：MoE 窗 → MoE；注意窗 → 模型库层型（未知 → attn?）。
    *  kind 未识别时按「层 = 注意力半层 + MoE 半层」架构假设（order 1 = 后半窗）。 */
   function windowKeyOf(model, g, w, order) {
-    if (w && w.kind === 'moe') return 'MoE';
+    if (w && w.kind === 'moe') return isFfnHalf(w) ? 'FFN' : 'MoE';
     var ty = modelLayerType(model, g);
     if (w && w.kind === 'attn') return ty || 'attn?';
     if (!w || !model) return 'attn?';
@@ -1304,12 +1315,14 @@ function () {
       ? ' · 单卡 PP ' + (rec.ppPrefix.tail ? '末段' : '') + '分片（' + ppCovTxt(rec) + '）' : '');
     // 计数行（结构来源）
     var parts = [];
-    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'LA', 'FA', 'SA'].forEach(function (k) {
+    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'SFA', 'LA', 'FA', 'SA'].forEach(function (k) {
       if (countBy[k]) parts.push(k + '×' + countBy[k]);
     });
     if (!parts.length) parts.push('注意结构未知');
     note.appendChild(document.createTextNode(parts.join(' · ') +
       (countBy['Dense'] ? ' · Dense 层为整层单窗，其余每层含注意+MoE 两阶段'
+        : (countBy['SFA'] || countBy['DSA']) && rec.model && rec.model.id === 'GLM5.2'
+          ? ' · 前 3 层 DSA+FFN，其后 SFA/DSA+MoE（Indexer+SFA 周期）'
         : (countBy['LA'] || countBy['FA']) ? (isDenseModel() ? ' · 每层含注意+FFN 两阶段' : ' · 每层含注意+MoE 两阶段')
         : ' · 每层含注意力+MoE 两阶段') +
       (rec.ppPrefix ? ' · 淡格 = 本卡未覆盖层（单卡 PP 分片，共 ' + (rec.layers - rec.ppPrefix.layers) + ' 层）' : '') +
@@ -1341,6 +1354,10 @@ function () {
         : c.ty === 'LA' ? ' · LA 线性注意（GDN）'
         : c.ty === 'FA' ? ' · FA 全注意（GQA）'
         : c.ty === 'SA' ? ' · SA 稀疏注意（MoE 层，SparseAttention）'
+        : c.ty === 'SFA' ? ' · SFA 稀疏闪注（无 Indexer）'
+        : c.ty === 'DSA' && rec.model && rec.model.id === 'GLM5.2'
+          ? (c.g <= 3 ? ' · DSA+FFN（LightningIndexer + SparseFlashAttention）'
+            : ' · Indexer+SFA+MoE')
         : c.ty ? ' · ' + c.ty + ' 注意' : ' · 注意(未知)');
       if (p && p.perLayer && p.perLayer[c.g]) tip += ' · 算子繁忙 ' + U.fmtUs(p.perLayer[c.g]);
       el.title = tip + (c.tgt ? '（点击定位）' : nac ? '（本卡未覆盖：单卡 PP 分片）' : '');
@@ -1417,7 +1434,7 @@ function () {
       if (p.specN) {
         var mtpN = rec.summary && rec.summary.mtpN;
         var specTxt = mtpN
-          ? ('投机推理 MTP×' + mtpN + '（' + (recIsHc(rec) ? 'SWA+MoE' : 'FA+MoE') + '，未计入占比）')
+          ? ('投机推理 MTP×' + mtpN + '（' + mtpModTxt(null, rec) + '，未计入占比）')
           : ('主遍结束锚后投机推理 ×' + p.specN + '（未计入占比）');
         mb.appendChild(h('div', 'mb-loading', specTxt));
       }
@@ -1715,7 +1732,7 @@ function () {
     stat.appendChild(h('span', '', '时间轴 ' + U.fmtUs(t0) + ' → ' + U.fmtUs(t1)));
     var byC = {};
     kerns.forEach(function (k) { var c = catOf(k.nm); byC[c] = (byC[c] || 0) + 1; });
-    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'LA', 'FA', 'SA', 'MoE', 'comm', 'cast', 'argmax', 'marker', 'other'].forEach(function (c) {
+    ['SWA', 'C4A', 'C128A', 'Dense', 'DSA', 'SFA', 'LA', 'FA', 'SA', 'MoE', 'comm', 'cast', 'argmax', 'marker', 'other'].forEach(function (c) {
       if (byC[c]) {
         var sp = h('span', '');
         var i = h('i'); i.style.background = catColor(c);
@@ -2292,6 +2309,7 @@ function () {
     { ty: 'C128A', label: 'C128A 注意层', css: 'c-c128' },
     { ty: 'Dense', label: 'Dense 稠密层', css: 'c-dense' },
     { ty: 'DSA', label: 'DSA 注意层', css: 'c-dsa' },
+    { ty: 'SFA', label: 'SFA 注意层', css: 'c-sfa' },
     { ty: 'LA', label: 'LA 线性注意层', css: 'c-la' },
     { ty: 'FA', label: 'FA 全注意层', css: 'c-fa' },
     { ty: 'SA', label: 'SA 稀疏注意层', css: 'c-sa' }
@@ -2333,7 +2351,7 @@ function () {
     el.appendChild(legendItem('Cast 前处理', 'c-cast'));
     el.appendChild(legendItem('ArgMax 投机', 'c-arg'));
     if (vm && vm.rec && vm.rec.summary && vm.rec.summary.mtpN) {
-      el.appendChild(legendItem('MTP 投机（' + (recIsHc(vm.rec) ? 'SWA+MoE' : 'FA+MoE') + '）', 'c-arg'));
+      el.appendChild(legendItem('MTP 投机（' + mtpModTxt(null, vm.rec) + '）', 'c-arg'));
     }
     if (anySchemeHc()) el.appendChild(legendItem('Hc 标记', 'c-mark'));
     el.appendChild(legendItem('其他', 'c-other'));

@@ -6,12 +6,12 @@
  * 窗→层规则（阶段0 校准，probe-report.md 结论段）：
  *   - 模型层（结构单元）= 注意力半层窗 + MoE 半层窗 = 2 个 HcPre..HcPost 窗（pair 形态）；
  *     兼容整模型单文件里每层仅 1 窗（single 形态，层内同时含 attn+moe 算子）。
- *   - 分卡 run：每 stage 的层遍按序号 k 跨卡对齐（stage 文件内剔除采样遍），
- *     第 k 遍全模型层窗总数 Σ_s == 模型层数 → exact；恒定但不等 → unknown(实测 N)；
- *     随 k 漂移 / 层窗奇偶破坏 → weak（放弃整模型重建，仅逐卡逐遍视图）。
+ *   - 分卡 run：每 stage 的 chunk 按序号 k 跨卡对齐（stage 文件内剔除采样 chunk），
+ *     第 k chunk 全模型层窗总数 Σ_s == 模型层数 → exact；恒定但不等 → unknown(实测 N)；
+ *     随 k 漂移 / 层窗奇偶破坏 → weak（放弃整模型重建，仅逐卡逐 chunk 视图）。
  *   - 层区间按「连续切分假设」分配全局层号：stage0 起 1..n1、stage1 n1+1..n1+n2 …
- *   - 采样/投机遍（seg.passes[].sampling）不贡献模型层；整模型形态下 primary 主采样
- *     锚点之后、下一主模型遍之前的每个 ArgMax = 1 次投机推理（多遍不跨遍累计）。
+ *   - 采样/投机 chunk（seg.passes[].sampling）不贡献模型层；整模型形态下 primary 主采样
+ *     锚点之后、下一主模型 chunk 之前的每个 ArgMax = 1 次投机推理（多 chunk 不跨 chunk 累计）。
  */
 (function (root, factory) {
   var api = factory();
@@ -25,24 +25,24 @@
 function () {
   'use strict';
 
-  /** 组装引擎版本戳：解析/组装语义升级（如 Qwen 模型尾窗剔除、遍相位）时 +1。
+  /** 组装引擎版本戳：解析/组装语义升级（如 Qwen 模型尾窗剔除、chunk 相位）时 +1。
    *  记录在导入时刻由当时的引擎组装并固化进 IndexedDB——旧记录不会自动重组装，
    *  打开时按 _ver 比对，不符则用缓存 CSV 重解析迁移（main.js migrateRecord）。
    *  1 = 无版本戳时代（尾窗/相位修复前，35B 会组出 41 单位/未知模型）；
-   *  2 = Qwen 模型尾窗 tail 剔除 + 遍相位 phase + 版本戳引入；
+   *  2 = Qwen 模型尾窗 tail 剔除 + chunk 相位 phase + 版本戳引入；
    *  3 = GLM A3 双 ANB 层链识别（此前 A3 工具链 GLM 数据退化 noMarkers）+
    *      退化 whole 记录 schema 补全（passes/layerRefs/markers/primaryIdx）；
    *  4 = PP 前缀分片模型识别（单卡 whole 实测层数 = 整模型前 ceil(layers/s) 层
    *      且形态/链族吻合 → 命中整模型，此前一律 unknown）；
-   *  5 = 遍相位证据扩充（phaseHints 补 GLM/DeepSeek 实测 prefill 算子：
+   *  5 = chunk 相位证据扩充（phaseHints 补 GLM/DeepSeek 实测 prefill 算子：
    *      SparseFlashAttention/SparseAttnSharedkv/LightningIndexer——此前仅 Qwen
-   *      算子，GLM/DeepSeek 遍全部无相位）；
+   *      算子，GLM/DeepSeek chunk 全部无相位）；
    *  6 = MiniMax-M3 模块链（mm3 方案）接入 + 模型匹配链族门控（MiniMax-M3 与
    *      Qwen3.5-397B 同为 60 层 MoE，run/whole 两路按 seg.scheme 隔离，此前跨族
-   *      误报）+ 投机计数上界（多遍文件 specCount 只数到下一主模型遍起点）；
+   *      误报）+ 投机计数上界（多 chunk 文件 specCount 只数到下一主模型 chunk 起点）；
    *  7 = Qwen3.5-35B MTP 投机步（主链后短链 FA+MoE：GemmaRmsNorm → FIA →
    *      AddRmsNormBias 为 attention/MoE 界 → 下一 ANB 至 ArgMax 为本步后处理，
-   *      ArgMax 至下一 Gemma 为下一步前处理；窗/遍打 spec/mtp，不计主模型层）；
+   *      ArgMax 至下一 Gemma 为下一步前处理；窗/chunk 打 spec/mtp，不计主模型层）；
    *  8 = Qwen3.5-27B 结构口径：前处理 = Cast~GemmaRmsNorm；层序校验 12×(LA×3+FA×1)；
    *      后处理 = 链末 AddRmsNormBias~ArgMax（tail 窗起）；LA 窗打 la（ChunkGateDelta/Conv1D）；
    *  9 = DeepSeek-V4 结构口径：hc 前处理 = IndexAiCore_Index~首窗 HcPre（缺则回退
@@ -56,8 +56,10 @@ function () {
    *      ArgMax 后模糊 MTP；MoE 形态同 hc；
    *  11 = GLM5.1/5.2 互斥收紧：LightningIndex 模糊命中（含 LightningIndexer）；
    *      5.1 混合形态亦走 DSA/SFA 周期（SFA 无 Indexer → 拒 5.1）；5.2 允许前
-   *      leadingSingles 层 FFN 未切开仍为单窗。 */
-  var ENGINE_VER = 11;
+   *      leadingSingles 层 FFN 未切开仍为单窗；
+   *  12 = GLM5.2 主 ArgMax 后 MTP 硬断 chunk（brk+spec），不并入下一 chunk（否则
+   *      78+投机步=81 层导致整模型未识别）；下一 chunk 以 Cast/Index 或 DSA+FFN 起。 */
+  var ENGINE_VER = 12;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -66,7 +68,7 @@ function () {
     return rank;
   }
 
-  /** 取一遍内「模型窗」（非采样遍、非短窗、非模型尾窗、非 MTP 投机窗）。
+  /** 取一 chunk 内「模型窗」（非采样 chunk、非短窗、非模型尾窗、非 MTP 投机窗）。
    *  tail 窗 = Qwen 链末奇数模块（主模型 final norm + lm_head，seg 置标记）——
    *  不算层结构，耗时归后处理（buildWhole postUs 用同口径末窗）。
    *  spec 窗 = 主模型止后的 FA+MoE 投机步，不计层。 */
@@ -108,7 +110,7 @@ function () {
     return order;
   }
 
-  /** 遍内模型窗 → 层单位。带 role 的窗（GLM/Qwen 方案）：'single' 独立成层，
+  /** chunk 内模型窗 → 层单位。带 role 的窗（GLM/Qwen 方案）：'single' 独立成层，
    *  'attn'+'moe' 相邻配对成层，孤窗降级单窗层；无 role（Hc 方案）走奇偶
    *  交替校验：pair 形态 2 窗/层；single 形态 1 窗/层。
    *  返回 { units: [{ kind:'pair', w0, w1 } | { kind:'single', w0 }], nPair, nWin, altOk } */
@@ -149,7 +151,7 @@ function () {
     return { units: units, nPair: pairForm ? units.length : 0, nWin: n, pairForm: pairForm };
   }
 
-  /** 模型匹配（整模型一遍 或 run 的第 k 遍 Σ）
+  /** 模型匹配（整模型一个 chunk 或 run 的第 k chunk Σ）
    *  - matchModel(count, models, ffnForm)：仅按层数（run 路径 / 兼容旧调用）；
    *    ffnForm='moe'|'dense'（run 路径按各 stage 对窗 w1 的 MoE 证据多数表决）可
    *    跳过后半模块形态矛盾的模型（48 层 Qwen3.5-27B Dense vs 122B MoE）；
@@ -483,7 +485,7 @@ function () {
       // 携带原 seg.passes 下标：primaryIdx 以 seg.passes 下标为准
       (p.sampling ? samplingPasses : modelPasses).push({ pi: pi, p: p });
     }
-    // primary = 首个「层数+形态匹配」的层遍；无匹配则取首个层遍（unknown）；
+    // primary = 首个「层数+形态匹配」的 chunk；无匹配则取首个 chunk（unknown）；
     // 整模型未命中时尝试 PP 前缀分片（单卡 whole 开 PP：L = 整模型前 ceil(layers/s) 层）
     var primary = null, primaryIdx = 0, best = null;
     var layers = null, matched = null, ppPrefix = null;
@@ -494,7 +496,7 @@ function () {
         scheme: seg.scheme, sem: sem,
         tailCard: (seg.markers.argMaxAll || []).length > 0 // 含采样头 = 末 stage 卡（后缀分片判别用）
       }); // 数组形态：层数 + 单位形态 + PP 前/末段分片
-      if (!layers && mm.model) { // 首个匹配的层遍 = primary
+      if (!layers && mm.model) { // 首个匹配的 chunk = primary
         primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; layers = mm.model.layers;
         matched = mm.model;
         ppPrefix = mm.ppPrefix || null;
@@ -503,12 +505,12 @@ function () {
       }
       if (!best) { best = u; primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; }
     }
-    if (!primary) { // 无任何层遍（全采样遍或空）→ 退化
+    if (!primary) { // 无任何 chunk（全采样 chunk 或空）→ 退化
       return {
         form: 'whole', mode: 'degraded',
         model: null, layers: 0, confidence: 'weak',
         // 保留 seg 侧自诊断（标记普查/近似命中提示）——退化视图警告条直接可读缺哪类标记
-        warnings: ['无模型层遍（全为采样遍或无层标记）'].concat(seg.warnings || []),
+        warnings: ['无模型 chunk（全为采样 chunk 或无层标记）'].concat(seg.warnings || []),
         summary: { nPass: seg.passes.length }, primary: null,
         // schema 与分层形态对齐（空集合）：UI/迁移路径按统一字段集读取
         primaryIdx: 0, passes: [], layerRefs: [],
@@ -571,13 +573,13 @@ function () {
       }
     }
     // 主模型语义（需求 3.1；seg 时间已归零）。实测锚点均落在层窗外：
-    //   Cast 每遍 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
+    //   Cast 每个 chunk 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
     var mk = seg.markers;
     var pLo = primary.winLo, pHi = primary.winHi;
     var firstW = seg.windows[pLo];
     var lastW = seg.windows[pHi];
     // 结束锚点：优先精确 ArgMaxV2 名，回退子串。取「末窗结束后的首个 ArgMax」（主采样）；
-    // 若不存在则取主遍窗界内最后一个（罕见）
+    // 若不存在则取主 chunk 窗界内最后一个（罕见）
     var argIn = mk.argMaxExact.length ? mk.argMaxExact : mk.argMaxAll;
     var anchor = null;
     for (var ai = 0; ai < argIn.length; ai++) {
@@ -588,9 +590,9 @@ function () {
         if (argIn[aj].s <= lastW.e && argIn[aj].s >= firstW.s) { anchor = argIn[aj]; break; }
       }
     }
-    // 起始锚点：Cast 每遍 1 个、位于该遍首窗之前（前处理尾部）——取「首窗之前的
-    // 最后一个 Cast」＝primary 遍的前处理尾（primary 非首遍时 cast[0] 属于更早遍，
-    // 会错记前处理起点；单遍/首遍场景与 cast[0] 等价）
+    // 起始锚点：Cast 每个 chunk 1 个、位于该 chunk 首窗之前（前处理尾部）——取「首窗之前的
+    // 最后一个 Cast」＝primary chunk 的前处理尾（primary 非首 chunk 时 cast[0] 属于更早 chunk，
+    // 会错记前处理起点；单 chunk/首 chunk 场景与 cast[0] 等价）
     var anchorCast = null;
     for (var ci = 0; ci < mk.cast.length; ci++) {
       if (mk.cast[ci].s <= firstW.s) anchorCast = mk.cast[ci];
@@ -617,13 +619,13 @@ function () {
     }
     if (anchor === null) warnings.push('未找到 ArgMax 结束锚点，以末窗 HcPost 结束代替');
     var modelEnd = mainEnd;
-    // 投机计数上界 = 下一主模型遍起点：多遍文件后续遍的 ArgMax 属各自遍的主采样，
-    // 不得计入本遍投机（MiniMax-M3 decode 多遍：每遍 modelEnd 后至下一遍前恰 4 个）
+    // 投机计数上界 = 下一主模型 chunk 起点：多 chunk 文件后续 chunk 的 ArgMax 属各自 chunk 的主采样，
+    // 不得计入本 chunk 投机（MiniMax-M3 decode 多 chunk：每个 chunk modelEnd 后至下一 chunk 前恰 4 个）
     var nextModelS = Infinity;
     for (var npi = 0; npi < modelPasses.length; npi++) {
       if (modelPasses[npi].pi > primaryIdx) { nextModelS = modelPasses[npi].p.s; break; }
     }
-    // 后处理末界 = 主遍末个「模型窗」（短窗/模型尾窗剔除同口径）——Qwen 模型尾
+    // 后处理末界 = 主 chunk 末个「模型窗」（短窗/模型尾窗剔除同口径）——Qwen 模型尾
     // （final norm + lm_head）窗的耗时归后处理，不算层
     var primWs = modelWindowsOfPass(seg, primary);
     var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
@@ -642,7 +644,7 @@ function () {
     } else if ((seg.scheme === 'hc' || (matched && matched.preIndex)) && anchorIdx) {
       preUs = Math.max(0, firstW.s - anchorIdx.s);
     }
-    // 投机推理 = 主模型结束锚点之后、下一主模型遍之前的每个 ArgMax（每多一个计 1 次）
+    // 投机推理 = 主模型结束锚点之后、下一主模型 chunk 之前的每个 ArgMax（每多一个计 1 次）
     var argAfter = argIn.filter(function (a) { return a.s > modelEnd && a.s < nextModelS; });
     var specSteps = specStepsOf(seg);
     return {
@@ -661,7 +663,7 @@ function () {
         modelEndUs: mainEnd,
         preUs: preUs,                      // Qwen = Cast~Gemma；其余 = [0, Cast)
         postUs: mainEnd - postLo,          // Qwen 有 tail 时从末 ANB 起；否则末模型窗末
-        specCount: argAfter.length,        // 主遍结束锚点之后的 ArgMax = 投机推理次数
+        specCount: argAfter.length,        // 主 chunk 结束锚点之后的 ArgMax = 投机推理次数
         argMaxTotal: argIn.length,
         mtpN: specSteps.length,            // FA+MoE / SWA+MoE 投机步数（结构口径；无则 0）
         specSteps: specSteps,
@@ -678,7 +680,7 @@ function () {
           layerUnits: u.units.length, pairForm: u.pairForm
         };
       }),
-      // UI 树层节点数据源（primary 遍）：层号 = 全局层号（末段分片 j → total-L+j，前缀 1 起）
+      // UI 树层节点数据源（primary chunk）：层号 = 全局层号（末段分片 j → total-L+j，前缀 1 起）
       layerRefs: (function () {
         var ws = modelWindowsOfPass(seg, primary);
         var u = unitsOfWindows(ws);
@@ -747,7 +749,7 @@ function () {
         stageLayerCounts.push(0);
         continue;
       }
-      // 该 stage 各层遍的层单位数（剔除采样遍与短窗）；同时累计对窗 w1 的
+      // 该 stage 各 chunk 的层单位数（剔除采样 chunk 与短窗）；同时累计对窗 w1 的
       // MoE 证据（非 Qwen 方案窗无 moe 标记 → 恒 0，不影响 DeepSeek/GLM 匹配）
       var altStages = [], passPhases = [], passUnits = [];
       rep.seg.passes.forEach(function (p) {
@@ -765,7 +767,7 @@ function () {
           passUnits.push(u.units);
         }
       });
-      // 一致性：多数层遍须同单位数
+      // 一致性：多数 chunk 须同单位数
       var tally = Object.create(null);
       for (var t = 0; t < altStages.length; t++) tally[altStages[t]] = (tally[altStages[t]] || 0) + 1;
       var bestN = 0, bestC = 0;
@@ -773,7 +775,7 @@ function () {
         if (tally[k2] > bestC) { bestC = tally[k2]; bestN = +k2; }
       }
       if (altStages.length && bestC / altStages.length < 0.8) {
-        warnings.push('pp' + st.pp + '（' + rep.dir + '）各遍层数不稳定，整模型重建置信降级');
+        warnings.push('pp' + st.pp + '（' + rep.dir + '）各 chunk 层数不稳定，整模型重建置信降级');
       }
       var modalUnits = null;
       for (var pu = 0; pu < passUnits.length; pu++) {
@@ -799,7 +801,7 @@ function () {
     // 后半模块形态表决（仅影响声明了 denseFFN/moeFFN 的 Qwen 系模型；无对窗证据
     // （Hc 方案窗）→ null 不过滤，DeepSeek/GLM 按层数照常匹配）
     var ffnForm = evWin > 0 && evMoe * 2 > evWin ? 'moe' : (evWin > 0 ? 'dense' : null);
-    // 跨 stage 拼接模态遍单位（GLM5.1 混合形态 vs GLM5.2 全对窗同 78 层；拼接失败回退计数）
+    // 跨 stage 拼接模态 chunk 单位（GLM5.1 混合形态 vs GLM5.2 全对窗同 78 层；拼接失败回退计数）
     var runUnits = [];
     for (var ru = 0; ru < stages.length; ru++) {
       if (stages[ru]._modalUnits) runUnits.push.apply(runUnits, stages[ru]._modalUnits);
@@ -809,9 +811,9 @@ function () {
       : matchModel(totalLayers, models, ffnForm, { scheme: runScheme, sem: sem });
     var conf = mm.model ? 'exact' : 'unknown';
     if (totalLayers === 0) conf = 'weak';
-    // 遍间一致性（exact/weak 判定）：Σ_s perPass[k] 对所有 k 恒等？个别遍因 profiler
-    // 丢行层数不完整（实测 MiniMax rank 卡 29 模型遍中 1-2 遍缺 7-16 层）——对齐遍
-    // 占比 ≥80%（与模态层数判定同阈值）时剔除残遍保 exact 仅告警；否则 weak 放弃重建
+    // chunk 间一致性（exact/weak 判定）：Σ_s perPass[k] 对所有 k 恒等？个别 chunk 因 profiler
+    // 丢行层数不完整（实测 MiniMax rank 卡 29 模型 chunk 中 1-2 chunk 缺 7-16 层）——对齐 chunk
+    // 占比 ≥80%（与模态层数判定同阈值）时剔除残 chunk 保 exact 仅告警；否则 weak 放弃重建
     var Pmin = Infinity;
     for (var si2 = 0; si2 < stages.length; si2++) {
       var rep2 = stageReps[si2];
@@ -831,7 +833,7 @@ function () {
       }
     }
     if (badKs.length && Pmin > 0 && badKs.length / Pmin < 0.2) {
-      for (var si4 = 0; si4 < stages.length; si4++) { // 各 stage 同步剔除残遍（保持序号对齐）
+      for (var si4 = 0; si4 < stages.length; si4++) { // 各 stage 同步剔除残 chunk（保持序号对齐）
         if (!stageReps[si4]) continue;
         var keep = [], keepPh = [];
         for (var ck2 = 0; ck2 < Pmin; ck2++) {
@@ -842,15 +844,15 @@ function () {
         stages[si4]._perPass = keep;
         stages[si4]._phases = keepPh;
       }
-      warnings.push('层遍中 ' + badKs.length + '/' + Pmin + ' 个遍层数不完整（Σ≠' + totalLayers +
+      warnings.push(badKs.length + '/' + Pmin + ' 个 chunk 层数不完整（Σ≠' + totalLayers +
         '，疑似 profiler 丢行），已剔除不参与层对齐');
-      Pmin -= badKs.length; // 对齐遍数（summary.chunkN/Pmin 用剔除后口径）
+      Pmin -= badKs.length; // 对齐 chunk 数（summary.chunkN/Pmin 用剔除后口径）
       badKs = [];
     }
     var allConsistent = Pmin > 0 && !badKs.length;
     if (!allConsistent) {
       conf = 'weak';
-      warnings.push('各 stage 层遍序号无法对齐到恒定层数（Σ_s≠层数或遍数不齐），放弃整模型重建，仅逐卡视图');
+      warnings.push('各 stage chunk 序号无法对齐到恒定层数（Σ_s≠层数或 chunk 数不齐），放弃整模型重建，仅逐卡视图');
     }
     if (!mm.model && totalLayers > 0) {
       warnings.push('分卡实测总层数 ' + totalLayers + '，未命中模型库（可在 models.js 扩展）');
@@ -869,7 +871,7 @@ function () {
         layerRange: conf === 'weak' ? [0, 0] : ranges.ranges[so],
         modalLayers: s2._modalN || 0,
         perPass: s2._perPass || [],
-        passPhases: s2._phases || [],   // 各模型遍相位（'prefill'|'decode'|null，与 perPass 同序）
+        passPhases: s2._phases || [],   // 各模型 chunk 相位（'prefill'|'decode'|null，与 perPass 同序）
         commOnly: !rp,
         altKeys: rp ? s2.ranks.filter(function (x) { return x !== rp; })
                           .map(function (x) { return { key: x.key, dir: x.dir, mode: x.seg ? x.seg.mode : 'error' }; })

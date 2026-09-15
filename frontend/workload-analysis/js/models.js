@@ -278,7 +278,7 @@
        *     （后注意 #1 / 后 FFN·MoE #2）；MM2 改名 MatMulCommon_MatMulV2 且只在注意半层内
        *     出现、QBM3 每层多个、Slice 层中间也有 —— 三者均不再作边界。切窗：
        *     注意半层 [RmsNorm 起 → ANB#1 起) + 后半 [ANB#1 → ANB#2 止]；后半含 MoE 提示
-       *     算子 → DSA 对窗，否则 Dense 整层单窗；每遍末层实测无 ANB#2 → 兜底封窗。
+       *     算子 → DSA 对窗，否则 Dense 整层单窗；每 chunk 末层实测无 ANB#2 → 兜底封窗。
        *   GLM5.2 扩展：DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合，
        *     ffnStart；后半 QuantMatmul = ffnHints）→ 注意+FFN 对窗（非 Dense 单窗）；
        *     层型证据 indexer/sfa（LightningIndexer → DSA，仅 SparseFlashAttention → SFA）；
@@ -359,7 +359,7 @@
        *   ArgMaxV2（mainEnd）= 主采样（实测为连续双 ArgMax：主采样 + 投机验证）
        *   → 断链；其后首个普通 RmsNorm（非 Gemma/ANB 族，MTP 层输入 norm）起 =
        *   一次投机推理前向（单窗 short 不计层，止于下一个 ArgMaxV2；实测 decode
-       *   每主遍 3 个投机窗 / modelEnd 后 4 个 ArgMaxV2——首个 ArgMax 为投机
+       *   每主 chunk 3 个投机窗 / modelEnd 后 4 个 ArgMaxV2——首个 ArgMax 为投机
        *   验证采样，先于投机窗出现）。 */
       mm3: {
         gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
@@ -371,20 +371,20 @@
     },
     splitProfile: {
       /* 阶段0 探测校准（probe-report.md 结论段）定稿，勿随意改：
-       * K1/K2 — 遍(处理片)切分：层窗边界间隙(前一 HcPost 结束→后一 HcPre 起点)样本
-       *   T = max(p90×K1, p50+K2) µs；间隙 > T → 遍界。
+       * K1/K2 — chunk(处理片)切分：层窗边界间隙(前一 HcPost 结束→后一 HcPre 起点)样本
+       *   T = max(p90×K1, p50+K2) µs；间隙 > T → chunk 边界。
        *   实测 pp0-2: p50≈32/p90≈42 → T≈132；pp3: p50≈34/p90≈132 → T≈330，
-       *   每 stage 12 遍、cv=0.000（pp3 切成 12×(20 层窗 + 6 采样窗)）。
-       *   混含 prefill/decode 遍的文件窗间间隙双峰（decode 遍内可达 prefill 的 5-7×，
+       *   每 stage 12 chunk、cv=0.000（pp3 切成 12×(20 层窗 + 6 采样窗)）。
+       *   混含 prefill/decode chunk 的文件窗间间隙双峰（decode chunk 内可达 prefill 的 5-7×，
        *   GLM A3 双机实测 42µs vs 205-295µs），T 被占多数的 prefill 间隙标定过低时
-       *   decode 遍会被切碎 —— 由 seg.js 的 Cast 锚定合并修正（非本配置项）。 */
+       *   decode chunk 会被切碎 —— 由 seg.js 的 Cast 锚定合并修正（非本配置项）。 */
       K1: 2.5,
       K2: 100,
       /* shortWindowFrac — 窗级短窗判定：窗耗时 < 文件众数窗耗时 × 此系数 → 「采样/投机解码窗」
        *   （不计入模型层数）。实测 pp3 短窗 0.37–0.70ms vs 大窗 ≥3.6ms，比值 >5×。 */
       shortWindowFrac: 0.3,
-      /* samplingPassFrac — 遍级兜底：遍总耗时 < 中位遍总耗时 × 此系数 → 整遍采样遍
-       *   （个别采样窗可超过窗级阈值，遍级修正）。cc192 pp3：层遍 100-160ms vs 采样遍 3-4ms。 */
+      /* samplingPassFrac — chunk 级兜底：chunk 总耗时 < 中位 chunk 总耗时 × 此系数 → 整个 chunk 采样 chunk
+       *   （个别采样窗可超过窗级阈值，chunk 级修正）。cc192 pp3：chunk 100-160ms vs 采样 chunk 3-4ms。 */
       samplingPassFrac: 0.5,
       /* ppStages — PP 前缀分片匹配的级数候选（dataset.ppPrefixMatch）：单卡 whole
        *   实测层数 L ∈ [floor(layers/s), ceil(layers/s)] 且单位形态为该模型前 L 层
@@ -396,26 +396,26 @@
        *   还有按层型配载的不均切分（实测 MiniMax-M3 PP2 = 28+32 ≠ 30+30，FA 全注意
        *   力层重于 SA 稀疏层）；链族 + 前缀形态双重门控下小容差不引入跨族误报。 */
       ppSlack: 2,
-      /* 模型层匹配：整模型一遍的层窗对数、或分卡 Σ_s(各 stage 层遍的层窗对数) == 模型层数 → exact；
-       * 也接受一遍恰为 layers 个层窗（单窗=整层形态）。与层数不符 → unknown 实测 N 层；
-       * 遍间漂移 → weak。层区间按连续切分假设重建（pp0→1..n1, pp1→n1+1..n2, …）。 */
+      /* 模型层匹配：整模型一个 chunk 的层窗对数、或分卡 Σ_s(各 stage chunk 的层窗对数) == 模型层数 → exact；
+       * 也接受一个 chunk 恰为 layers 个层窗（单窗=整层形态）。与层数不符 → unknown 实测 N 层；
+       * chunk 间漂移 → weak。层区间按连续切分假设重建（pp0→1..n1, pp1→n1+1..n2, …）。 */
       altClusterFactor: 2,
       exactTime: false
     },
-    /* 遍相位（Prefill/Decode）判定：遍时间域内算子名子串证据计数 —— prefill 证据
+    /* chunk 相位（Prefill/Decode）判定：chunk 时间域内算子名子串证据计数 —— prefill 证据
      * 命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取 prefill 优先）；
      * 否则 decode 证据 → 'decode'；皆无 → null（不标注）。
-     * Qwen3.5 实测（35B, 20260903）：prefill 遍 = GDN 分块扫描 ChunkGatedDeltaRule+
-     * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode 遍 = RecurrentGatedDeltaRule
-     * （每 LA 层 1，11-45ms）；混合遍（chunked prefill 携带 decode token）两者并存。
-     * GLM5.1 实测（A3 双机 Prefill-PP4DP1TP8, 20260610）：prefill 遍 = DSA 稀疏注意
-     * SparseFlashAttention + LightningIndexer（每层各 1）；纯 Prefill 压测（25 遍 =
+     * Qwen3.5 实测（35B, 20260903）：prefill chunk = GDN 分块扫描 ChunkGatedDeltaRule+
+     * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode chunk = RecurrentGatedDeltaRule
+     * （每 LA 层 1，11-45ms）；混合 chunk（chunked prefill 携带 decode token）两者并存。
+     * GLM5.1 实测（A3 双机 Prefill-PP4DP1TP8, 20260610）：prefill chunk = DSA 稀疏注意
+     * SparseFlashAttention + LightningIndexer（每层各 1）；纯 Prefill 压测（25 chunk =
      * 25 个 chunk），decode 证据未实测。
-     * DeepSeek-V4 实测（P-3.5K_1.5K-cc192, 20260825）：prefill 遍 = SparseAttnSharedkv
-     * + VllmQuantLightningIndexer（'LightningIndexer' 子串与 GLM 通吃）；12 遍全为
-     * prefill chunk（Input Shapes 首维 1094-2024 token、KV 33144 恒定），无 decode 遍。
+     * DeepSeek-V4 实测（P-3.5K_1.5K-cc192, 20260825）：prefill chunk = SparseAttnSharedkv
+     * + VllmQuantLightningIndexer（'LightningIndexer' 子串与 GLM 通吃）；12 chunk 全为
+     * prefill chunk（Input Shapes 首维 1094-2024 token、KV 33144 恒定），无 decode chunk。
      * PromptFlashAttention/PagedAttention 为其余工具链常见相位算子（保守兜底）。
-     * GLM/DeepSeek 的 decode 注意算子名待含 decode 遍的实测补充（若 decode 复用同名
+     * GLM/DeepSeek 的 decode 注意算子名待含 decode chunk 的实测补充（若 decode 复用同名
      * 稀疏注意算子，prefill 优先规则会将其归为 prefill——届时按实测修订此处）。 */
     phaseHints: {
       prefill: ['ChunkGatedDeltaRule', 'ChunkFwdO', 'PromptFlashAttention',

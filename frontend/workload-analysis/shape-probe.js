@@ -1,6 +1,6 @@
-/* shape-probe.js — 用 Input Shapes 的序列长度维度判别各遍 Prefill/Decode（只读）
+/* shape-probe.js — 用 Input Shapes 的序列长度维度判别各 chunk Prefill/Decode（只读）
  * 用法：node shape-probe.js <rank 目录> [算子名子串]
- * 对每遍：取注意力类算子（默认 SparseAttnSharedkv / PromptFlashAttention /
+ * 对每个 chunk：取注意力类算子（默认 SparseAttnSharedkv / PromptFlashAttention /
  * FlashAttentionScore / PagedAttention 命中者）首个出现的行，打印其 Input Shapes，
  * 并尝试提取最大的数值维度作为 seq 证据。 */
 'use strict';
@@ -54,7 +54,7 @@ seg.passes.forEach(function (p, pi) {
       }
     }
   }
-  console.log('\n遍 ' + (pi + 1) + (p.sampling ? '(采样)' : '') + ' ' + Math.round((p.e - p.s) / 1000) + 'ms：');
+  console.log('\nchunk ' + (pi + 1) + (p.sampling ? '(采样)' : '') + ' ' + Math.round((p.e - p.s) / 1000) + 'ms：');
   Object.keys(found).forEach(function (k) {
     console.log('  [' + k + '] ' + found[k].nm.slice(0, 60) + ' dur=' + found[k].dur + 'µs');
     console.log('    ' + found[k].sh);

@@ -60,8 +60,14 @@ function () {
    *  12 = GLM5.2 主 ArgMax 后 MTP 硬断 chunk（brk+spec），不并入下一 chunk（否则
    *      78+投机步=81 层导致整模型未识别）；下一 chunk 以 Cast/Index 或 DSA+FFN 起；
    *  13 = GLM5.2 MTP 收紧：ArgMax 后仅 MoE 层标投机；无 MoE 的 DSA+FFN 单窗亦为
-   *      下一主 chunk；匹配允许剥掉首/尾 1..8 层 MoE 投机残留（81→78）。 */
-  var ENGINE_VER = 13;
+   *      下一主 chunk；匹配允许剥掉首/尾 1..8 层 MoE 投机残留（81→78）；
+   *  14 = Qwen3.5-27B 结构口径：前处理 Index~Gemma（缺则 Cast）；chunk 起点 =
+   *      Index 后 _compute_slot_mapping_kernel；投机 FA+FFN（GQA/QuantMatmul/
+   *      split_qkv_rmsnorm_mrope）不并入下一 chunk；
+   *  15 = 跨族 chunk 起点：Index 后 _compute_slot_mapping_kernel 对随后首窗打 brk
+   *      （GLM/Qwen/hc/mm3 共用）；GLM 不再用 Cast 结束 MTP（Cast 夹在 ArgMax 与
+   *      投机之间会把 MTP 并进下一 chunk，81 层无法识别）。 */
+  var ENGINE_VER = 15;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -644,7 +650,7 @@ function () {
     // hc（DeepSeek-V4）：前处理锚 = 首窗前最后 aclnnIndex_IndexAiCore_Index（前处理
     // 头；IndexCheck 名不含该子串不误判），缺则回退 Cast（合法版本差异，不告警）
     var anchorIdx = null;
-    var useIdx = seg.scheme === 'hc' || (matched && matched.preIndex);
+    var useIdx = seg.scheme === 'hc' || seg.scheme === 'qwen' || (matched && matched.preIndex);
     if (useIdx) {
       var mIdx = mk.hcPreStart || [];
       for (var ii = 0; ii < mIdx.length; ii++) {
@@ -671,14 +677,16 @@ function () {
     // （final norm + lm_head）窗的耗时归后处理，不算层
     var primWs = modelWindowsOfPass(seg, primary);
     var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
-    // Qwen：前处理 = Cast ~ 首层 GemmaRmsNorm；后处理 = 链末 ANB（tail）~ ArgMax。
+    // Qwen：前处理 = Index ~ 首层 GemmaRmsNorm（缺 Index 回退 Cast）；
+    // 后处理 = 链末 ANB（tail）~ ArgMax。
     // hc（DeepSeek-V4）：前处理 = Index 锚 ~ 首窗 HcPre（有 Index 时带宽口径同 Qwen：
     // 前处理带 ⊂ 主模型时段，modelStartUs = 锚点起点）。
     // 其它链保持 [0, Cast) 与 (末模型窗, ArgMax]。
     var preUs = mainStart;
     var postLo = lastUnitW.e;
     if (seg.scheme === 'qwen') {
-      if (anchorCast) preUs = Math.max(0, firstW.s - anchorCast.s);
+      var qPre = anchorIdx || anchorCast;
+      if (qPre) preUs = Math.max(0, firstW.s - qPre.s);
       for (var ti = primary.winHi; ti >= primary.winLo; ti--) {
         var tw = seg.windows[ti];
         if (tw && tw.tail && !tw.spec) { postLo = tw.s; break; }
@@ -703,7 +711,7 @@ function () {
         nSamplingPass: samplingPasses.length,
         modelStartUs: mainStart,           // 归零时间
         modelEndUs: mainEnd,
-        preUs: preUs,                      // Qwen = Cast~Gemma；其余 = [0, Cast)
+        preUs: preUs,                      // Qwen = Index~Gemma（缺则 Cast）；其余 = [0, Cast)
         postUs: mainEnd - postLo,          // Qwen 有 tail 时从末 ANB 起；否则末模型窗末
         specCount: argAfter.length,        // 主 chunk 结束锚点之后的 ArgMax = 投机推理次数
         argMaxTotal: argIn.length,

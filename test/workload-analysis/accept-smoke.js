@@ -1603,7 +1603,7 @@ async function main() {
     ok(Q && Q.rec.specCount === 2 && Q.rec.argMaxTotal === 3 && Q.rec.warns === 0,
       'Qwen 摘要：投机 2 次 / ArgMax 共 3 / 无警告', Q && Q.rec);
     ok(Q && Math.abs(Q.rec.postUs - 600) < 1e-6 && Math.abs(Q.rec.preUs - 2000) < 1e-6,
-      'Qwen 摘要：前处理 2000µs（Cast~Gemma）/ 后处理 600µs', Q && Q.rec);
+      'Qwen 摘要：前处理 2000µs（Index~Gemma）/ 后处理 600µs', Q && Q.rec);
     ok(Q && Q.dom.archCells === 48 && Q.dom.archMeta.indexOf('Qwen3.5-27B') >= 0,
       'Qwen 架构图：48 格 + 元信息含 Qwen3.5-27B', Q && Q.dom);
     ok(Q && Q.dom.archNote.indexOf('LA×36') >= 0 && Q.dom.archNote.indexOf('FA×12') >= 0

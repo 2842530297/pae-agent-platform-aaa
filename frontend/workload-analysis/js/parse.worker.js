@@ -67,7 +67,8 @@ function slimSeg(seg) {
       cast: seg.markers.cast.map(function (m) { return { s: m.s, e: m.e }; }),
       argMaxExact: seg.markers.argMaxExact.map(function (m) { return { s: m.s, e: m.e }; }),
       argMaxAll: seg.markers.argMaxAll.map(function (m) { return { s: m.s, e: m.e }; }),
-      hcPreStart: (seg.markers.hcPreStart || []).map(function (m) { return { s: m.s, e: m.e }; })
+      hcPreStart: (seg.markers.hcPreStart || []).map(function (m) { return { s: m.s, e: m.e }; }),
+      slotMap: (seg.markers.slotMap || []).map(function (m) { return { s: m.s, e: m.e }; })
     }
   };
 }

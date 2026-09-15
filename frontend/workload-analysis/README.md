@@ -153,8 +153,10 @@ Name 子串包含；仅 hc 方案生效，旧工具链数据无证据时一切�
   ⟺ 链末模块无配对 = 主模型 final norm（`AddRmsNormBias`）+ lm_head 开出的**模型尾**，
   该窗置 `tail` 标记 —— **不算层结构**（层单位 / whole·run 同口径剔除），耗时归**后处理**
   （实测 35B 每个 chunk 81 窗 = 40 对层 + 1 尾窗；修复前多出的 1 个幻影单位致 41≠40 无法匹配）；
-- **断链** = `ArgMaxV2`（主模型止 / 一次投机推理止），其后新链首窗置 `brk` 硬断 chunk →
-  投机链独立成采样 chunk（不受间隙阈值影响）；
+- **断链** = `ArgMaxV2`（主模型止 / 一次投机推理止），其后新链首窗置 `brk` 硬断 chunk；
+  下一主 chunk 起点 = `IndexAiCore_Index` 后的 `_compute_slot_mapping_kernel`（投机 FA+FFN
+  不得并入下一 chunk）；
+- **前处理** = `IndexAiCore_Index` ~ 首个 `GemmaRmsNorm`（缺 Index 回退 Cast）；
 - **方案优先级**：HcPre/HcPost > **MiniMax（GemmaRmsNorm+AddRmsNormBias+SA 证据齐备）** >
   Qwen（GemmaRmsNorm+AddRmsNormBias 齐备）> GLM ——
   两代 Gemma 工具链同用 GemmaRmsNorm/AddRmsNormBias，MiniMax 以 SA 证据算子
@@ -312,7 +314,11 @@ Recurrent×30，混合迭代归 Prefill）。
   Unpermute / DispatchFFNCombine / Dispatch+Combine = MC2 未启用）；ArgMax 后模糊 MTP
   （Indexer+SFA+MoE）。层数不符时摘要提示 PP；结构证据不符仅告警不降级。
 - 内置：`Qwen3.5-27B`（48 层 = **LA×36 + FA×12**，12 周期 × [LA×3 + FA×1]，块边界 `[0,48]`；
-  Dense 模型，每层恒 注意+FFN **对窗**）。`unitForm:'pair'` 声明实测须全对窗（count 相同但
+  Dense 模型，每层恒 注意+FFN **对窗**）。前处理 = `IndexAiCore_Index` ~ 首个 `GemmaRmsNorm`
+  （缺 Index 回退 Cast）；chunk 起点 = Index 后 `_compute_slot_mapping_kernel`。
+  投机 = Gemma 起 GQA（QuantMatmul / `split_qkv_rmsnorm_mrope` / FusedInferAttention）+
+  FFN（QuantBatchMatmul / SwiGlu），重复 n 次 = n 步，**不并入下一 chunk**。
+  `unitForm:'pair'` 声明实测须全对窗（count 相同但
   含单窗单位 → 未知 + 形态不符警告）；`denseFFN:true` 声明后半层为 FFN —— UI 阶段子行/
   模块汇总条显示「**FFN 阶段**」而非「MoE 阶段」。`typeHints.LA:['GDN','DeltaNet'…]`、
   `FA:['FusedInferAttentionScore']` 亦作模型专属条带/模块配色（FFN 算子归 MoE 色桶，
@@ -387,9 +393,9 @@ Recurrent×30，混合迭代归 Prefill）。
   结构更新后，旧缓存数据集无需重新导入即按新结构渲染类型标注/架构图/模块汇总条）；
 - **引擎版本戳 + 打开时自动迁移**：解析/组装语义升级（如 Qwen 模型尾窗剔除、chunk 相位
   证据扩充、GLM A3 链识别、退化 whole schema 补全、单卡 PP 分片识别、MiniMax-M3 链
-  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 13：
-  ArgMax 后仅 MoE 层标投机、DSA+FFN 单窗起下一主 chunk，81 层剥 MTP 残留再配；
-  12 = MTP 硬断 chunk；11 = LightningIndex 模糊命中 + 5.1/5.2 周期互斥），
+  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 15：
+  Index 后 `_compute_slot_mapping_kernel` 为跨族 chunk 起点，GLM 不再用 Cast 结束 MTP；
+  14 = Qwen3.5-27B 前处理 Index~Gemma；13 = ArgMax 后仅 MoE 层标投机），
   记录组装时戳
   `rec._ver`——旧引擎导入固化的缓存记录（如修复前 35B 的「未知模型 实测 41 层」、
   A3 修复前的退化 whole）在**重新打开时自动用缓存的 CSV blob 重解析
@@ -626,6 +632,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 | B26 | MiniMax-M3 模块链整模型：`GemmaRmsNorm`+`AddRmsNormBias`+SA 证据（split_qkv_rmsnorm_rope / MsaIndexScore / SparseAttentionScore）→ **mm3 链优先于 Qwen 方案**（同用 Gemma/ANB，以 SA 证据区分；证据缺退 Qwen 链 + 近似命中提示）；**3 FA 全注意层单窗**（GQA `FusedInferAttentionScore`、Partial RoPE `_triton_rope`、起始 `DynamicQuantV2`+`QuantBatchMatmulV3`、`ClippedSwiglu`）+ **57 SA 稀疏注意层对窗**（attn 半层 ANB 起 + moe 半层 `MoeGatingTopK`/`MegaMoE`…）= 60 层 / 121 窗（+tail final norm·lm_head 不计层 + 3 MTP 投机单短窗独立采样 chunk）；Gemma 对 run≥3 = chunk 起点（无 ArgMax 的 PP 卡可靠此切 chunk）；**60 层 MoE 与 Qwen3.5-397B 同层数同 FFN → 链族门控双向互斥**；投机 chunk「全窗均 short」两分类（decode 投机 chunk 占多数 87/116，时长阈值失效）；投机计数 = 主模型止后 ArgMax 数（decode specCount 4 = verify+3 MTP；PP 末段无 verify → 3）；单卡 PP 分片 28 前缀 / 32 末段（**28+32 非均分**，±2 容差 + 末段 ArgMax 判别 + 末 L 层形态逐位）；run 对齐 profiler 丢行残 chunk 剔除（<20% 同步剔除保 exact）；UI：架构注记 FA×3·SA×57、层格 tooltip、FA/SA 图例、SparseAttention 阶段名、层形态 3 单窗+57 对窗、60 格 2 行网格 | test.js 引擎断言（96 项：切窗 121 窗/链族门控双向/PP 前缀+末段分片 layerRefs/多 chunk decode 投机计数/PP2 run 组装 28+32=60/丢行残 chunk 剔除/SA 证据缺退化）+ accept-smoke MiniMax 双场景（整模型 60 层 exact 渲染全链断言 + PP 末段分片 60 格 32 实 28 淡格/树层 29-60，23 项）+ 真实数据 diag 验证（decode 64k cc16 3s：29 主 chunk + 87 采样 chunk，主 chunk 3 FA+57 SA 对+tail+3 MTP，specCount=4/chunk；prefill 128k PP2：pp0 4 chunk × 28 层前缀 / pp1 32 层末段 + 3 MTP 无 verify） |
 | B27 | DeepSeek-V4-Flash 结构识别增强（层型证据 / MoE 形态 / Index 锚 / MTP 投机步）：hc 窗内算子证据（`markers.hc`）标 `idx/comp/sa`（Indexer→C4A、Compressor→C128A、SparseAttn→SWA）+ `moeForm`（4 种版本形态，优先级 MegaMoE > MoeTokenUnpermute > DispatchFFNCombine > Dispatch+Combine 同窗两算子 = **MC2 未启用**），slim 透传；exact 命中后**层型校验仅告警不降级**（记录级证据门（无 idx/comp 直接返回）+ 无证据层跳过 + 逐层明细上限 10 条；PP 末段按全局层号偏移 `模型层数−卡内层数`；run 多卡本版不校验）；hc 前处理 = `aclnnIndex_IndexAiCore_Index` 锚（IndexCheck 不含该子串天然消歧；缺则回退 Cast，合法版本差异不告警）；hc MTP 投机步 = 主 ArgMax 后 SWA+MoE 短窗组逐 ArgMax 闭合成步（`spec/specStep` + 首末窗 `specPre/PostS/E` 段归属；`mtpN` **不计层数**；普通采样尾窗 ArgMax 落在窗内永不闭合，天然区分）；UI：摘要「MoE 形态」KV（Dispatch+Combine 标「MC2 未启用」）+ 架构注记、「MTP×N（SWA+MoE）」标签（摘要/树分组/modbar 未计入占比注记/图例）、树「投机步 N」子节点与「SWA 注意」阶段名；unknown 层数警告附 PP（流水线并行）提示；`index.html` 修复：`/agent/*` 脚本 file:// 下条件挂载（消除双击打开时控制台 404，站点环境加载不变）；ENGINE_VER bump → 9（旧记录打开自动迁移） | test.js 引擎断言（223 项：typed 层型证据 + 4 形态 + slim 透传 + 校验仅告警 + PP 前缀/末段分片偏移 + Index 锚消歧与 Cast 回退 + MTP 步/段归属/层数不污染 + mtp:0 兼容 + PP 提示 + 谓词消歧矩阵）+ accept-smoke DeepSeek-V4 双场景（typed 86 窗 + Index 锚 + MTP×2 + MegaMoE 渲染全链断言；dispatchpair 第二挂载「MC2 未启用」标注，16 项） |
 | B28 | GLM5.2 结构识别（78 层全对窗 + 1 MTP 不计层）：`3×(DSA+FFN)+18×(SFA×3+DSA)+SFA×3` = DSA×21+SFA×57，与 GLM5.1（3 单窗 Dense+75 对窗）同 78 层同 glm 链靠形态互斥；DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合）+ QuantMatmul；SFA = SparseFlashAttention 无 Indexer；MoE 形态同 hc（含 Dispatch+Combine = MC2 未启用 / MegaMoE 全融合）；前处理 Index~首 RmsNorm；ArgMax 断主模型后模糊 MTP（Indexer+SFA+MoE）；层数不符提示 PP，结构证据不符仅告警；run 多卡拼单位形态但不走 PP 前缀回退；ENGINE_VER bump → 10 | test.js 引擎断言（模型库展开/整模型 exact+Index+MegaMoE+MTP/DispatchFFNCombine/Dispatch+Combine/融合 FFN/周期拒配+PP 提示/20 层 PP4 分片+slim）+ accept-smoke GLM5.2 双场景（78 对窗渲染全链 11 项 + 前 20/78 分片 3 项） |
+| B29 | 跨族 chunk 起点：`aclnnIndex_IndexAiCore_Index` 后的 `_compute_slot_mapping_kernel` 对随后首窗打 brk（GLM/Qwen/hc/mm3 共用），投机段不得并入下一 chunk；GLM 不再用 Cast 结束 MTP（Cast 常夹在 ArgMax 与投机之间，会把 MTP 算进下一 chunk → 81 层无法识别）；Cast/Index/slot 仍作 GLM decode 过切合并锚。ENGINE_VER bump → 15 | test.js 引擎断言（GLM5.2 Index+slot 硬断 + ArgMax 后夹 Cast 仍 78 层；Qwen3.5-27B 投机 FA+FFN 不并入下一 chunk） |
 | C1 | 重启秒开（缓存结构树）→ 懒解析算子 | 浏览器手动 |
 | C2 | A2 全流程、prof_0728 退化视图（noMarkers）不崩 | test.js real 数据 + 浏览器手动 |
 | C3 | 删除级联、配额提示 | store.js 单测 + 手动 |

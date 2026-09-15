@@ -480,13 +480,20 @@ function () {
         var first = prim && seg.windows[prim.winLo];
         out.t0 = 0; out.t1 = first ? first.s : 0;
         if (seg.scheme === 'qwen' && first) {
+          var qIdxs = (seg.markers && seg.markers.hcPreStart) || [];
+          var qIx = null;
+          for (var qi = 0; qi < qIdxs.length; qi++) {
+            if (qIdxs[qi].s <= first.s) qIx = qIdxs[qi];
+            else break;
+          }
           var casts = (seg.markers && seg.markers.cast) || [];
           var cs = null;
           for (var ci = 0; ci < casts.length; ci++) {
             if (casts[ci].s <= first.s) cs = casts[ci];
             else break;
           }
-          out.t0 = cs ? cs.s : 0;
+          var qPre = qIx || cs;
+          out.t0 = qPre ? qPre.s : 0;
           out.t1 = first.s;
         } else if ((seg.scheme === 'hc' || seg.scheme === 'glm') && first) {
           // hc / GLM5.2 前处理带：首窗前最后一个 Index 锚点 ~ 首窗起点；

@@ -107,19 +107,20 @@
       }
     },
     /* Qwen3.5-27B：48 层 Dense 混合注意。主模型结构（kernel_details 算子链）：
-     *   前处理 = aclnnGeScalar_CastAiCore_Cast ~ GemmaRmsNorm；
+     *   前处理 = aclnnIndex_IndexAiCore_Index ~ 首个 GemmaRmsNorm（缺 Index 回退 Cast）；
+     *     chunk 起点 = Index 后的 _compute_slot_mapping_kernel；
      *   LinearAttention 层（注意+FFN 对窗，层 1 注意起 = GemmaRmsNorm，层 2 起 = ANB）：
-     *     GemmaRmsNorm|ANB ~ AddRmsNormBias = GDN Attention（可含 CausalConv1D；
-     *     计算算子含 ChunkGateDelta / ChunkGatedDelta，版本融合名不同但都带
-     *     Conv1D 与 ChunkGateDelta 字样）；
-     *     AddRmsNormBias ~ 下一 AddRmsNormBias = FFN（matmul + swiglu）；
+     *     GemmaRmsNorm|ANB ~ AddRmsNormBias = GDN Attention（Conv1D / ChunkGatedDelta，
+     *     allreduce 收 GDN）；AddRmsNormBias ~ 下一 ANB = FFN（QuantMatmul + allreduce）；
      *     连续 3 层 LA；
-     *   FullAttention 层（第 4 层起 = AddRmsNormBias）：
-     *     ANB ~ ANB = GQA（FusedInferAttentionScore）+ ANB ~ ANB = FFN（matmul+swiglu），
-     *     每周期 1 层 FA；
+     *   FullAttention 层（第 4 层 = AddRmsNormBias）：
+     *     ANB ~ ANB = GQA（FusedInferAttentionScore + allreduce）+ ANB ~ ANB = FFN
+     *     （QuantMatmul + allreduce），每周期 1 层 FA；
      *   以上 3×LA+1×FA 为一周期，重复 12 次 = 48 层；
-     *   后处理 = 末层后 AddRmsNormBias ~ aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2
-     *     （链末奇数模块 / tail，不计层）。
+     *   后处理 = 末层后 AddRmsNormBias ~ matmulv2（o 矩阵）~ ArgMaxV2（tail，不计层）。
+     *   投机 = GemmaRmsNorm 起 GQA（QuantMatmul / split_qkv_rmsnorm_mrope /
+     *     FusedInferAttention）+ FFN（ANB / QuantBatchMatmul / SwiGlu / allreduce），
+     *     重复 n 次 = n 步；不得并入下一 chunk（Index+slot_mapping 硬断）。
      * 切窗见 SEMANTICS.markers.qwen；unitForm:'pair' + denseFFN（后半无 MoE 证据）
      * + 层序 LA/FA 周期校验。35B/122B/397B 为同链 MoE 变体，见下方。 */
     {
@@ -131,6 +132,7 @@
       ],
       unitForm: 'pair',
       denseFFN: true,
+      preIndex: true,
       typeHints: {
         LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
              'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
@@ -237,6 +239,10 @@
       mainStart:  { kind: 'contains', value: 'GeScalar_CastAiCore_Cast' },
       mainEnd:    { kind: 'contains', value: 'ArgMaxV2AiCore_ArgMaxV2' },
       mainEndAlt: { kind: 'contains', value: 'ArgMax' }, // 旧工具链回退（命中时 warning）
+      /* 跨族 chunk 起点：aclnnIndex_IndexAiCore_Index 之后的
+       * _compute_slot_mapping_kernel（vLLM 各模型 decode 步共用）。seg 对随后
+       * 首个层窗打 brk，投机段不得并入下一 chunk。 */
+      slotMap:    { kind: 'contains', value: '_compute_slot_mapping_kernel' },
       /* DeepSeek（hc 链）结构证据标记（markers.hc；Name 子串包含）：
        *   preStart = aclnnIndex_IndexAiCore_Index —— 前处理起始锚（IndexCheck
        *     不含 'IndexAiCore_Index' 子串，天然消歧）。hc 前处理 = 该算子 ~ 首窗
@@ -324,17 +330,21 @@
        *   laHints：LinearAttention GDN 证据 —— ChunkGateDelta / ChunkGatedDelta
        *     （计算核，版本融合名不同）+ CausalConv1D/Conv1D 卷积；旧名 GdnUpdate
        *     兜底。窗记 la，与 fa 互斥判别周期 [LA×3+FA×1]；
-       *   ffnHints：Dense FFN 证据（SwiGLU/MatMul），27B 后半模块；
+       *   ffnHints：Dense FFN 证据（SwiGLU / QuantMatmul / QuantBatchMatmul / MatMul），
+       *     27B 后半模块与投机 FFN；
        *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe，区分 27B Dense FFN
        *     与 35B/122B/397B MoE）——MoeGatingTopK + TokenUnpermute / 旧版
        *     Dispatch+Combine / MegaMoE。
+       *   slotMap：_compute_slot_mapping_kernel —— Index 之后的 chunk 起点
+       *     （投机段不得并入下一 chunk）；
        *   ArgMaxV2（mainEnd）出现即断链：主模型止 / 一次投机推理止。 */
       qwen: {
         gemma:   { kind: 'contains', value: 'GemmaRmsNorm' },
         addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
         faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
+        slotMap: { kind: 'contains', value: '_compute_slot_mapping_kernel' },
         laHints: ['ChunkGatedDelta', 'ChunkGateDelta', 'GatedDelta', 'CausalConv1D', 'Conv1D', 'GdnUpdate'],
-        ffnHints: ['SwiGLU', 'Swiglu', 'MatMulV2', 'MatmulCommon'],
+        ffnHints: ['SwiGLU', 'Swiglu', 'QuantMatmul', 'QuantBatchMatmul', 'MatMulV2', 'MatmulCommon'],
         moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
       },
       /* MiniMax-M3 工具链层结构标记（markers.mm3；Name 子串包含）：

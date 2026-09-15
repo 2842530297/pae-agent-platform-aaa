@@ -1148,8 +1148,28 @@ function glm52Type(i) { // 1-based：DSA×3 + 18×(SFA×3+DSA) + SFA×3
   if (i > 75) return 'SFA';
   return ((i - 4) % 4 === 3) ? 'DSA' : 'SFA';
 }
+function glm52AddMtp(rows, moeOp, ms, info, withArg) {
+  addKernel(rows, HEAD, G_NORM, ms, 8);
+  addKernel(rows, HEAD, G_IDX, ms + 30, 25);
+  addKernel(rows, HEAD, G_SFA, ms + 70, 70);
+  addKernel(rows, HEAD, G_ADD, ms + 160, 10);
+  addKernel(rows, HEAD, G_GATE, ms + 180, 20);
+  addKernel(rows, HEAD, moeOp, ms + 210, 50);
+  addKernel(rows, HEAD, G_QMM, ms + 280, 25);
+  if (withArg === false) {
+    info.mtp.push({ s: ms, argE: ms + 305 });
+    return ms + 305;
+  }
+  var argS = ms + 330;
+  addKernel(rows, HEAD, G_ARG, argS, 80);
+  info.mtp.push({ s: ms, argE: argS + 80 });
+  info.arg.push({ s: argS, d: 80, e: argS + 80 });
+  return argS + 80;
+}
 /** GLM5.2 合成：78 对窗 + Index 前处理 + 可选 MTP。DSA+FFN 用 AddRmsNorm+QuantMatmul 切对窗。
- *  nPass>1 时每个 chunk 78 层 + ArgMax + MTP；glueMtp 让 MTP 紧贴下一 chunk（复现并入下一 chunk）。 */
+ *  nPass>1 时每个 chunk 78 层 + ArgMax + MTP；glueMtp 让 MTP 紧贴下一 chunk（复现并入下一 chunk）。
+ *  skipPassPre：后续 chunk 无 Cast/Index；denseLead：前 3 层 FFN 未切开成单窗；
+ *  leadMtp：文件开头先写 MTP 层（复现 3+78=81）。 */
 function glm52FileRows(opts) {
   opts = opts || {};
   var nLayers = opts.nLayers == null ? 78 : opts.nLayers;
@@ -1157,6 +1177,9 @@ function glm52FileRows(opts) {
   var nPass = opts.nPass == null ? 1 : opts.nPass;
   var moeOp = opts.moeOp || G_MEGA;
   var glue = !!opts.glueMtp;
+  var skipPassPre = !!opts.skipPassPre;
+  var denseLead = !!opts.denseLead;
+  var nLead = opts.leadMtp == null ? 0 : opts.leadMtp;
   var rows = [HEAD.slice()];
   rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
   addKernel(rows, HEAD, DS_IDXCK, CAST_T - 400, 10);
@@ -1164,11 +1187,14 @@ function glm52FileRows(opts) {
   addKernel(rows, HEAD, G_CAST, CAST_T + 80, 50);
   var info = { minStart: FILL_T, index: CAST_T, arg: [], mtp: [] };
   var s = PRE0;
+  for (var lm = 0; lm < nLead; lm++) s = glm52AddMtp(rows, moeOp, s, info, false);
   for (var p = 0; p < nPass; p++) {
     if (p > 0) {
       s = s + (glue ? 50 : BIG_GAP);
-      addKernel(rows, HEAD, DS_IDX, s - 120, 40);
-      addKernel(rows, HEAD, G_CAST, s - 60, 50);
+      if (!skipPassPre) {
+        addKernel(rows, HEAD, DS_IDX, s - 120, 40);
+        addKernel(rows, HEAD, G_CAST, s - 60, 50);
+      }
     }
     for (var i = 1; i <= nLayers; i++) {
       var ty = glm52Type(i);
@@ -1179,9 +1205,14 @@ function glm52FileRows(opts) {
       if (ty === 'DSA') addKernel(rows, HEAD, G_IDX, s + 80, 40);
       addKernel(rows, HEAD, G_SFA, s + 160, 180);
       if (dsaFfn) {
-        addKernel(rows, HEAD, opts.fusedFfn ? 'AddRmsNormDynamicQuantV2AiCore' : G_FFNN, s + 400, 10);
-        addKernel(rows, HEAD, G_QMM, s + 520, 60);
-        s = s + 620;
+        if (denseLead) {
+          addKernel(rows, HEAD, G_ADD, s + 400, 10);
+          s = s + 430;
+        } else {
+          addKernel(rows, HEAD, opts.fusedFfn ? 'AddRmsNormDynamicQuantV2AiCore' : G_FFNN, s + 400, 10);
+          addKernel(rows, HEAD, G_QMM, s + 520, 60);
+          s = s + 620;
+        }
       } else {
         addKernel(rows, HEAD, G_ADD, s + 400, 10);
         addKernel(rows, HEAD, G_GATE, s + 430, 25);
@@ -1204,19 +1235,7 @@ function glm52FileRows(opts) {
       s = a1.e;
     }
     for (var m = 0; m < nMtp; m++) {
-      var ms = s + (glue ? 20 : 40);
-      addKernel(rows, HEAD, G_NORM, ms, 8);
-      addKernel(rows, HEAD, G_IDX, ms + 30, 25);
-      addKernel(rows, HEAD, G_SFA, ms + 70, 70);
-      addKernel(rows, HEAD, G_ADD, ms + 160, 10);
-      addKernel(rows, HEAD, G_GATE, ms + 180, 20);
-      addKernel(rows, HEAD, moeOp, ms + 210, 50);
-      addKernel(rows, HEAD, G_QMM, ms + 280, 25);
-      var argS = ms + 330;
-      addKernel(rows, HEAD, G_ARG, argS, 80);
-      info.mtp.push({ s: ms, argE: argS + 80 });
-      info.arg.push({ s: argS, d: 80, e: argS + 80 });
-      s = argS + 80;
+      s = glm52AddMtp(rows, moeOp, s + (glue ? 20 : 40), info);
     }
   }
   return { rows: rows, info: info };
@@ -1308,6 +1327,54 @@ sec('GLM5.2: 主 ArgMax 后 MTP×3 不并入下一 chunk（78+3≠81）', functi
   eq(recR.model && recR.model.id, 'GLM5.2', 'run 模态层数 78 仍命中（非 81）');
   eq(recR.layers, 78, 'run 总层数 78');
   eq(recR.confidence, 'exact', 'run exact');
+});
+
+sec('GLM5.2: 无 Cast/Index + 前 3 层 FFN 单窗，MTP 仍不并入下一 chunk', function () {
+  var f = glm52FileRows({ nPass: 2, mtp: 3, glueMtp: true, skipPassPre: true, denseLead: true });
+  var seg = parseGlm(f);
+  var rec = D.buildWhole({ key: 'g52dl', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'GLM5.2', '无前处理锚 + FFN 单窗仍命中 GLM5.2');
+  eq(rec.layers, 78, '78 层');
+  var modelNs = rec.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(modelNs[0], 78, 'chunk1 = 78');
+  eq(modelNs[1], 78, 'chunk2 = 78（DSA+FFN 单窗被识别为下一主 chunk）');
+  eq(rec.layerRefs[0].kind, 'single', '层1 FFN 未切开 = 单窗');
+  var recR = D.buildRun([{
+    key: 'g52dlr', dir: 'd', pp: 0, rn: 0, dp: 0, tp: 0, dcp: 0, ep: 0, seg: seg
+  }], MODELS, SEM);
+  eq(recR.model && recR.model.id, 'GLM5.2', 'run 仍命中');
+  eq(recR.layers, 78, 'run 78 层');
+});
+
+sec('GLM5.2: 文件头 MTP×3 并入首 chunk（81 层）剥头后命中', function () {
+  function glm52Units() {
+    return Array.from({ length: 78 }, function (_, i) {
+      var g = i + 1, dsa = glm52Type(g) === 'DSA';
+      return {
+        kind: 'pair',
+        w0: dsa ? { dsa: true, sfa: true } : { sfa: true },
+        w1: g <= 3 ? { ffn: true } : { moe: true }
+      };
+    });
+  }
+  var mtpU = { kind: 'pair', w0: { dsa: true, sfa: true }, w1: { moe: true } };
+  var head81 = [mtpU, mtpU, mtpU].concat(glm52Units());
+  var mmH = D.matchModel(head81, MODELS);
+  eq(mmH.model && mmH.model.id, 'GLM5.2', '81=MTP×3+78 剥头命中 GLM5.2');
+  eq(mmH.layers, 78, '剥头后层数 78');
+  eq(mmH.skipHead, 3, 'skipHead=3');
+  var tail81 = glm52Units().concat([mtpU, mtpU, mtpU]);
+  var mmT = D.matchModel(tail81, MODELS);
+  eq(mmT.model && mmT.model.id, 'GLM5.2', '81=78+MTP×3 剥尾命中 GLM5.2');
+  eq(mmT.skipTail, 3, 'skipTail=3');
+
+  var f = glm52FileRows({ mtp: 0, leadMtp: 3 });
+  var rec = D.buildWhole({ key: 'g52lead', dir: 'd', seg: parseGlm(f) }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'GLM5.2', '文件头 MTP×3 整模型仍命中');
+  eq(rec.layers, 78, '78 层（剥头）');
+  eq(rec.layerRefs.length, 78, 'layerRefs 78（不含文件头 MTP）');
+  eq(rec.confidence, 'exact', 'exact');
 });
 
 sec('GLM5.2: DispatchFFNCombine 形态 + 融合 AddRmsNorm/DynamicQuantV2 + 周期不符拒配', function () {

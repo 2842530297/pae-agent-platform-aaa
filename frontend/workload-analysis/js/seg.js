@@ -497,10 +497,11 @@ function () {
     }
     var lastArgE = null;
     function isFfnPair() { return (ffnHint || ffnSplit) && !moeHint; }
-    /** 新封层窗：MTP 标 spec + 首窗 brk；DSA+FFN（无 MoE）= 下一主 chunk 层1。 */
-    function stampNew(from, wasMoe, wasFfn) {
+    /** 新封层窗：MTP 标 spec + 首窗 brk。ArgMax 后仅 MoE 层算投机；
+     *  无 MoE 的层（DSA+FFN 对窗或未切开的单窗）= 下一主 chunk。 */
+    function stampNew(from, wasMoe) {
       if (from >= wins.length) return;
-      if (afterMain && wasFfn && !wasMoe) {
+      if (afterMain && !wasMoe) {
         if (from > specFrom) {
           specStep++;
           markSpecRange(specFrom, from, specStep, null);
@@ -546,7 +547,7 @@ function () {
         pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', wasFfn);
       }
       pend = null; anb1 = null; moeHint = false; ffnHint = false; ffnSplit = false;
-      stampNew(from, wasMoe, wasFfn);
+      stampNew(from, wasMoe);
     }
     function onArgMax(ev) {
       if (pend || anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);

@@ -1531,6 +1531,7 @@ sec('dataset: PP 前缀分片 — GLM5.1 单卡 20 层（PP4 前 1/4）', functi
 var Q_GEMMA = 'aclnnGemmaRmsNorm_GemmaRmsNormAiCore_GemmaRmsNorm';
 var Q_ANB = 'aclnnAddRmsNormBias_AddRmsNormBiasAiCore_AddRmsNormBias';
 var Q_FIA = 'aclnnFusedInferAttentionScore_FusedInferAttentionScoreAiCore_FusedInferAttentionScore';
+var Q_PFA = 'aclnnPromptFlashAttention_PromptFlashAttentionAiCore_PromptFlashAttention';
 var Q_GDN = 'aclnnGdnUpdate_GdnUpdateAiCore_GdnUpdate';
 var Q_CHUNK = 'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRuleAiCore_ChunkGatedDeltaRule';
 var Q_CONV = 'aclnnCausalConv1D_CausalConv1DAiCore_CausalConv1D';
@@ -1556,12 +1557,14 @@ var Q_STEP = 800; // 层距
  *  ArgMaxV2 断链）+ 裸 ArgMax。
  *  前处理锚 = IndexAiCore_Index + _compute_slot_mapping_kernel（与 Cast 同起点，
  *  前处理耗时口径不变）。
- *  opts: { nLayers, noArg, ffn, tail, mtp, nPass, glueMtp }——ffn: 'dense'（默认）|
+ *  opts: { nLayers, noArg, ffn, tail, mtp, nPass, glueMtp, noIndex, faOp,
+ *  passPhase, passScale }——ffn: 'dense'（默认）|
  *  'moe' | 'moeOld'。tail: true → 末层后补 final norm + lm_head。
  *  mtp: n → 主 ArgMax 后 n 步投机。moe = FA+MoE（逐步 ArgMax）；dense = 27B
  *  FA+FFN（QuantMatmul/split_qkv_rmsnorm_mrope/FIA + QuantBatchMatmul/SwiGlu，
  *  无逐步 ArgMax）。nPass>1 时每个 chunk 48 层；glueMtp 让投机贴下一 chunk 的
- *  Index+slot_mapping（复现并入下一 chunk）。 */
+ *  Index+slot_mapping（复现并入下一 chunk）。noIndex：仅 slot_mapping 切 chunk。
+ *  faOp：GQA 算子名（默认 FIA）。passPhase/passScale：各 chunk 相位证据与时长缩放。 */
 function qwenFileRows(opts) {
   opts = opts || {};
   var nLayers = opts.nLayers == null ? 48 : opts.nLayers;
@@ -1572,7 +1575,7 @@ function qwenFileRows(opts) {
   var rows = [HEAD.slice()];
   rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
   rows.push(rowAt(HEAD, { 'Name': G_CAST, 'Start Time(us)': CAST_T, 'Duration(us)': 50 }));
-  addKernel(rows, HEAD, DS_IDX, CAST_T, 40);
+  if (!opts.noIndex) addKernel(rows, HEAD, DS_IDX, CAST_T, 40);
   addKernel(rows, HEAD, Q_SLOT, CAST_T + 50, 20);
   var info = { cast: CAST_T, index: CAST_T, minStart: FILL_T, arg: [], mtp: [] };
   var opA = ffn === 'moe' ? Q_GATE : ffn === 'moeOld' ? Q_DISP2 : Q_SWI;
@@ -1580,32 +1583,37 @@ function qwenFileRows(opts) {
   var s0 = PRE0;
   var cursor = PRE0;
   for (var p = 0; p < nPass; p++) {
+    var scale = (opts.passScale && opts.passScale[p] != null) ? opts.passScale[p] : 1;
+    var phaseP = (opts.passPhase && opts.passPhase[p]) || opts.phase;
+    var faOp = opts.faOp || Q_FIA;
+    var sc = function (us) { return Math.max(1, Math.round(us * scale)); };
+    var step = sc(Q_STEP);
     if (p > 0 && !opts.slotThenMtp) {
       s0 = cursor + (glue ? 80 : BIG_GAP);
-      addKernel(rows, HEAD, DS_IDX, s0 - 60, 20);
+      if (!opts.noIndex) addKernel(rows, HEAD, DS_IDX, s0 - 60, 20);
       addKernel(rows, HEAD, Q_SLOT, s0 - 30, 15);
     } else if (p > 0) {
       s0 = cursor + (glue ? 80 : BIG_GAP);
     }
     for (var i = 1; i <= nLayers; i++) {
-      var s = s0 + (i - 1) * Q_STEP;
-      if (i === 1) addKernel(rows, HEAD, Q_GEMMA, s, 8);
-      else addKernel(rows, HEAD, Q_ANB, s, 10);
+      var s = s0 + (i - 1) * step;
+      if (i === 1) addKernel(rows, HEAD, Q_GEMMA, s, sc(8));
+      else addKernel(rows, HEAD, Q_ANB, s, sc(10));
       if (i % 4 === 0 && !opts.noFa) { // FA 层：GQA（窗内含 FusedInferAttentionScore）
-        addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + 100, 30);
-        addKernel(rows, HEAD, Q_FIA, s + 150, 80);
-        addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + 260, 50);
+        addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + sc(100), sc(30));
+        addKernel(rows, HEAD, faOp, s + sc(150), sc(80));
+        addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + sc(260), sc(50));
       } else {          // LA 层：GDN（CausalConv1D + ChunkGateDelta；phase 指定时换相位证据）
-        var gdn = opts.phase === 'prefill' ? Q_GDN_CHUNK : opts.phase === 'decode' ? Q_GDN_RECUR : Q_CHUNK;
-        addKernel(rows, HEAD, Q_CONV, s + 80, 20);
-        addKernel(rows, HEAD, gdn, s + 100, 40);
-        addKernel(rows, HEAD, gdn, s + 200, 60);
+        var gdn = phaseP === 'prefill' ? Q_GDN_CHUNK : phaseP === 'decode' ? Q_GDN_RECUR : Q_CHUNK;
+        addKernel(rows, HEAD, Q_CONV, s + sc(80), sc(20));
+        addKernel(rows, HEAD, gdn, s + sc(100), sc(40));
+        addKernel(rows, HEAD, gdn, s + sc(200), sc(60));
       }
-      addKernel(rows, HEAD, Q_ANB, s + 400, 10); // 注意模块终 → 后半模块起
-      addKernel(rows, HEAD, opA, s + 450, 60);
-      addKernel(rows, HEAD, opB, s + 520, 70);
+      addKernel(rows, HEAD, Q_ANB, s + sc(400), sc(10)); // 注意模块终 → 后半模块起
+      addKernel(rows, HEAD, opA, s + sc(450), sc(60));
+      addKernel(rows, HEAD, opB, s + sc(520), sc(70));
     }
-    var lastE = s0 + (nLayers - 1) * Q_STEP + 590;
+    var lastE = s0 + (nLayers - 1) * step + sc(590);
     if (p === 0) info.lastE = lastE;
     if (opts.tail) {
       addKernel(rows, HEAD, Q_ANB, lastE + 20, 10);
@@ -2177,6 +2185,61 @@ sec('Qwen3.5-35B: MTP 投机步（FA+MoE · 前/后处理）识别与组装', fu
   ok(primWs.every(function (w) { return !w.spec; }), '模型窗无 spec');
 });
 
+sec('Qwen3.5-35B: 10×(3×(GDN+MoE)+1×(GQA+MoE))、slot_mapping 切 Prefill/Decode', function () {
+  var m35 = null;
+  MODELS.forEach(function (m) { if (m.id === 'Qwen3.5-35B') m35 = m; });
+  ok(m35 && m35.preIndex && m35.moeFFN && m35.layers === 40, '35B 声明 40 层 MoE + preIndex');
+  var exp = models.expandModel(m35);
+  eq([exp[1].type, exp[2].type, exp[3].type, exp[4].type], ['LA', 'LA', 'LA', 'FA'],
+     '周期 3×GDN + 1×GQA');
+  eq([exp[37].type, exp[38].type, exp[39].type, exp[40].type], ['LA', 'LA', 'LA', 'FA'],
+     '第 10 周期仍 3 LA + 1 FA');
+  var nLa = 0, nFa = 0;
+  for (var li = 1; li <= 40; li++) exp[li].type === 'LA' ? nLa++ : nFa++;
+  eq([nLa, nFa], [30, 10], 'LA×30 + FA×10 = 40');
+  ok(S.isQwenFaName(Q_FIA, SEM), 'GQA = FusedInferAttentionScore');
+  ok(!S.isQwenFaName(Q_PFA, SEM) && !S.isQwenFaName('PagedAttentionAiCore_PagedAttention', SEM),
+     'PromptFlashAttention / PagedAttention 不判 GQA 层型');
+  ok(!S.isQwenFaName(Q_CHUNK, SEM), 'GDN 不算 GQA');
+
+  // 仅 slot_mapping（无 Index）切开两个 Prefill chunk，各 40 层
+  var fSlot = qwenFileRows({ nLayers: 40, ffn: 'moe', nPass: 2, noIndex: true, noArg: true });
+  var sSlot = parseQwen(fSlot);
+  var recSlot = D.buildWhole({ key: 'q35slot', dir: 'd', seg: sSlot }, MODELS, SEM);
+  eq(recSlot.model && recSlot.model.id, 'Qwen3.5-35B', '无 Index、仅 slot_mapping 仍命中 35B');
+  var nsSlot = recSlot.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsSlot.length >= 2, true, '至少 2 个主 chunk — ' + nsSlot.join(','));
+  eq(nsSlot[0], 40, 'chunk1 = 40');
+  eq(nsSlot[1], 40, 'chunk2 = 40（slot_mapping 切开下一 Prefill）');
+
+  // Prefill（长）+ Decode（短，层窗同量级）：不得当采样；时长把短侧标 Decode
+  var fMix = qwenFileRows({
+    nLayers: 40, ffn: 'moe', nPass: 2, noArg: true,
+    passPhase: ['prefill', 'prefill'], // 短侧故意带 Chunk* 名，靠时长改 Decode
+    passScale: [1, 0.05]
+  });
+  var sMix = parseQwen(fMix);
+  var modelP = sMix.passes.filter(function (p) { return !p.sampling && !p.mtp; });
+  eq(modelP.length, 2, 'Prefill+Decode 都是主模型 chunk（短 Decode 不当采样）');
+  eq(modelP[0].phase, 'prefill', '长 chunk = Prefill');
+  eq(modelP[1].phase, 'decode', '短 chunk = Decode（前处理+主模型+后处理 ≪ Prefill）');
+  var recMix = D.buildWhole({ key: 'q35pd', dir: 'd', seg: sMix }, MODELS, SEM);
+  eq(recMix.model && recMix.model.id, 'Qwen3.5-35B', 'Prefill+Decode 仍命中 35B');
+  eq(recMix.layers, 40, '按主 chunk 40 层识别');
+  var recPh = recMix.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.phase; });
+  eq(recPh[0], 'prefill', '组装投递 Prefill');
+  eq(recPh[1], 'decode', '组装投递 Decode');
+
+  // refinePhaseByDuration 单测：长短比为 20 → 短 Decode
+  var fake = [{ d: 20000, sampling: false }, { d: 800, sampling: false }, { d: 50, sampling: true }];
+  S.refinePhaseByDuration(fake, 5);
+  eq(fake[0].phase, 'prefill', '长侧未标注 → prefill');
+  eq(fake[1].phase, 'decode', '短侧 → decode');
+  eq(fake[2].phase, undefined, '采样 chunk 不参与');
+});
+
 sec('seg: chunk 相位（Prefill/Decode）算子名证据判定与 phaseHints 配置', function () {
   // phaseHints 配置源（models.js SEMANTICS）
   ok(SEM.phaseHints && SEM.phaseHints.prefill.indexOf('ChunkGatedDeltaRule') >= 0 &&
@@ -2268,6 +2331,7 @@ sec('Qwen3.5: 48 层 Dense/MoE 同层数判别 + 模型库展开（35B/122B/397B
   ok(m35.unitForm === 'pair' && m122.unitForm === 'pair' && m397.unitForm === 'pair',
      'unitForm=pair 声明');
   ok(m35.moeFFN && m122.moeFFN && m397.moeFFN, 'moeFFN 声明（UI 显示 MoE 阶段 + 匹配证据校验）');
+  ok(m35.preIndex && m122.preIndex && m397.preIndex, 'preIndex（前处理 Index~Gemma，chunk 起 slot_mapping）');
   ok(!m35.denseFFN && !m122.denseFFN && !m397.denseFFN, '非 Dense 声明');
   ok(m27.denseFFN && !m27.moeFFN, '27B 仍为 denseFFN（互斥）');
   ok(m35.typeHints.MoE.indexOf('MoeGatingTopK') >= 0 && m35.typeHints.MoE.indexOf('MoeTokenUnpermute') >= 0,

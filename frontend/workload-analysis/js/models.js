@@ -408,8 +408,11 @@
        *   Decode 主模型 chunk 耗时 ≪ Prefill，但层窗数与 Prefill 同量级 → 不得当采样。 */
       samplingPassFrac: 0.5,
       /* phaseDurRatio — Prefill/Decode 时长兜底：主模型 chunk 最长/最短 ≥ 此倍数
-       *   （Decode 前处理+主模型+后处理明显短于 Prefill）→ 短侧 Decode、未标注长侧 Prefill。 */
+       *   （Decode 前处理+主模型+投机明显短于 Prefill）→ 短侧 Decode、未标注长侧 Prefill。 */
       phaseDurRatio: 5,
+      /* decodeShapeDimMax — Decode 算子 Input Shapes 第一维上限（token 维，三族共用）。
+       *   主模型段中位数 ≤ 此值 → Decode；同文件大/小维差 ≥8× 时短侧 Decode。 */
+      decodeShapeDimMax: 16,
       /* ppStages — PP 前缀分片匹配的级数候选（dataset.ppPrefixMatch）：单卡 whole
        *   实测层数 L ∈ [floor(layers/s), ceil(layers/s)] 且单位形态为该模型前 L 层
        *   → 命中整模型（s 取首个命中级数，记录推断 PP≥s）。覆盖 1/2、1/3、1/4、
@@ -430,7 +433,10 @@
      *   1) 算子名证据（phaseHints）：prefill 命中 → 'prefill'（chunked prefill 可混
      *      decode 算子，取 prefill 优先）；否则 decode 证据 → 'decode'；皆无暂不标。
      *   2) `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点。
-     *   3) 时长兜底：Decode 前处理+主模型+后处理明显短于 Prefill（最长/最短 ≥
+     *      Prefill/Decode 含主模型 + 投机推理，投机不单独成组。
+     *   3) Input Shapes 第一维：Decode 通常很小（≤ decodeShapeDimMax）；同文件
+     *      大/小维差明显时短侧 Decode（三族共用）。
+     *   4) 时长兜底：Decode 前处理+主模型+投机明显短于 Prefill（最长/最短 ≥
      *      splitProfile.phaseDurRatio）→ 短侧 Decode，未标注长侧 Prefill。
      * Qwen3.5 实测（35B, 20260903）：prefill chunk = GDN 分块扫描 ChunkGatedDeltaRule+
      * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode chunk = RecurrentGatedDeltaRule

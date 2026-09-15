@@ -399,7 +399,9 @@ Recurrent×30，混合迭代归 Prefill）。
   结构更新后，旧缓存数据集无需重新导入即按新结构渲染类型标注/架构图/模块汇总条）；
 - **引擎版本戳 + 打开时自动迁移**：解析/组装语义升级（如 Qwen 模型尾窗剔除、chunk 相位
   证据扩充、GLM A3 链识别、退化 whole schema 补全、单卡 PP 分片识别、MiniMax-M3 链
-  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 17：
+  识别、DeepSeek-V4 结构口径、GLM5.2 结构口径）会 bump `dataset.ENGINE_VER`（当前 18：
+  Prefill/Decode 含主模型+投机推理，左树不再把 MTP 与 Prefill 平级成组；Decode 另按
+  Input Shapes 第一维小（token 维）判定，三族共用；17 =
   Qwen3.5-35B 按 10×(3×(GDN+MoE)+1×(GQA+MoE)) 识别；slot_mapping 单独即切下一 Prefill
   chunk / Decode；Decode 耗时短但层数同 Prefill 不得当采样；16 =
   Prefill 中 Index+slot 在 MTP 之前时投机不并入下一 chunk；Qwen GDN 优先于 MiniMax，
@@ -643,6 +645,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 | B29 | 跨族 chunk 起点：`aclnnIndex_IndexAiCore_Index` 后的 `_compute_slot_mapping_kernel` 对随后首窗打 brk（GLM/Qwen/hc/mm3 共用），投机段不得并入下一 chunk；GLM 不再用 Cast 结束 MTP（Cast 常夹在 ArgMax 与投机之间，会把 MTP 算进下一 chunk → 81 层无法识别）；Cast/Index/slot 仍作 GLM decode 过切合并锚。ENGINE_VER bump → 15 | test.js 引擎断言（GLM5.2 Index+slot 硬断 + ArgMax 后夹 Cast 仍 78 层；Qwen3.5-27B 投机 FA+FFN 不并入下一 chunk） |
 | B30 | Prefill 投机粘连：Index+slot 出现在 MTP 之前时保持 afterMain，投机标 spec 后再硬断下一主 chunk（78+3≠81）；Qwen3.5-27B 的 `split_qkv_rmsnorm_mrope` 不再命中 MiniMax SA（GDN 优先于 mm3），避免被切成约 61 层未知。左树 Prefill/Decode 子项统一为 `Chunk k/n`。ENGINE_VER bump → 16 | test.js（GLM slotThenMtp 仍 78；Qwen mrope 仍 qwen/48）+ accept-smoke Chunk k/n 标签 |
 | B31 | Qwen3.5-35B：结构 10×(3×(GDN+MoE)+1×(GQA+MoE))=40 层；`_compute_slot_mapping_kernel` 单独即切下一 Prefill chunk 或 Decode；Decode 层窗数与 Prefill 同量级不得因耗时短被标采样；Prefill/Decode = 算子名（Chunk* 优先 / Recurrent*）+ 时长兜底（Decode 前处理+主模型+后处理明显短于 Prefill）；GQA = FusedInferAttentionScore（Prefill/Decode 同算子）。ENGINE_VER bump → 17 | test.js（35B 周期展开 / FIA 为 GQA / 无 Index 双 Prefill 各 40 层 / Prefill+短 Decode 相位与不当采样） |
+| B32 | Prefill/Decode 含主模型+投机推理：全 spec 的 MTP 并入上一主 chunk，左树挂在所属 Chunk 下（不再与 Prefill 平级「投机推理」组）；切界仍是 `_compute_slot_mapping_kernel`。Decode 另按 Input Shapes 第一维小（≤16 或同文件大/小维差 ≥8×）判定，三族共用；时长兜底仍覆盖含投机后的 Prefill ≫ Decode。ENGINE_VER bump → 18 | test.js（GLM/Qwen/DeepSeek MTP 并入主 chunk；形状首维 Prefill/Decode）+ accept-smoke 树标签仍见 MTP 步、DSV 1 个主 chunk |
 | C1 | 重启秒开（缓存结构树）→ 懒解析算子 | 浏览器手动 |
 | C2 | A2 全流程、prof_0728 退化视图（noMarkers）不崩 | test.js real 数据 + 浏览器手动 |
 | C3 | 删除级联、配额提示 | store.js 单测 + 手动 |

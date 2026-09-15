@@ -1432,8 +1432,7 @@ async function main() {
       'ratio 列两族单色：aic 族暖橙格 ≥1 & aiv 族冷青格 ≥1（看 cube/vector 利用率）', U);
     ok(U && U.tintN === 2, 'ratio 表头同族淡染恰两种颜色', U);
     ok(U && U.top >= 1, '行内占比最高格实底加亮（td.ut.top ≥1）', U.top);
-    ok(U && U.legend.indexOf('cube') >= 0 && U.legend.indexOf('vector') >= 0,
-      '统计表 ratio 图例说明显示（cube/vector 口径）', U.legend);
+    ok(U && !U.legend, '统计表不再展示利用率 ratio 颜色说明', U);
 
     console.log('== 场景：旧缓存数据集（过时模型快照 → mount 重链当前模型库）==');
     const S = w.stale;
@@ -1534,9 +1533,9 @@ async function main() {
       'GLM A3 分片架构元信息：单卡 PP 分片（前 20/78 层）', GS && GS.dom.archMeta);
     ok(GS && GS.dom.archNote.indexOf('淡格 = 本卡未覆盖层') >= 0,
       'GLM A3 分片架构注记：淡格说明（本卡未覆盖 58 层）', GS && GS.dom.archNote);
-    ok(GS && GS.dom.summText.indexOf('exact（分片推断）') >= 0 && GS.dom.summText.indexOf('PP 分片') >= 0
+    ok(GS && GS.dom.summText.indexOf('已匹配（分片推断）') >= 0 && GS.dom.summText.indexOf('PP 分片') >= 0
       && GS.dom.summText.indexOf('前 20/78 层') >= 0,
-      'GLM A3 分片摘要条：exact（分片推断）+ PP 分片 KV（单卡前 20/78 层）', GS && GS.dom.summText);
+      'GLM A3 分片摘要条：已匹配（分片推断）+ PP 分片 KV（单卡前 20/78 层）', GS && GS.dom.summText);
     ok(GS && GS.dom.archTitle1.indexOf('点击定位') >= 0 && GS.dom.archTitle21.indexOf('本卡未覆盖') >= 0,
       'GLM A3 分片架构格 tooltip：层1 可点击定位 / 层21 本卡未覆盖',
       { t1: GS && GS.dom.archTitle1, t21: GS && GS.dom.archTitle21 });
@@ -1692,8 +1691,8 @@ async function main() {
     ok(QR && QR.dom.bandAfterCard.indexOf('tp1·ep1·rank1') >= 0
       && QR.dom.bandAfterCard.indexOf('整份文件') >= 0,
       '点 tp1 副本卡行 → 条带/统计切到该卡（按需解析占位由 main.ensure 补）', QR && QR.dom.bandAfterCard);
-    ok(QR && QR.dom.summText.indexOf('4 卡并行 run（无 PP 切分）') >= 0,
-      '摘要形态：4 卡并行 run（无 PP 切分）——未做 PP 切分不用 PP 字样', QR && QR.dom.summText);
+    ok(QR && QR.dom.summText.indexOf('4 卡并行（无 PP 切分）') >= 0,
+      '摘要形态：4 卡并行（无 PP 切分）——未做 PP 切分不用 PP 字样', QR && QR.dom.summText);
     ok(QR && QR.dom.modText.indexOf('MoE 阶段') >= 0 && QR.dom.modText.indexOf('FFN 阶段') < 0,
       'Qwen run 模块汇总条：MoE 阶段 chip（35B 为 MoE 模型）', QR && QR.dom.modText);
     ok(QR && QR.dom.legend.indexOf('LA 线性注意层') >= 0 && QR.dom.legend.indexOf('FA 全注意层') >= 0
@@ -1773,15 +1772,15 @@ async function main() {
     ok(MS && MS.dom.l29.indexOf('层 29') >= 0 && MS.dom.hasL28 === false,
        'MiniMax 末段分片结构树：层 29 起全局层号（无层 28）',
        { l29: MS && MS.dom.l29, has28: MS && MS.dom.hasL28 });
-    ok(MS && MS.dom.summText.indexOf('exact（分片推断）') >= 0 && MS.dom.summText.indexOf('后 32/60 层') >= 0,
-       'MiniMax 末段分片摘要条：exact（分片推断）+ 后 32/60 层', MS && MS.dom.summText);
+    ok(MS && MS.dom.summText.indexOf('已匹配（分片推断）') >= 0 && MS.dom.summText.indexOf('后 32/60 层') >= 0,
+       'MiniMax 末段分片摘要条：已匹配（分片推断）+ 后 32/60 层', MS && MS.dom.summText);
 
     console.log('== 场景：DeepSeek-V4-Flash 层型证据（typed 86 窗 + Index 锚 + MTP×2 + MoE 形态）==');
     const V = w.dsv;
     ok(!!V && V.rec.model === 'DeepSeek-V4-Flash' && V.rec.conf === 'exact' && V.rec.form === 'whole',
        'DSV 装配完成：exact DeepSeek-V4-Flash（Indexer/Compressor 层型证据对窗）', V && V.rec);
-    ok(V && V.rec.layers === 43 && V.rec.nWin === 90 && V.rec.nPass === 2 && V.rec.primaryIdx === 0,
-       'DSV 结构：43 层 / 90 窗（86 层型对 + 4 投机短窗）/ 主 chunk + 投机 chunk', V && V.rec);
+    ok(V && V.rec.layers === 43 && V.rec.nWin === 90 && V.rec.nPass === 1 && V.rec.primaryIdx === 0,
+       'DSV 结构：43 层 / 90 窗（86 层型对 + 4 投机短窗）/ MTP 并入主 chunk', V && V.rec);
     ok(V && Math.abs(V.rec.modelStartUs - 2200) < 1e-6 && Math.abs(V.rec.preUs - 1700) < 1e-6,
        'DSV 前处理：主模型起 = Index 锚 2200µs / 前处理 1700µs（IndexCheck 干扰不误判，非 Cast 回退 1900）',
        V && { ms: V.rec.modelStartUs, pre: V.rec.preUs });
@@ -1791,9 +1790,9 @@ async function main() {
        'DSV 摘要：MTP×2（结构口径，不计层）/ 投机 5 次（ArgMax 口径）/ ArgMax 共 6 / 无警告',
        V && V.rec);
     ok(V && V.rec.moeForm === 'MegaMoE', 'DSV MoE 形态：MegaMoE（众数）', V && V.rec.moeForm);
-    ok(V && V.rec.passInfo.length === 2 && V.rec.passInfo[1].mtp === true
-       && V.rec.passInfo[1].sampling === true && V.rec.passInfo[1].specStep === 2,
-       'DSV 投机 chunk：全 spec chunk 标 mtp/sampling/specStep=2（hc chunk 级门槛）', V && V.rec.passInfo);
+    ok(V && V.rec.passInfo.length === 1 && !V.rec.passInfo[0].mtp
+       && !V.rec.passInfo[0].sampling,
+       'DSV MTP 并入主 chunk，不单独成采样组', V && V.rec.passInfo);
     ok(V && JSON.stringify(V.rec.specSteps) === JSON.stringify([
          { step: 1, preUs: 4400, faUs: 300, moeUs: 300, postUs: 0 },
          { step: 2, preUs: 0, faUs: 300, moeUs: 300, postUs: 600 }]),

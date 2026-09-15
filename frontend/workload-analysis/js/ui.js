@@ -325,10 +325,13 @@ function () {
   function passIsMtp(p, seg) {
     if (p && p.mtp) return true;
     if (!p || !seg || p.winLo == null) return false;
+    var n = 0, nSpec = 0;
     for (var i = p.winLo; i <= p.winHi; i++) {
-      if (seg.windows[i] && seg.windows[i].spec) return true;
+      if (!seg.windows[i]) continue;
+      n++;
+      if (seg.windows[i].spec) nSpec++;
     }
-    return false;
+    return n > 0 && nSpec === n;
   }
   /** MTP 投机步树节点：前处理 / FA 全注意 / MoE / 后处理。
    * 一个 chunk 可含多步（hc：主 ArgMax 后整段投机突发常为独立一个 chunk；Qwen：一步一个 chunk）——
@@ -573,7 +576,7 @@ function () {
       else if (s.specCount != null) kv(bar, '投机推理', s.specCount + ' 次');
       // 退化 whole（无层标记）记录 passes 为空集合（老缓存可能缺字段——判空防崩）
       var ps = rec.passes || [];
-      kv(bar, '主 chunk', String(ps.length ? (rec.primaryIdx + 1) : 0) + '/' + ps.length);
+      kv(bar, '主 Chunk', String(ps.length ? (rec.primaryIdx + 1) : 0) + '/' + ps.length);
     } else {
       var s2 = rec.summary || {};
       kv(bar, 'Stage', String(s2.nStage || 0));
@@ -735,10 +738,14 @@ function () {
     // 一次自回归解码迭代（标 Decode k）；采样 chunk 与未标注相位 chunk 归「采样 / 未标注」组。
     // 全部 chunk 都无相位（旧配置/未知链）→ 保持平铺「chunk N」不动。
     var per = [];
-    var phSeq = phaseSeqOf(seg.passes);   // 相位内编号（Prefill/Decode 各自 1 起）
-    var nPhased = 0;
+    var phSeq = phaseSeqOf(seg.passes);
+    var nPhased = 0, nPreTot = 0, nDecTot = 0;
     for (var qi = 0; qi < seg.passes.length; qi++) {
-      if (!seg.passes[qi].sampling && seg.passes[qi].phase) nPhased++;
+      var pq = seg.passes[qi];
+      if (pq.sampling || passIsMtp(pq, seg)) continue;
+      if (pq.phase) nPhased++;
+      if (pq.phase === 'prefill') nPreTot++;
+      if (pq.phase === 'decode') nDecTot++;
     }
     var bPre = [], bDec = [], bRest = [], bMtp = [];
     var cPre = 0, cDec = 0;
@@ -750,9 +757,9 @@ function () {
       var isPrimary = rmeta && rmeta.isPrimary;
       var grp = (!p.sampling && nPhased) ? p.phase : null; // 分组桶（无相位 chunk → rest）
       var phN = grp === 'prefill' ? ++cPre : (grp === 'decode' ? ++cDec : 0);
+      var phTot = grp === 'prefill' ? nPreTot : (grp === 'decode' ? nDecTot : 0);
       var label = nPhased
-        ? (grp === 'prefill' ? 'Chunk ' + phN : grp === 'decode' ? 'Decode ' + phN
-            : 'chunk ' + (pi + 1))
+        ? (phN ? ('Chunk ' + phN + '/' + phTot) : 'chunk ' + (pi + 1))
           + (p.sampling ? ' · 采样' : (isPrimary ? ' · 主模型' : ''))
         : 'chunk ' + (pi + 1) + (p.sampling ? ' · 采样' : (isPrimary ? ' · 主模型' : ''));
       var sub = p.sampling ? (p.nWin + ' 采样窗 · ' + U.fmtUs(p.d)) : (units.length + ' 层 · ' + U.fmtUs(p.d));
@@ -924,6 +931,12 @@ function () {
       if (seg && seg.mode === 'layered') {
         var mpis = modelPassIndexes(seg);
         var phSeq2 = phaseSeqOf(mpis.map(function (i2) { return seg.passes[i2]; }));
+        var nPre2 = 0, nDec2 = 0;
+        for (var kc = 0; kc < mpis.length; kc++) {
+          var phc = seg.passes[mpis[kc]].phase;
+          if (phc === 'prefill') nPre2++;
+          else if (phc === 'decode') nDec2++;
+        }
         // chunk 按相位分组（Prefill 组内标 Chunk k / Decode 组内标 Decode k；与 whole
         // chunk 序列同规则）；全部无相位 → 平铺 chunk N（旧配置零改动）
         var kPre = [], kDec = [], kRest = [];
@@ -934,11 +947,11 @@ function () {
           var units = unitsOf(ws);
           var grp2 = p.phase || null;
           var kNode = {
-            label: grp2 === 'prefill' ? ('Chunk ' + phSeq2[k])
-              : grp2 === 'decode' ? ('Decode ' + phSeq2[k])
+            label: grp2 === 'prefill' ? ('Chunk ' + phSeq2[k] + '/' + nPre2)
+              : grp2 === 'decode' ? ('Chunk ' + phSeq2[k] + '/' + nDec2)
               : 'chunk ' + (k + 1),
             sub: units.length + ' 层 · ' + U.fmtUs(p.d) +
-              ' · chunk ' + (k + 1) + '/' + mpis.length,
+              ' · Chunk ' + (k + 1) + '/' + mpis.length,
             closed: k > 0, // 只展开该 stage 首 chunk 的层叶子
             sel: { rk: st.repKey, kind: 'pass', passIdx: pi, st: st.pp, chunkK: k + 1 },
             children: []

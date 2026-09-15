@@ -66,8 +66,11 @@ function () {
    *      split_qkv_rmsnorm_mrope）不并入下一 chunk；
    *  15 = 跨族 chunk 起点：Index 后 _compute_slot_mapping_kernel 对随后首窗打 brk
    *      （GLM/Qwen/hc/mm3 共用）；GLM 不再用 Cast 结束 MTP（Cast 夹在 ArgMax 与
-   *      投机之间会把 MTP 并进下一 chunk，81 层无法识别）。 */
-  var ENGINE_VER = 15;
+   *      投机之间会把 MTP 并进下一 chunk，81 层无法识别）；
+   *  16 = Prefill 投机粘连：Index+slot 在 MTP 之前时保持 afterMain，投机标 spec 后
+   *      再硬断主 chunk（否则 78+3=81）；Qwen GDN 优先于 MiniMax（mrope ≠ rope），
+   *      避免 27B 被 mm3 切成约 61 层未知。 */
+  var ENGINE_VER = 16;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {

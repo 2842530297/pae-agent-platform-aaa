@@ -171,7 +171,7 @@ const SCEN = String.raw`
     };
   }
   function mountRun(id) {
-    // pp0: 3 遍 × 22 半窗 → 11 层；pp1: 3 遍 × 64 半窗 → 32 层；Σ = 43 exact
+    // pp0: 3 chunk × 22 半窗 → 11 层；pp1: 3 chunk × 64 半窗 → 32 层；Σ = 43 exact
     function rankSeg(text) { return PA.parse.parseText(text, 'r').seg; }
     var r0 = [];
     var pre0 = 4000;
@@ -300,8 +300,8 @@ const SCEN = String.raw`
     var rows = [];
     addKernel(rows, 'RooflineFillOp', 100, 20);           // 首行 → minStart=100
     var base = 4000;
-    addKernel(rows, 'GeScalar_CastAiCore_Cast', base - 600, 50); // 遍起点 Cast
-    addKernel(rows, NORM, base, 8);                       // 遍首额外 RmsNorm（→ L1 窗起）
+    addKernel(rows, 'GeScalar_CastAiCore_Cast', base - 600, 50); // chunk 起点 Cast
+    addKernel(rows, NORM, base, 8);                       // chunk 首额外 RmsNorm（→ L1 窗起）
     addKernel(rows, QBM3, base + 90, 30);
     addKernel(rows, SLICE, base + 180, 10);
     var s = base + 270, lastWinE = 0;
@@ -317,7 +317,7 @@ const SCEN = String.raw`
         addKernel(rows, QBM3, s + 940, 30);
         addKernel(rows, SWI, s + 1030, 700);
         addKernel(rows, QBM3, s + 1880, 30);
-        if (!last) addKernel(rows, ADD, s + 1970, 10);    // ANB#2（遍末层无）
+        if (!last) addKernel(rows, ADD, s + 1970, 10);    // ANB#2（chunk 末层无）
         addKernel(rows, QBM3, s + 1990, 20);              // 层间尾（末层兜底终点）
         addKernel(rows, SLICE, s + 2030, 10);
         lastWinE = s + (last ? 2040 : 1980);
@@ -343,8 +343,8 @@ const SCEN = String.raw`
     // GLM5.1 A3 工具链合成（双 AddRmsNormBias 层链；实测【GLM5.1】Prefill-PP4DP1TP8-A3
     // 双机）：每层 RmsNorm 起 → ANB#1（注意半层止）→ [MoE 提示] → ANB#2（层止）；
     // MM2 改名 MatMulCommon_MatMulV2（大写 M——A2 尾标记 'MatmulCommon…' 不命中）且
-    // 只在注意半层内；QBM3/Slice 层内多处不作边界；遍首额外 RmsNorm 吸收进 L1 窗
-    // （首个为准）；遍末层无 ANB#2 → 层间尾 QBM3/Slice 兜底封窗。
+    // 只在注意半层内；QBM3/Slice 层内多处不作边界；chunk 首额外 RmsNorm 吸收进 L1 窗
+    // （首个为准）；chunk 末层无 ANB#2 → 层间尾 QBM3/Slice 兜底封窗。
     var rows = glmA3Rows(78, 3);
     var text = csvOfNoUtil(rows);
     var full = PA.parse.parseFull(text, 'a0');
@@ -385,7 +385,7 @@ const SCEN = String.raw`
         bandAfter: bandAfter,
         passLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
           return e.textContent;
-        }).filter(function (t) { return /^(遍序列|Prefill|Decode|Chunk|chunk|遍 )/.test(t); })
+        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); })
       }
     };
   }
@@ -427,7 +427,7 @@ const SCEN = String.raw`
         hasL21: !!rowOf(21),
         passLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
           return e.textContent;
-        }).filter(function (t) { return /^(遍序列|Prefill|Decode|Chunk|chunk|遍 )/.test(t); })
+        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); })
       }
     };
   }
@@ -590,7 +590,7 @@ const SCEN = String.raw`
     // Qwen3.5 模块链合成：默认 27B Dense（12 周期 × [LA×3 + FA×1] = 48 层，每层注意+FFN
     // 对窗）；opts.moe → 122B MoE 变体（后半模块 MoeGatingTopK/MoeTokenUnpermute，同层数
     // 同周期，验证 48 层 Dense/MoE 证据判别）。尾接首个 ArgMax（主模型止）+ 投机草模型链
-    // （GemmaRmsNorm 起，ArgMaxV2 断链）= nLayers×2+2 窗 / 主遍 + 投机采样遍。
+    // （GemmaRmsNorm 起，ArgMaxV2 断链）= nLayers×2+2 窗 / 主 chunk + 投机采样 chunk。
     opts = opts || {};
     var nLayers = opts.nLayers || 48;
     var moe = !!opts.moe;
@@ -675,9 +675,9 @@ const SCEN = String.raw`
     };
   }
   function mountQwenRun(id) {
-    // Qwen3.5-35B 实测形态合成 run（4 卡 tp 副本单 stage）：每遍 40 层 MoE + 模型尾
-    // （final norm ANB + lm_head → 链末奇数模块）+ ArgMax；遍 1 prefill（Chunk 分块扫描）/
-    // 遍 2 decode（Recurrent 递归）→ chunk 标签 Prefill/Decode 相位化。
+    // Qwen3.5-35B 实测形态合成 run（4 卡 tp 副本单 stage）：每个 chunk 40 层 MoE + 模型尾
+    // （final norm ANB + lm_head → 链末奇数模块）+ ArgMax；chunk 1 prefill（Chunk 分块扫描）/
+    // chunk 2 decode（Recurrent 递归）→ chunk 标签 Prefill/Decode 相位化。
     var GEMMA='aclnnGemmaRmsNorm_GemmaRmsNormAiCore_GemmaRmsNorm',
         ANB='aclnnAddRmsNormBias_AddRmsNormBiasAiCore_AddRmsNormBias',
         FIA='aclnnFusedInferAttentionScore_FusedInferAttentionScoreAiCore_FusedInferAttentionScore',
@@ -695,7 +695,7 @@ const SCEN = String.raw`
       var gdn = phases[p] === 'prefill' ? CHUNK : RECUR;
       for (var i = 1; i <= nLayers; i++) {
         var s = base + (i - 1) * STEP;
-        if (i === 1) addKernel(rows, GEMMA, s, 8);        // 链起点（每遍重新起链）
+        if (i === 1) addKernel(rows, GEMMA, s, 8);        // 链起点（每个 chunk 重新起链）
         else addKernel(rows, ANB, s, 10);
         if (i % 4 === 0) { addKernel(rows, COPY, s + 100, 30); addKernel(rows, FIA, s + 150, 80); addKernel(rows, COPY, s + 260, 50); }
         else { addKernel(rows, gdn, s + 100, 40); addKernel(rows, gdn, s + 200, 60); }
@@ -708,7 +708,7 @@ const SCEN = String.raw`
       addKernel(rows, MM2, lastE + 70, 200);              // lm_head
       addKernel(rows, COPY, lastE + 280, 40);
       addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500, 100); // 主模型止 + 断链
-      base = lastE + 900;                                 // 下一遍（首窗 brk 硬断）
+      base = lastE + 900;                                 // 下一 chunk（首窗 brk 硬断）
     }
     var text = csvOf(rows);
     var ranks = [], segs = new Map();
@@ -766,10 +766,10 @@ const SCEN = String.raw`
     };
   }
   function mm3Rows(opts) {
-    // MiniMax-M3 模块链合成（与 test.js mm3FileRows 同构）：每遍 nFa FA 整层单窗 +
+    // MiniMax-M3 模块链合成（与 test.js mm3FileRows 同构）：每个 chunk nFa FA 整层单窗 +
     // nSa SA 对窗 + final norm/lm_head（tail 窗）+ verify ArgMax + 3 段 MTP 投机。
     // opts: { nFa=3, nSa=57, noArg, noVerify }——noArg → PP 首 stage（无采样头）；
-    // noVerify → PP 末 stage MTP 形态（无 verify ArgMax：4 ArgMax/遍、3 次投机）。
+    // noVerify → PP 末 stage MTP 形态（无 verify ArgMax：4 ArgMax/chunk、3 次投机）。
     opts = opts || {};
     var nFa = opts.nFa == null ? 3 : opts.nFa;
     var nSa = opts.nSa == null ? 57 : opts.nSa;
@@ -789,7 +789,7 @@ const SCEN = String.raw`
     var STEP = 1100;
     var rows = [];
     addKernel(rows, 'RooflineFillOp', 100, 20);           // 首行 → minStart=100
-    addKernel(rows, 'GeScalar_CastAiCore_Cast', 2100, 50); // 遍前处理尾（主模型起锚点）
+    addKernel(rows, 'GeScalar_CastAiCore_Cast', 2100, 50); // chunk 前处理尾（主模型起锚点）
     addKernel(rows, GEMMA, 4100, 8);                      // embedding norm（事件流 run=3 首成员）
     addKernel(rows, MM2, 4300, 120);
     var f0 = 4600;
@@ -850,7 +850,7 @@ const SCEN = String.raw`
   }
   function mountMm3(id) {
     // MiniMax-M3 decode 整模型：60 层 = 3 FA 单窗 + 57 SA 对窗 + tail + 3 段 MTP →
-    // 主遍 + 3 采样遍；首个 SA 稀疏注意类模型（60 格 2 行网格 + SA 图例/汇总/阶段名）。
+    // 主 chunk + 3 采样 chunk；首个 SA 稀疏注意类模型（60 格 2 行网格 + SA 图例/汇总/阶段名）。
     var rows = mm3Rows({});
     var text = csvOf(rows);
     var full = PA.parse.parseFull(text, 'm0');
@@ -932,7 +932,7 @@ const SCEN = String.raw`
     // DeepSeek-V4-Flash 层型证据合成（与 test.js typed fixture 同构）：43 层 =
     // 2 SWA + 21 C4A + 20 C128A，层型对窗（attn+MoE）×86；前处理 = Index 锚
     // （IndexCheck 干扰项不含 IndexAiCore_Index 不误判）；主 ArgMax 后 2 步 MTP
-    // 投机突发（SWA 注意 + MoE 短窗对 ×2，5000 间隙 → 独立遍）+ 5 个 verify
+    // 投机突发（SWA 注意 + MoE 短窗对 ×2，5000 间隙 → 独立 chunk）+ 5 个 verify
     // ArgMax（首个闭末组，其余空组容错）。
     var IDXCK='aclnnIndex_IndexCheck_IndexCheck', IDX='aclnnIndex_IndexAiCore_Index',
         VQLI='VllmQuantLightningIndexerAiCore_VllmQuantLightningIndexer',
@@ -971,8 +971,8 @@ const SCEN = String.raw`
                   i % 2 === 1);
       pre += 4035;                                         // 4000 窗宽 + 35 间隙（同 whole 场景）
     }
-    addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500, 100); // 主采样（主遍止锚）
-    var b0 = lastE + 5000;                                 // 5000 间隙 → 投机突发独立成遍
+    addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500, 100); // 主采样（主 chunk 止锚）
+    var b0 = lastE + 5000;                                 // 5000 间隙 → 投机突发独立成 chunk
     for (var m = 0; m < 2; m++) {                          // 2 步 MTP：SWA 注意窗（步界）+ MoE 窗
       lastE = win(rows, b0, 300, attnNames('SWA'), false);
       lastE = win(rows, lastE + 30, 300, moeNames(moeForm), true);
@@ -1237,7 +1237,7 @@ const SCEN = String.raw`
     // ===== Qwen3.5-35B run（4 卡 tp 副本 + 模型尾 + Prefill/Decode 相位，实测形态）=====
     out.qwenRun = mountQwenRun('smoke-qwen-run');
 
-    // ===== MiniMax-M3：mm3 模块链整模型（3 FA 单窗 + 57 SA 对窗 + MTP 投机遍）=====
+    // ===== MiniMax-M3：mm3 模块链整模型（3 FA 单窗 + 57 SA 对窗 + MTP 投机 chunk）=====
     out.mm3 = mountMm3('smoke-mm3');
 
     // ===== MiniMax-M3 单卡 PP 末段分片（后 32/60 层，含采样头）→ 后缀匹配 =====
@@ -1364,12 +1364,12 @@ async function main() {
     const W = w.whole;
     ok(W.rec.form === 'whole' && W.rec.conf === 'exact' && W.rec.model === 'DeepSeek-V4-Flash',
       'whole: exact Flash', W.rec);
-    ok(W.rec.layers === 43 && W.rec.nPass === 1 && W.rec.primaryIdx === 0, 'whole: 43 层单主遍', W.rec);
+    ok(W.rec.layers === 43 && W.rec.nPass === 1 && W.rec.primaryIdx === 0, 'whole: 43 层单主 chunk', W.rec);
     ok(Math.abs(W.rec.modelStartUs - 1900) < 1e-6 && Math.abs(W.rec.preUs - 1900) < 1e-6,
-      'whole: 主遍起点/前处理 = Cast 1900µs', W.rec);
+      'whole: 主 chunk 起点/前处理 = Cast 1900µs', W.rec);
     ok(W.rec.argMaxTotal === 2 && W.rec.specCount === 1, 'whole: 2 ArgMax / 投机 1 次', W.rec);
-    ok(W.dom.tRows >= 40, '结构树 ≥40 行（43 层叶子+遍）', W.dom.tRows);
-    ok(W.dom.bandTitle.indexOf('遍 1') >= 0, '条带标题为首遍（遍 1，去「模型遍」后缀）', W.dom.bandTitle);
+    ok(W.dom.tRows >= 40, '结构树 ≥40 行（43 层叶子+chunk）', W.dom.tRows);
+    ok(W.dom.bandTitle.indexOf('chunk 1') >= 0, '条带标题为首 chunk（chunk 1，去「模型 chunk」后缀）', W.dom.bandTitle);
     ok(W.dom.bandStat.indexOf('算子') >= 0 && W.dom.bandStat.indexOf('总耗时') >= 0,
       '条带统计含算子数与总耗时', W.dom.bandStat);
     ok(W.dom.tabRows >= 1, '统计表 ≥1 组', W.dom.tabRows);
@@ -1446,7 +1446,7 @@ async function main() {
     ok(!!G && G.rec.model === 'GLM5.1' && G.rec.conf === 'exact' && G.rec.form === 'whole',
       'GLM 装配完成：exact GLM5.1', G && G.rec);
     ok(G && G.rec.layers === 78 && G.rec.nWin === 153 && G.rec.nPass === 1 && G.rec.primaryIdx === 0,
-      'GLM 结构：78 层 / 153 窗（3 单 + 75 对）/ 单主遍', G && G.rec);
+      'GLM 结构：78 层 / 153 窗（3 单 + 75 对）/ 单主 chunk', G && G.rec);
     ok(G && G.rec.specCount === 2 && G.rec.argMaxTotal === 3 && G.rec.warns === 0,
       'GLM 摘要：投机 2 次 / ArgMax 共 3 / 无警告', G && G.rec);
     ok(G && Math.abs(G.rec.postUs - 600) < 1e-6, 'GLM 摘要：后处理 = 末窗→首 ArgMax 600µs', G && G.rec.postUs);
@@ -1479,7 +1479,7 @@ async function main() {
     ok(!!GA && GA.rec.model === 'GLM5.1' && GA.rec.conf === 'exact' && GA.rec.form === 'whole',
       'GLM A3 装配完成：exact GLM5.1（双 ANB 链识别，退化根因修复）', GA && GA.rec);
     ok(GA && GA.rec.layers === 78 && GA.rec.nWin === 153 && GA.rec.nPass === 1 && GA.rec.warns === 0,
-      'GLM A3 结构：78 层 / 153 窗（3 单 + 75 对）/ 单遍 / 无警告', GA && GA.rec);
+      'GLM A3 结构：78 层 / 153 窗（3 单 + 75 对）/ 单 chunk / 无警告', GA && GA.rec);
     ok(GA && GA.rec.specCount === 2 && GA.rec.argMaxTotal === 3,
       'GLM A3 摘要：投机 2 次 / ArgMax 共 3', GA && GA.rec);
     ok(GA && GA.scheme === 'glm' && GA.anbPair === 77 && GA.tail === 0,
@@ -1495,11 +1495,11 @@ async function main() {
       'GLM A3 结构树：层1 Dense / 层4 DSA 对窗 + MoE 阶段子行', GA && GA.dom);
     ok(GA && GA.dom.legend.indexOf('Dense 稠密层') >= 0 && GA.dom.legend.indexOf('DSA 注意层') >= 0,
       'GLM A3 图例：Dense/DSA 条目', GA && GA.dom.legend);
-    ok(GA && GA.dom.passLabels.join('|') === '遍序列（1）|Prefill（1 遍 · 分块预填充）|Chunk 1 · 主模型',
-      'GLM A3 遍序列相位分组：Prefill 组 → Chunk 1（DSA 稀疏注意算子证据，实测 25 遍全 Prefill）',
+    ok(GA && GA.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1 · 主模型',
+      'GLM A3 chunk 序列相位分组：Prefill 组 → Chunk 1（DSA 稀疏注意算子证据，实测 25 chunk 全 Prefill）',
       GA && GA.dom.passLabels);
     ok(GA && GA.dom.bandAfter.indexOf('层 4') >= 0 && GA.dom.bandAfter.indexOf('Prefill 1') >= 0,
-      'GLM A3 分组树下点架构图层4 → 条带标题「遍 1 · Prefill 1 · 层 4」（openToPath + 相位标签链路）',
+      'GLM A3 分组树下点架构图层4 → 条带标题「chunk 1 · Prefill 1 · 层 4」（openToPath + 相位标签链路）',
       GA && GA.dom.bandAfter);
     ok(GA && GA.dom.utilHint.indexOf('当前Profiling数据中未包含vec_time、vec_ratio等参数') >= 0
       && GA.dom.utilHint.indexOf('请显示开启PipeUtilization') >= 0,
@@ -1514,7 +1514,7 @@ async function main() {
     ok(!!GS && GS.rec.model === 'GLM5.1' && GS.rec.conf === 'exact' && GS.rec.form === 'whole',
       'GLM A3 分片装配：exact GLM5.1（整模型识别，分片推断）', GS && GS.rec);
     ok(GS && GS.rec.layers === 78 && GS.rec.nLayerRefs === 20 && GS.rec.nPass === 1,
-      'GLM A3 分片结构：整模型 78 层 / 实测层单位 20 / 单遍', GS && GS.rec);
+      'GLM A3 分片结构：整模型 78 层 / 实测层单位 20 / 单 chunk', GS && GS.rec);
     ok(GS && GS.rec.ppPrefix && GS.rec.ppPrefix.stage === 4 && GS.rec.ppPrefix.layers === 20
       && GS.rec.ppPrefix.total === 78 && GS.rec.ppPrefix.tail === false,
       'GLM A3 分片 ppPrefix：{stage:4, layers:20, total:78, tail:false}（PP4 前 1/4）', GS && GS.rec.ppPrefix);
@@ -1541,8 +1541,8 @@ async function main() {
       { t1: GS && GS.dom.archTitle1, t21: GS && GS.dom.archTitle21 });
     ok(GS && GS.dom.l1.indexOf('层 1') >= 0 && GS.dom.l20.indexOf('层 20') >= 0 && GS.dom.hasL21 === false,
       'GLM A3 分片结构树：层 1-20（覆盖段），无层 21+', GS && GS.dom);
-    ok(GS && GS.dom.passLabels.join('|') === '遍序列（1）|Prefill（1 遍 · 分块预填充）|Chunk 1 · 主模型',
-      'GLM A3 分片遍序列相位分组：Prefill 组 → Chunk 1（分片与整模型同规则）', GS && GS.dom.passLabels);
+    ok(GS && GS.dom.passLabels.join('|') === 'chunk 序列（1）|Prefill（1 chunk · 分块预填充）|Chunk 1 · 主模型',
+      'GLM A3 分片 chunk 序列相位分组：Prefill 组 → Chunk 1（分片与整模型同规则）', GS && GS.dom.passLabels);
 
     console.log('== 场景：GLM5.2 整模型（78 对窗 DSA×21+SFA×57 + Index 前处理 + MTP）==');
     const G52 = w.glm52;
@@ -1589,8 +1589,8 @@ async function main() {
       '退化 whole：mode degraded / weak 置信', DG && DG.rec);
     ok(DG && DG.rec.passesIsArray && DG.rec.nPass === 0 && DG.rec.primaryIdx === 0,
       '退化 whole：passes 空数组（schema 字段齐备）', DG && DG.rec);
-    ok(DG && DG.summText.indexOf('主遍') >= 0 && DG.summText.indexOf('0/0') >= 0,
-      '退化 whole 打开：摘要条渲染 主遍 0/0（不再抛 Cannot read length）', DG && DG.summText);
+    ok(DG && DG.summText.indexOf('主 chunk') >= 0 && DG.summText.indexOf('0/0') >= 0,
+      '退化 whole 打开：摘要条渲染 主 chunk 0/0（不再抛 Cannot read length）', DG && DG.summText);
     ok(DG && DG.legacySumm.indexOf('0/0') >= 0,
       '旧缓存记录（缺 passes/layerRefs 字段）打开不崩（ui 判空防崩回归）', DG && DG.legacySumm);
 
@@ -1599,7 +1599,7 @@ async function main() {
     ok(!!Q && Q.rec.model === 'Qwen3.5-27B' && Q.rec.conf === 'exact' && Q.rec.form === 'whole',
       'Qwen 装配完成：exact Qwen3.5-27B', Q && Q.rec);
     ok(Q && Q.rec.layers === 48 && Q.rec.nWin === 98 && Q.rec.nPass === 2 && Q.rec.primaryIdx === 0,
-      'Qwen 结构：48 层 / 98 窗（全对窗）/ 主遍 + 投机采样遍', Q && Q.rec);
+      'Qwen 结构：48 层 / 98 窗（全对窗）/ 主 chunk + 投机采样 chunk', Q && Q.rec);
     ok(Q && Q.rec.specCount === 2 && Q.rec.argMaxTotal === 3 && Q.rec.warns === 0,
       'Qwen 摘要：投机 2 次 / ArgMax 共 3 / 无警告', Q && Q.rec);
     ok(Q && Math.abs(Q.rec.postUs - 600) < 1e-6 && Math.abs(Q.rec.preUs - 2000) < 1e-6,
@@ -1635,7 +1635,7 @@ async function main() {
     ok(!!QM && QM.rec.model === 'Qwen3.5-122B' && QM.rec.conf === 'exact' && QM.rec.form === 'whole',
       'Qwen MoE 装配完成：exact Qwen3.5-122B（非同层数 27B，slim moe 证据端到端）', QM && QM.rec);
     ok(QM && QM.rec.layers === 48 && QM.rec.nWin === 98 && QM.rec.nPass === 2,
-      'Qwen MoE 结构：48 层 / 98 窗 / 主遍 + 投机采样遍', QM && QM.rec);
+      'Qwen MoE 结构：48 层 / 98 窗 / 主 chunk + 投机采样 chunk', QM && QM.rec);
     ok(QM && QM.rec.specCount === 2 && QM.rec.argMaxTotal === 3 && QM.rec.warns === 0,
       'Qwen MoE 摘要：投机 2 次 / ArgMax 共 3 / 无警告', QM && QM.rec);
     ok(QM && QM.dom.archCells === 48 && QM.dom.archMeta.indexOf('Qwen3.5-122B') >= 0,
@@ -1664,7 +1664,7 @@ async function main() {
       'Qwen run 装配完成：exact Qwen3.5-35B（模型尾窗剔除端到端，修复前 41 单位 unknown）', QR && QR.rec);
     ok(QR && QR.rec.layers === 40 && QR.rec.nStage === 1 && QR.rec.chunkN === 2
       && QR.rec.stageCounts.join() === '40' && QR.rec.perPass.join() === '40,40',
-      'Qwen run 结构：单 stage 4 卡 / 2 遍 × 40 层（每遍 = 81 窗 − 1 模型尾 = 40 对）', QR && QR.rec);
+      'Qwen run 结构：单 stage 4 卡 / 2 chunk × 40 层（每个 chunk = 81 窗 − 1 模型尾 = 40 对）', QR && QR.rec);
     ok(QR && QR.rec.passPhases && QR.rec.passPhases.join() === 'prefill,decode',
       'Qwen run stage passPhases：[prefill, decode]（算子名证据端到端投递）', QR && QR.rec.passPhases);
     ok(QR && QR.rec.warns === 0, 'Qwen run 组装无警告', QR && QR.rec);
@@ -1703,16 +1703,16 @@ async function main() {
       'Qwen run 图例按 35B 裁剪：仅 LA/FA + 通用条目（无 SWA/C4A/C128A/Dense/DSA/Hc）',
       QR && QR.dom.legend);
 
-    console.log('== 场景：MiniMax-M3 整模型（3 FA 单窗 + 57 SA 对窗 + MTP 投机遍）==');
+    console.log('== 场景：MiniMax-M3 整模型（3 FA 单窗 + 57 SA 对窗 + MTP 投机 chunk）==');
     const M = w.mm3;
     ok(!!M && M.rec.model === 'MiniMax-M3' && M.rec.conf === 'exact' && M.rec.form === 'whole',
        'MiniMax 装配完成：exact MiniMax-M3（mm3 链命中，非同 60 层同 MoE 的 Qwen3.5-397B）', M && M.rec);
     ok(M && M.rec.layers === 60 && M.rec.nWin === 121 && M.rec.nPass === 4 && M.rec.warns === 0,
-       'MiniMax 结构：60 层 / 121 窗（3 FA 单 + 57×2 SA 对 + tail + 3 投机短窗）/ 4 遍 / 无警告',
+       'MiniMax 结构：60 层 / 121 窗（3 FA 单 + 57×2 SA 对 + tail + 3 投机短窗）/ 4 chunk / 无警告',
        M && M.rec);
     ok(M && M.rec.nModelPass === 1 && M.rec.nSamplingPass === 3
        && M.rec.specCount === 4 && M.rec.argMaxTotal === 5,
-       'MiniMax 摘要：主遍 1 + 采样遍 3 / 投机 4 次（ArgMax 口径：5−1 主采样）/ ArgMax 共 5',
+       'MiniMax 摘要：主 chunk 1 + 采样 chunk 3 / 投机 4 次（ArgMax 口径：5−1 主采样）/ ArgMax 共 5',
        M && M.rec);
     ok(M && M.dom.archCells === 60 && M.dom.archCls.indexOf('multi') >= 0
        && M.dom.archGrid === 'repeat(30, 1fr)',
@@ -1780,7 +1780,7 @@ async function main() {
     ok(!!V && V.rec.model === 'DeepSeek-V4-Flash' && V.rec.conf === 'exact' && V.rec.form === 'whole',
        'DSV 装配完成：exact DeepSeek-V4-Flash（Indexer/Compressor 层型证据对窗）', V && V.rec);
     ok(V && V.rec.layers === 43 && V.rec.nWin === 90 && V.rec.nPass === 2 && V.rec.primaryIdx === 0,
-       'DSV 结构：43 层 / 90 窗（86 层型对 + 4 投机短窗）/ 主遍 + 投机遍', V && V.rec);
+       'DSV 结构：43 层 / 90 窗（86 层型对 + 4 投机短窗）/ 主 chunk + 投机 chunk', V && V.rec);
     ok(V && Math.abs(V.rec.modelStartUs - 2200) < 1e-6 && Math.abs(V.rec.preUs - 1700) < 1e-6,
        'DSV 前处理：主模型起 = Index 锚 2200µs / 前处理 1700µs（IndexCheck 干扰不误判，非 Cast 回退 1900）',
        V && { ms: V.rec.modelStartUs, pre: V.rec.preUs });
@@ -1792,7 +1792,7 @@ async function main() {
     ok(V && V.rec.moeForm === 'MegaMoE', 'DSV MoE 形态：MegaMoE（众数）', V && V.rec.moeForm);
     ok(V && V.rec.passInfo.length === 2 && V.rec.passInfo[1].mtp === true
        && V.rec.passInfo[1].sampling === true && V.rec.passInfo[1].specStep === 2,
-       'DSV 投机遍：全 spec 遍标 mtp/sampling/specStep=2（hc 遍级门槛）', V && V.rec.passInfo);
+       'DSV 投机 chunk：全 spec chunk 标 mtp/sampling/specStep=2（hc chunk 级门槛）', V && V.rec.passInfo);
     ok(V && JSON.stringify(V.rec.specSteps) === JSON.stringify([
          { step: 1, preUs: 4400, faUs: 300, moeUs: 300, postUs: 0 },
          { step: 2, preUs: 0, faUs: 300, moeUs: 300, postUs: 600 }]),

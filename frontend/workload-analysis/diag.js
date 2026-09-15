@@ -6,7 +6,7 @@
  *
  * 输出（每个根目录一段）：
  *   1) 算子标记普查：三套方案标记（Hc / Qwen / GLM）+ MoE/FA 证据出现次数 —— 定性是哪条工具链
- *   2) 引擎逐卡解析：seg.mode / 窗数 / role 分布 / moe 证据 / 遍切分（复现导入管线）
+ *   2) 引擎逐卡解析：seg.mode / 窗数 / role 分布 / moe 证据 / chunk 切分（复现导入管线）
  *   3) 组装与匹配：whole（单卡）与 run（全部卡）两种形态的层数、形态、模型命中与警告
  * 目的：定位「导入后未识别出模型结构」的具体卡点（无标记 / 层数不符 / 形态校验拒绝 /
  *       MoE 证据表决 / run 对齐失败），不修改任何库文件。 */
@@ -115,7 +115,7 @@ function diagRank(dir, root) {
     if (w.fa) nFa++;
     if (w.brk) nBrk++;
   });
-  // 每遍单位数（复现 buildRun 口径：非采样遍 + 非短窗 → unitsOfWindows）
+  // 每个 chunk 单位数（复现 buildRun 口径：非采样 chunk + 非短窗 → unitsOfWindows）
   const perPass = [];
   seg.passes.forEach(function (p, i) {
     const ws = D.modelWindowsOfPass(seg, p);
@@ -164,7 +164,7 @@ function diagRoot(root) {
       console.log('  标记普查：' + PROBES.map(function (p) { return p[0] + '=' + (dg.counts[p[0]] || 0); }).join(' '));
     }
     console.log('  seg: mode=' + dg.seg.mode + ' 方案=' + (dg.seg.scheme || '无') +
-      ' 窗=' + dg.seg.nWin + ' 遍=' + dg.seg.passes +
+      ' 窗=' + dg.seg.nWin + ' chunk=' + dg.seg.passes +
       ' role(attn/moe/single)=' + dg.seg.roles.attn + '/' + dg.seg.roles.moe + '/' + dg.seg.roles.single +
       ' moe证据窗=' + dg.seg.moeEvWin + ' fa窗=' + dg.seg.faWin + ' brk窗=' + dg.seg.brkWin);
     if (dg.seg.mode === 'noMarkers' && dg.seg.probe) {
@@ -174,11 +174,11 @@ function diagRoot(root) {
         ' AnbPair=' + (dg.seg.probe.anbPair || 0));
     }
     if (dg.seg.warn.length) console.log('  seg警告：' + dg.seg.warn.join('；'));
-    console.log('  每遍单位数（前 8 遍）：' + dg.seg.perPass.slice(0, 8).map(function (p) {
+    console.log('  每个 chunk 单位数（前 8 chunk）：' + dg.seg.perPass.slice(0, 8).map(function (p) {
       return '#' + p.k + (p.sampling ? '(采样)' : '') + (p.phase ? '[' + p.phase + ']' : '') +
         ' 窗' + p.nWin + ' 单位' + p.units +
         (p.pairForm ? '(对窗' + p.nPair + ')' : '(单窗形)') + ' moe证据' + p.moeEv;
-    }).join('  ') + (dg.seg.perPass.length > 8 ? '  …共' + dg.seg.perPass.length + '遍' : ''));
+    }).join('  ') + (dg.seg.perPass.length > 8 ? '  …共' + dg.seg.perPass.length + 'chunk' : ''));
     if (dg.whole) {
       if (dg.whole.err) {
         console.log('  whole 单卡匹配：组装异常 ' + dg.whole.err);

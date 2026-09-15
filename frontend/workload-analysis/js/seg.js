@@ -1,7 +1,7 @@
 /* seg.js — Profiling 语义解析引擎（纯函数，无 DOM/IDB；window.PA.seg / Node 双挂载）
  *
  * 输入：kernel_details.csv 的行数组（rows[0]=表头）+ HeaderMap + 语义常量
- * 输出：时间归零后的层窗序列 windows[]、遍(处理片)切分 passes[]、主模型标记 markers[]。
+ * 输出：时间归零后的层窗序列 windows[]、chunk(处理片)切分 passes[]、主模型标记 markers[]。
  * 不做模型匹配/跨卡拼接（dataset.js 职责）；不聚合统计（stats.js 职责）。
  *
  * 窗语义（阶段0 实测校准，详见 probe-report.md 结论段）：
@@ -22,29 +22,30 @@
  *     后半 [ANB#1 → ANB#2]；后半含 MoE 提示 → DSA 对窗，否则 Dense 整层单窗。
  *     GLM5.2：DSA+FFN 半层界 = AddRmsNorm（非 Bias，可与 DynamicQuantV2 融合）+
  *     后半 QuantMatmul → 注意+FFN 对窗；层型证据 LightningIndexer→DSA /
- *     SparseFlashAttention 无 Indexer→SFA；ArgMax 断主模型，其后模糊 MTP。
+ *     SparseFlashAttention 无 Indexer→SFA；ArgMax 断主模型，其后模糊 MTP
+ *     （spec+brk 硬断 chunk，不并入下一 chunk）。
  *     判别依据：两个 ANB 之间无 RmsNorm（A3 每层 #1#2 相邻）→ A3 优先。
  *   - Qwen 工具链（GemmaRmsNorm + AddRmsNormBias，优先于 GLM 方案）：按模块边界切窗 ——
  *     GemmaRmsNorm 起链（主模型首层 / 投机草模型首层），相邻 AddRmsNormBias 之间为一个
  *     模块（终点 = 边界算子前一行的 Start+Duration），注意模块（GDN/GQA）与 FFN 模块
- *     严格交替对窗（role='attn'/'moe'）；ArgMaxV2 断链（其后新链窗口硬断遍）。
+ *     严格交替对窗（role='attn'/'moe'）；ArgMaxV2 断链（其后新链窗口硬断 chunk）。
  *     窗带 role 字段供 dataset.js 形态感知配对；Hc 方案窗 role=null。
  *   - MiniMax 工具链（GemmaRmsNorm + AddRmsNormBias + SA 证据，优先于 Qwen 方案；mm3 状态机）：
  *     FA 全注意力层 [Gemma 对(输入norm+q norm) → FusedInfer/SwiGLU 区间] 整层单窗
  *     （role='single'）；SA 稀疏注意力层对窗 —— attn 半层 [AddRmsNormBias → ANB]
  *     （含 split_qkv/MsaIndex/SparseAttentionScore）+ moe 半层 [ANB → ANB]
- *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对，每遍 1 个）
- *     = 遍起点（prefill 无 ArgMax 的 PP 卡亦可靠此切遍）；ArgMaxV2 断链后首个普通
- *     RmsNorm 开投机 MTP 单窗（brk+short，独立成采样遍）；末 SA moe 后 ANB 止于
- *     ArgMaxV2 → tail 遍尾窗（final norm + lm_head，不计层）。
- *   - 遍切分：层窗边界间隙三峰（窗内 ~35µs / pp3 采样段界 ~8ms / 处理片间 ~300ms），
+ *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对，每个 chunk 1 个）
+ *     = chunk 起点（prefill 无 ArgMax 的 PP 卡亦可靠此切 chunk）；ArgMaxV2 断链后首个普通
+ *     RmsNorm 开投机 MTP 单窗（brk+short，独立成采样 chunk）；末 SA moe 后 ANB 止于
+ *     ArgMaxV2 → tail chunk 尾窗（final norm + lm_head，不计层）。
+ *   - chunk 切分：层窗边界间隙三峰（窗内 ~35µs / pp3 采样段界 ~8ms / 处理片间 ~300ms），
  *     阈值 T = max(p90×K1, p50+K2)，K1=2.5、K2=100µs（PA_SEMANTICS.splitProfile 定稿）；
- *     混含 prefill/decode 遍的 GLM 文件 decode 遍内间隙可达 prefill 的 5-7×，T 被标定
- *     过低时 decode 遍会被切碎 —— GLM 方案下 Cast 锚定合并修正（遍界间隙区内无
- *     Cast 主模型起标记的切分并回前遍；Hc 方案采样突发段机制独立校准不受影响）。
+ *     混含 prefill/decode chunk 的 GLM 文件 decode chunk 内间隙可达 prefill 的 5-7×，T 被标定
+ *     过低时 decode chunk 会被切碎 —— GLM 方案下 Cast 锚定合并修正（chunk 边界间隙区内无
+ *     Cast 主模型起标记的切分并回前一 chunk；Hc 方案采样突发段机制独立校准不受影响）。
  *   - 短窗：窗耗时 < 该文件众数窗耗时 × shortWindowFrac(0.3) → 采样/投机解码窗（不计模型层数）；
  *     仅对无 role 的窗（Hc 方案）生效 —— GLM/Qwen 模块窗耗时天然悬殊（GDN≪FFN），
- *     采样/投机遍改由遍级兜底判定。
+ *     采样/投机 chunk 改由 chunk 级兜底判定。
  *   - 层标记名容错：Name 精确等于或 startsWith('HcPre_')/('HcPost_')（A2 工具链哈希后缀形态）。
  */
 (function (root, factory) {
@@ -453,9 +454,12 @@ function () {
    *   层起点 = RmsNorm 族算子（层内后续 RmsNorm 族如 KvRmsNormRopeCache 以首个为准）；
    *   注意半层 = [层起 → AddRmsNormBias#1 起)，后半 = [#1 → #2 止]（#1 归后半首算子）；
    *   后半内出现 MoE 提示算子 → DSA+MoE 对窗（attn+moe）；无 → Dense 整层单窗。
-   * 兜底：#2 缺失（每遍末层实测即无，#1 后直接跨机通信间隙进入下一遍）→ 以下一层
+   * 兜底：#2 缺失（每 chunk 末层实测即无，#1 后直接跨机通信间隙进入下一 chunk）→ 以下一层
    *   RmsNorm 或文件末封窗，终点取最近标记算子结束（通信间隙不入层窗）；
-   *   孤立 RmsNorm（无 ANB 边界）不成层，防伪窗。 */
+   *   孤立 RmsNorm（无 ANB 边界）不成层，防伪窗。
+   * ArgMax 断主模型：其后窗标 spec（MTP，不计层）且首窗 brk 硬断 chunk，避免投机层
+   *   并入下一 chunk（78+MTP=81 导致整模型未识别）。下一 chunk 起点 =
+   *   Cast / Index 前处理，或再次出现 DSA+FFN（无 MoE）主层。 */
   function glmA3ChainWindows(evs, rowS, rowD, warnings) {
     var wins = [];
     var pend = null;      // {s, ri} 层起点（首个 RmsNorm 族算子 / 层起 ANB）
@@ -465,8 +469,11 @@ function () {
     var ffnSplit = false; // #1 是 AddRmsNorm（非 Bias）→ DSA+FFN
     var lastMk = null;    // {e, ri} 最近标记算子结束（兜底封窗终点）
     var afterMain = false; // 已过主模型 ArgMax → 后续窗为 MTP 投机
+    var pendingBrk = false; // ArgMax / 下一 chunk 前处理后，新层首窗硬断 chunk
     var specStep = 0;
     var specFrom = 0;
+    var nSpecLayers = 0;  // 本段已标 MTP 层数（上限防 runaway）
+    var MAX_MTP_LAYERS = 8;
     function endOf(e) { return e.s + (rowD[e.ri] || 0); }
     function pushW(s0, ri0, e1, ri1, role, ffn) {
       var w = { k: wins.length, s: s0, e: e1, d: e1 - s0, short: false,
@@ -490,18 +497,56 @@ function () {
     }
     var lastArgE = null;
     function isFfnPair() { return (ffnHint || ffnSplit) && !moeHint; }
+    /** 新封层窗：MTP 标 spec + 首窗 brk；DSA+FFN（无 MoE）= 下一主 chunk 层1。 */
+    function stampNew(from, wasMoe, wasFfn) {
+      if (from >= wins.length) return;
+      if (afterMain && wasFfn && !wasMoe) {
+        if (from > specFrom) {
+          specStep++;
+          markSpecRange(specFrom, from, specStep, null);
+        }
+        afterMain = false;
+        nSpecLayers = 0;
+        wins[from].brk = true;
+        pendingBrk = false;
+        specFrom = wins.length;
+        return;
+      }
+      if (pendingBrk) { wins[from].brk = true; pendingBrk = false; }
+      if (!afterMain) return;
+      nSpecLayers++;
+      for (var si = from; si < wins.length; si++) {
+        wins[si].spec = true;
+        wins[si].short = true;
+        wins[si].specStep = specStep + 1;
+        if (si === from && lastArgE != null && wins[si].s > lastArgE) {
+          wins[si].specPreS = lastArgE;
+          wins[si].specPreE = wins[si].s;
+        }
+      }
+      if (nSpecLayers >= MAX_MTP_LAYERS) {
+        afterMain = false;
+        pendingBrk = true;
+        nSpecLayers = 0;
+        specFrom = wins.length;
+      }
+    }
     function closeLayer(endVal, riEnd) { // ANB#2 / QuantMatmul / 兜底封层
+      var from = wins.length;
+      var wasMoe = moeHint;
+      var wasFfn = isFfnPair();
       if (anb1 && pend) {
         if (moeHint || ffnHint || ffnSplit) {
           pushW(pend.s, pend.ri, anb1.s, anb1.ri, 'attn');
-          pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', isFfnPair());
+          pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', wasFfn);
         } else {       // Dense 整层单窗（后半无 MoE/FFN 证据）
           pushW(pend.s, pend.ri, endVal, riEnd, 'single');
         }
       } else if (anb1) { // 罕见：层起缺失只有后半
-        pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', isFfnPair());
+        pushW(anb1.s, anb1.ri, endVal, riEnd, 'moe', wasFfn);
       }
       pend = null; anb1 = null; moeHint = false; ffnHint = false; ffnSplit = false;
+      stampNew(from, wasMoe, wasFfn);
     }
     function onArgMax(ev) {
       if (pend || anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
@@ -511,13 +556,31 @@ function () {
         markSpecRange(specFrom, wins.length, specStep, { e: argE });
       }
       afterMain = true;
+      pendingBrk = true;
       lastArgE = argE;
       specFrom = wins.length;
+      nSpecLayers = 0;
+    }
+    function onNewMainPre(ev) { // Cast / Index：下一 chunk 前处理，结束 MTP 段
+      if (!afterMain) return;
+      if (pend || anb1) closeLayer(lastMk ? lastMk.e : ev.s, lastMk ? lastMk.ri : ev.ri);
+      if (wins.length > specFrom) {
+        specStep++;
+        markSpecRange(specFrom, wins.length, specStep, null);
+      }
+      afterMain = false;
+      pendingBrk = true;
+      specFrom = wins.length;
+      nSpecLayers = 0;
     }
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
       if (ev.k === 4 || ev.k === 5) { // ArgMax：主模型止 / 一次投机步止
         onArgMax(ev);
+        continue;
+      }
+      if (ev.k === 3 || ev.k === 13) { // Cast / Index 前处理 → 下一主 chunk
+        onNewMainPre(ev);
         continue;
       }
       if (ev.k === 7) { // RmsNorm：层起点（前层 #2 缺 → 兜底封层；首个为准）
@@ -571,7 +634,7 @@ function () {
     var chain = false;      // 处于一条 GemmaRmsNorm 起的链（主模型 / 投机链）
     var cur = null;         // 当前模块 { s, ri, role, maxE, fa, moe, brk }
     var lastRole = null;    // 链内上一模块角色（交替依据）
-    var pendingBrk = false; // ArgMax 之后的新链首窗硬断遍
+    var pendingBrk = false; // ArgMax 之后的新链首窗硬断 chunk
     var chainWin0 = 0;      // 当前链首窗下标（奇偶计数判模型尾）
     var sawMain = false;    // 已收过长于 MTP 草稿的主模型链
     var specStep = 0;       // FA+MoE 投机步序号（1 起）
@@ -667,17 +730,17 @@ function () {
    *   定其义：闭于 FusedInfer → FA 层起点对（输入 norm + q norm，层起点 = run 倒数
    *   第 2 个），开 FA 整层单窗（role='single'）；闭于 SA 证据（MsaIndex 等）→ SA
    *   层内 q/k 对，为注意半层内容不开窗。run 长 ≥3（embedding norm 紧邻 FA1 对，
-   *   每遍恰 1 个）= 遍起点 → FA 首窗 brk 硬断遍（prefill 无 ArgMax 的 PP 卡亦可靠
-   *   此切遍）；
+   *   每个 chunk 恰 1 个）= chunk 起点 → FA 首窗 brk 硬断 chunk（prefill 无 ArgMax 的 PP 卡亦可靠
+   *   此切 chunk）；
    *   SA 层对窗：attn 半层起 = AddRmsNormBias（FA3 层内残差 ANB 与 SA1 attn 起为
    *     同一物理算子——ANB pend 证据段判别：pend 后续边界前出现 SA 证据 → attn 边界；
    *     FA 层内 ANB#1/#2 由下一 Gemma 对吸收，新 ANB 替换旧 pend）；moe 半层起 =
    *     attn 半层内下一个 ANB（直开，SA 半层内无其它 ANB）；
-   *   遍尾 = 末 SA moe 后 ANB pend 无 SA/MoE 证据、止于 ArgMaxV2（final norm +
+   *   chunk 尾 = 末 SA moe 后 ANB pend 无 SA/MoE 证据、止于 ArgMaxV2（final norm +
    *     lm_head）→ tail 窗（不计层单位，耗时归后处理）；
    *   ArgMaxV2 = 主采样（首个 = 主模型结束锚点）+ 断链：其后首个普通 RmsNorm
-   *     （投机 MTP 层输入 norm，非 Gemma/ANB 族；每投机遍 3-5 个）开投机单窗
-   *     （brk+short+role='single'，独立成采样遍），止于下一个 ArgMaxV2。防御：
+   *     （投机 MTP 层输入 norm，非 Gemma/ANB 族；每投机 chunk 3-5 个）开投机单窗
+   *     （brk+short+role='single'，独立成采样 chunk），止于下一个 ArgMaxV2。防御：
    *     无 fa/sa/moe 证据的投机窗在下一 FA 层起点到达时弃窗，brk 移交新 FA 窗
    *     （实测末个 ArgMax 后无 RmsNorm，正常数据不触发）。 */
   function mm3ChainWindows(rowN, rowS, rowD, sem, warnings) {
@@ -685,7 +748,7 @@ function () {
     var st = 'idle';        // idle | fa | saAttn | saMoe | spec
     var cur = null;         // 当前窗 { s, ri, role, maxE, maxRi, brk, short, fa, moe, sa, tail }
     var gRun = [];          // 事件流连续 GemmaRmsNorm 行号（见上注）
-    var pend = null;        // {s, ri} 未决 ANB（SA attn 边界 / 遍尾 / FA 内吸收）
+    var pend = null;        // {s, ri} 未决 ANB（SA attn 边界 / chunk 尾 / FA 内吸收）
     var pendingBrk = false; // ArgMax 断链后：投机窗 / 新 FA 窗承接 brk
     function pushAt(endVal, riEnd) {
       if (!cur) return;
@@ -705,7 +768,7 @@ function () {
     }
     /** 封 Gemma run（闭算子 closer：'fa' | 'sa' | 其它事件）：
      *  闭于 FusedInfer（或 fa/idle/spec 态的其它事件——数据缺口防御）→ FA 层起点对，
-     *  开 FA 窗（run≥3 = 遍起点 → brk）；闭于 SA 证据 → SA 层内 q/k 对，不开窗
+     *  开 FA 窗（run≥3 = chunk 起点 → brk）；闭于 SA 证据 → SA 层内 q/k 对，不开窗
      *  （其行已作半层内容推进）。 */
     function closeRun(closer) {
       var run = gRun; gRun = [];
@@ -717,7 +780,7 @@ function () {
       var faS = rowS[g0];
       if (st === 'spec' && cur && !cur.fa && !cur.sa && !cur.moe) {
         cur = null;          // 无证据投机窗（ArgMax 后预处理误开）→ 弃窗
-        pendingBrk = true;   // 其 brk（遍断点）移交新 FA 窗
+        pendingBrk = true;   // 其 brk（chunk 断点）移交新 FA 窗
       } else if (cur) {
         pushAt(faS, g0);     // 前窗（FA/SA 半层/投机）止于新 FA 层起点
       }
@@ -783,7 +846,7 @@ function () {
       } else if (isFa) {            // FusedInferAttentionScore（FA/投机层 GQA 证据）
         if (cur) { cur.fa = true; advance(e, ri); }
       } else if (isAmx) {           // ArgMaxV2：主采样 + 断链
-        if (st === 'saMoe' && pend) { // 末 SA moe 后 ANB 止于此 = final norm + lm_head 遍尾
+        if (st === 'saMoe' && pend) { // 末 SA moe 后 ANB 止于此 = final norm + lm_head chunk 尾
           pushAt(pend.s, pend.ri);
           wins.push({ k: wins.length, s: pend.s, e: s, d: s - pend.s, short: false,
                       kind: null, role: 'single', fa: false, moe: false, sa: false,
@@ -815,13 +878,13 @@ function () {
   }
 
   /* ---------- DeepSeek（hc 方案）MTP 投机步识别 ----------
-   * 实测形态（P-3.5K_1.5K-cc192 pp3 卡）：主模型遍 → 主 ArgMax（采样/verify）→
-   * N×(SWA 注意窗+MoE 窗) 连续投机突发段（同遍，窗间仅数 µs）→ verify ArgMax
-   * 串（段后 ~0.7ms 起，5-6 个）→ 下一主模型遍。步与步之间没有 ArgMax —— 按
-   * 「注意窗开新组」分步，不按 ArgMax 分组。主遍判据 = 遍内含层型证据窗
+   * 实测形态（P-3.5K_1.5K-cc192 pp3 卡）：主模型 chunk → 主 ArgMax（采样/verify）→
+   * N×(SWA 注意窗+MoE 窗) 连续投机突发段（同 chunk，窗间仅数 µs）→ verify ArgMax
+   * 串（段后 ~0.7ms 起，5-6 个）→ 下一主模型 chunk。步与步之间没有 ArgMax —— 按
+   * 「注意窗开新组」分步，不按 ArgMax 分组。主 chunk 判据 = chunk 内含层型证据窗
    * （idx/comp，即 C4A/C128A 层）；投机段的注意窗是纯 SWA（sa 无 idx/comp）不
-   * 算主遍，且其窗耗时可越过短窗阈值（实测末段 2.4-2.9ms），不能用「含非短
-   * 窗」判定。旧数据/fixture 无 Indexer/Compressor 算子 → 无主遍，整体跳过。
+   * 算主 chunk，且其窗耗时可越过短窗阈值（实测末段 2.4-2.9ms），不能用「含非短
+   * 窗」判定。旧数据/fixture 无 Indexer/Compressor 算子 → 无主 chunk，整体跳过。
    * 一步有效判据（与普通采样尾的区分，全部满足才标记）：
    *   ① 组内窗数 ≤3（SWA 草稿层 = 注意窗+MoE 窗，至多再拆一窗）；
    *   ② 组含注意证据（kind='attn' 或 idx/comp/sa）且含 MoE 证据（kind='moe' 或
@@ -832,8 +895,8 @@ function () {
    * 命中 → 组内窗 spec/specStep/short（不计模型层数）；首窗 specPreS/specPreE
    * （上一 ArgMax ~ 本步起点 = 前处理，仅 ArgMax 后首组设），末窗 specPostS/
    * specPostE（末窗末 ~ 闭合 ArgMax 末 = verify/采样，仅 ArgMax 闭组设）。步号
-   * 按主遍重置（12 次 decode × 3 步 → 步号恒 1..3，mtpN=3=投机深度）；其后
-   * parse 的遍级兜底（全 spec 遍）把含步遍标 sampling/mtp 供 UI 分组。无投机
+   * 按主 chunk 重置（12 次 decode × 3 步 → 步号恒 1..3，mtpN=3=投机深度）；其后
+   * parse 的 chunk 级兜底（全 spec chunk）把含步 chunk 标 sampling/mtp 供 UI 分组。无投机
    * 的 profile 天然无候选区，不受影响。 */
   function hcCloseSpecGroup(st, group, arg, openE, openFromArg) { // hcSpecSteps 内部：闭合判定+标记
     if (!group.length) return;          // 空组：连续 ArgMax（多重采样）间无窗 → 跳过
@@ -857,7 +920,7 @@ function () {
   }
   function hcSpecSteps(wins, passes, args) {
     if (!args || !args.length) return;
-    var mainPi = []; // 主遍（含 idx/comp 层型证据窗）下标；纯 SWA+MoE 投机突发段不算
+    var mainPi = []; // 主 chunk（含 idx/comp 层型证据窗）下标；纯 SWA+MoE 投机突发段不算
     for (var pi = 0; pi < passes.length; pi++) {
       for (var wl = passes[pi].winLo; wl <= passes[pi].winHi; wl++) {
         if (wins[wl].idx || wins[wl].comp) { mainPi.push(pi); break; }
@@ -869,14 +932,14 @@ function () {
       for (var wl2 = p.winLo; wl2 <= p.winHi; wl2++) {
         if (wins[wl2].e > lastMainE) lastMainE = wins[wl2].e;
       }
-      var argLo = -1; // 主 ArgMax = 末窗结束后的首个 ArgMax；无 → 本遍后无投机区（PP 前缀卡）
+      var argLo = -1; // 主 ArgMax = 末窗结束后的首个 ArgMax；无 → 本 chunk 后无投机区（PP 前缀卡）
       for (var ai = 0; ai < args.length; ai++) {
         if (args[ai].s >= lastMainE) { argLo = ai; break; }
       }
       if (argLo < 0) continue;
       var mainArg = args[argLo];
       var nextMainS = (mi + 1 < mainPi.length) ? wins[passes[mainPi[mi + 1]].winLo].s : Infinity;
-      var rArgs = []; // 区域 ArgMax（主 ArgMax 后、下一主遍首窗前；均已时间序）
+      var rArgs = []; // 区域 ArgMax（主 ArgMax 后、下一主 chunk 首窗前；均已时间序）
       for (var aj = argLo + 1; aj < args.length && args[aj].s < nextMainS; aj++) rArgs.push(args[aj]);
       var rWins = []; // 区域窗（主 ArgMax 结束后才起的窗；与主 ArgMax 重叠的保守不取）
       for (var wj = 0; wj < wins.length; wj++) {
@@ -925,7 +988,7 @@ function () {
    *   windows: [{ k, s, e, d, short, kind, role, preIdx, postIdx }], // 时间序；s/e/d 已归零；
    *                                                             // role: GLM 方案 'single'/'attn'/'moe'，Hc 方案 null
    *                                                             // hc 方案另置层型证据 idx/comp/sa 与 MoE 形态 moeForm
-   *   passes:  [{ k, s, e, d, nWin, nShort, winLo, winHi, phase }], // 遍；winLo..winHi 为 windows 下标；
+   *   passes:  [{ k, s, e, d, nWin, nShort, winLo, winHi, phase }], // chunk；winLo..winHi 为 windows 下标；
    *                                                             // phase: 'prefill'|'decode'|null（算子名证据，phaseHints 可配）
    *   markers: { cast: [{s}], argMaxExact: [{s}], argMaxAll: [{s}], hcPreStart: [{s,e}] },
    *   unpairedPre / unpairedPost, mode, warnings
@@ -1143,7 +1206,7 @@ function () {
       }
     }
 
-    // --- 遍（处理片）切分 ---
+    // --- chunk（处理片）切分 ---
     var passes = [];
     if (wins.length) {
       wins.sort(function (a, b) { return a.s - b.s || a.k - b.k; });
@@ -1159,14 +1222,14 @@ function () {
                      pct(gaps, 0.5) + (sp.K2 != null ? sp.K2 : 100));
       }
       // 短窗阈值：文件级众数窗耗时（仅 Hc 方案无 role 窗 —— GLM/Qwen 模块窗
-      // 耗时天然悬殊（GDN≪FFN），误剔会破坏对窗配对，采样/投机由遍级兜底）
+      // 耗时天然悬殊（GDN≪FFN），误剔会破坏对窗配对，采样/投机由 chunk 级兜底）
       var durs = wins.map(function (w) { return w.d; });
       var modalDur = median(durs);
       var frac = (sp.shortWindowFrac != null) ? sp.shortWindowFrac : 0.3;
       for (var wj = 0; wj < wins.length; wj++) {
         if (!wins[wj].role && wins[wj].d < modalDur * frac) wins[wj].short = true;
       }
-      // 切遍（brk = Qwen 方案 ArgMax 断链后新链首窗 → 硬断遍，不受阈值影响）
+      // 切 chunk（brk = Qwen 方案 ArgMax 断链后新链首窗 → 硬断 chunk，不受阈值影响）
       var cur = { k: 0, winLo: 0, winHi: -1, s: wins[0].s, e: wins[0].e };
       for (var wk = 0; wk < wins.length; wk++) {
         if (wk > 0 && (wins[wk].brk || wins[wk].s - wins[wk - 1].e > T)) {
@@ -1182,18 +1245,18 @@ function () {
       finalizePass(cur, wins);
       passes.push(cur);
 
-      // --- Cast 锚定合并（遍界佐证）：遍界间隙区内无 Cast 的切分并回前遍 ---
-      // 同一文件混含 prefill/decode 遍时，decode 遍内窗间间隙可达 prefill 的 5-7×
+      // --- Cast 锚定合并（chunk 边界佐证）：chunk 边界间隙区内无 Cast 的切分并回前一 chunk ---
+      // 同一文件混含 prefill/decode chunk 时，decode chunk 内窗间间隙可达 prefill 的 5-7×
       //   （GLM A3 双机实测 prefill ≈42µs vs decode ≈205-295µs），间隙阈值被占多数
-      //   的 prefill 间隙标定过低 → decode 遍被切碎成多个假「采样遍」。实测 GLM
-      //   工具链每个处理片起点均有 Cast（主模型起标记；A3 双机 25 遍=25 Cast 逐一
-      //   对齐，含 decode 遍与 prefill+decode 混合遍）：遍界间隙区（前遍末窗结束 →
-      //   本遍首窗起点）内无 Cast → 过切，并回前遍。
+      //   的 prefill 间隙标定过低 → decode chunk 被切碎成多个假「采样 chunk」。实测 GLM
+      //   工具链每个处理片起点均有 Cast（主模型起标记；A3 双机 25 chunk=25 Cast 逐一
+      //   对齐，含 decode chunk 与 prefill+decode 混合 chunk）：chunk 边界间隙区（前 chunk 末窗结束 →
+      //   本 chunk 首窗起点）内无 Cast → 过切，并回前一 chunk。
       //   仅限 GLM 方案（模块链 role 窗）：Hc 方案（DeepSeek）的间隙切分 + 嵌入
-      //   采样突发段独立成采样遍是 probe-report 独立校准行为（cc192 pp3 实测
+      //   采样突发段独立成采样 chunk 是 probe-report 独立校准行为（cc192 pp3 实测
       //   12×(20 层窗+6 采样窗)），合并会破坏其强制短窗排除，不得触碰；Qwen 方案
-      //   遍界为 ArgMax 断链硬断（brkStart），本就不经此路径。Cast < 2 或不足
-      //   遍数一半（合成数据/无标记工具链）不启用，既有数据行为不变。
+      //   chunk 边界为 ArgMax 断链硬断（brkStart），本就不经此路径。Cast < 2 或不足
+      //   chunk 数一半（合成数据/无标记工具链）不启用，既有数据行为不变。
       if (scheme === 'glm' && cast.length >= 2 && cast.length * 2 >= passes.length && passes.length > 1) {
         var merged = [passes[0]];
         for (var mi = 1; mi < passes.length; mi++) {
@@ -1205,7 +1268,7 @@ function () {
             if (cast[ci].s >= gzLo && cast[ci].s <= gzHi) { hit = true; break; }
           }
           if (hit) merged.push(nxtP);
-          else { // 过切：并回前遍，重算遍统计（sampling 分类在其后统一进行）
+          else { // 过切：并回前一 chunk，重算 chunk 统计（sampling 分类在其后统一进行）
             prevP.winHi = nxtP.winHi;
             prevP.e = Math.max(prevP.e, nxtP.e);
             finalizePass(prevP, wins);
@@ -1215,9 +1278,9 @@ function () {
         passes = merged;
       }
 
-      // 遍级两分类（兜底）：遍总耗时 < 中位遍总耗时×samplingPassFrac → 整遍为采样/投机遍
-      // （cc192 pp3：12 层遍 ≈100-160ms vs 12 采样遍 ≈3-4ms；个别采样窗时长可越过窗级短窗
-      //   阈值混入，遍级判定修正——采样遍所有窗一律 short，不贡献模型层数）
+      // chunk 级两分类（兜底）：chunk 总耗时 < 中位 chunk 总耗时×samplingPassFrac → 整个 chunk 为采样/投机 chunk
+      // （cc192 pp3：12 chunk ≈100-160ms vs 12 采样 chunk ≈3-4ms；个别采样窗时长可越过窗级短窗
+      //   阈值混入，chunk 级判定修正——采样 chunk 所有窗一律 short，不贡献模型层数）
       var totals = passes.map(function (p) { return p.d; });
       totals.sort(function (a, b) { return a - b; });
       var medTotal = pct(totals, 0.5);
@@ -1233,9 +1296,9 @@ function () {
       // 组逐步标记 spec（判据见 hcSpecSteps）；无投机证据的数据不受影响
       if (scheme === 'hc') hcSpecSteps(wins, passes, argMaxExact.length ? argMaxExact : argMaxAll);
 
-      // MiniMax 遍级两分类：投机遍为单短窗（mm3 状态机 short 标记），其遍总耗时即投机
-      // 耗时 —— decode 文件投机遍可占多数（实测 87/116），中位遍总耗时被拉到投机量级，
-      // 上方时长阈值失效；改按「遍内全部窗均 short」判定（主遍 60 层窗 + tail 恒非全短）。
+      // MiniMax chunk 级两分类：投机 chunk 为单短窗（mm3 状态机 short 标记），其 chunk 总耗时即投机
+      // 耗时 —— decode 文件投机 chunk 可占多数（实测 87/116），中位 chunk 总耗时被拉到投机量级，
+      // 上方时长阈值失效；改按「chunk 内全部窗均 short」判定（主 chunk 60 层窗 + tail 恒非全短）。
       if (scheme === 'mm3') {
         for (var piM = 0; piM < passes.length; piM++) {
           if (passes[piM].sampling) continue;
@@ -1248,7 +1311,7 @@ function () {
       }
 
       // Qwen3.5-35B MTP / DeepSeek-V4（hc）MTP：主链之后的短链 FA+MoE / SWA+MoE 窗
-      // 已打 spec（qwenChainWindows / hcSpecSteps）。整遍窗均 spec → 强制采样遍
+      // 已打 spec（qwenChainWindows / hcSpecSteps）。整个 chunk 窗均 spec → 强制采样 chunk
       // （时长兜底对 FA+MoE 投机步可能不敏），并透出步号供 UI 分组。
       if (scheme === 'qwen' || scheme === 'hc' || scheme === 'glm') {
         for (var piQ = 0; piQ < passes.length; piQ++) {
@@ -1268,7 +1331,7 @@ function () {
         }
       }
 
-      // --- 遍相位（Prefill/Decode）：按遍内算子名证据判定（models.js phaseHints 可配）---
+      // --- chunk 相位（Prefill/Decode）：按 chunk 内算子名证据判定（models.js phaseHints 可配）---
       // prefill 证据（如 GDN 分块扫描 Chunk*）优先于 decode：vLLM chunked prefill
       // 迭代可同时携带 decode token（Chunk*+Recurrent* 并存，实测归 Prefill）；
       // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → null（不标注，兼容旧配置）
@@ -1302,7 +1365,7 @@ function () {
     p.d = p.e - p.s;
   }
 
-  /** 遍相位判定：遍时间域 [p.s, p.e] 内算子名证据计数 —— prefill 证据（GDN 分块
+  /** chunk 相位判定：chunk 时间域 [p.s, p.e] 内算子名证据计数 —— prefill 证据（GDN 分块
    *  扫描 Chunk* 等）命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取
    *  prefill 优先）；否则 decode 证据（Recurrent* 等）→ 'decode'；皆无 → null。 */
   function phaseOfPass(p, rowN, rowS, preK, decK) {

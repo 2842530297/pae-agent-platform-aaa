@@ -14,7 +14,7 @@
 - 层窗数：264；窗耗时 µs：min=2448 max=8214 p50=5516
 - HcPre 起点间隙 µs：p50=5548.3 p90=7184.5 p99=335817.3 max=470738.0
 - 窗边界间隙(post结束→下窗pre) µs：p50=32.3 p90=41.8 p95=49.0 p99=329452.0 max=464401.8
-- 最优遍切分（cv=0.000，阈值=49.3µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=49.3µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 12（首窗前 1，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,643404µs)、SparseAttnSharedkv(132次,111799µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(720次,106012µs)、HcPre(264次,90245µs)、aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul(132次,67209µs)、Compressor(168次,57184µs)、aclnnMatmul_MatMulV3Common_MatMulV3(132次,55078µs)、_compute_slot_mapping_kernel(72次,49828µs)、HcPost(264次,40563µs)、aclnnScatterNdUpdateV2_ScatterNdUpdateV2AiCore_ScatterNdUpdateV2(360次,31011µs)
@@ -28,7 +28,7 @@
 - 层窗数：264；窗耗时 µs：min=2443 max=8232 p50=5521
 - HcPre 起点间隙 µs：p50=5552.8 p90=7177.8 p99=335993.3 max=470826.0
 - 窗边界间隙(post结束→下窗pre) µs：p50=32.0 p90=41.5 p95=49.0 p99=329625.3 max=464490.3
-- 最优遍切分（cv=0.000，阈值=49.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=49.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 12（首窗前 1，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,639867µs)、SparseAttnSharedkv(132次,114832µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(720次,106518µs)、HcPre(264次,89619µs)、aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul(132次,67114µs)、Compressor(168次,58820µs)、aclnnMatmul_MatMulV3Common_MatMulV3(132次,54993µs)、_compute_slot_mapping_kernel(72次,49827µs)、HcPost(264次,40771µs)、aclnnScatterNdUpdateV2_ScatterNdUpdateV2AiCore_ScatterNdUpdateV2(360次,31201µs)
@@ -42,7 +42,7 @@
 - 层窗数：264；窗耗时 µs：min=2778 max=7496 p50=5706
 - HcPre 起点间隙 µs：p50=5769.3 p90=7150.8 p99=331901.5 max=451915.8
 - 窗边界间隙(post结束→下窗pre) µs：p50=33.0 p90=42.3 p95=49.0 p99=326806.0 max=446784.8
-- 最优遍切分（cv=0.000，阈值=55.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=55.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,651957µs)、SparseAttnSharedkv(132次,118360µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(720次,104694µs)、HcPre(264次,88479µs)、aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul(132次,67004µs)、hcom_receive__044_3_1(1次,65337µs)、Compressor(192次,64047µs)、hcom_receive__044_0_1(1次,63625µs)、hcom_receive__044_11_1(1次,62658µs)、hcom_receive__044_5_1(1次,61974µs)
@@ -56,7 +56,7 @@
 - 层窗数：264；窗耗时 µs：min=2785 max=7490 p50=5693
 - HcPre 起点间隙 µs：p50=5741.5 p90=7136.8 p99=331911.8 max=451928.5
 - 窗边界间隙(post结束→下窗pre) µs：p50=31.8 p90=41.8 p95=48.0 p99=326807.0 max=446792.0
-- 最优遍切分（cv=0.000，阈值=50.8µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=50.8µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,651860µs)、SparseAttnSharedkv(132次,121339µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(720次,104680µs)、HcPre(264次,88418µs)、aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul(132次,67135µs)、Compressor(192次,65149µs)、hcom_receive__529_0_1(1次,61738µs)、hcom_receive__529_3_1(1次,61497µs)、hcom_receive__529_11_1(1次,60475µs)、hcom_receive__529_5_1(1次,60401µs)
@@ -70,7 +70,7 @@
 - 层窗数：264；窗耗时 µs：min=2775 max=10729 p50=5657
 - HcPre 起点间隙 µs：p50=5713.5 p90=7080.3 p99=333077.8 max=438192.8
 - 窗边界间隙(post结束→下窗pre) µs：p50=31.3 p90=47.8 p95=49.8 p99=328021.5 max=432827.3
-- 最优遍切分（cv=0.000，阈值=50.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=50.5µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,621302µs)、SparseAttnSharedkv(132次,126292µs)、hcom_receive__375_3_1(1次,109148µs)、hcom_receive__375_11_1(1次,105856µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(732次,105736µs)、hcom_receive__375_0_1(1次,105577µs)、hcom_receive__375_5_1(1次,105137µs)、HcPre(264次,89212µs)、Compressor(204次,70531µs)、hcom_receive__375_2_1(1次,68429µs)
@@ -84,7 +84,7 @@
 - 层窗数：264；窗耗时 µs：min=2777 max=11072 p50=5655
 - HcPre 起点间隙 µs：p50=5719.8 p90=7060.0 p99=333079.8 max=438188.0
 - 窗边界间隙(post结束→下窗pre) µs：p50=31.5 p90=48.8 p95=50.3 p99=328027.0 max=432818.5
-- 最优遍切分（cv=0.000，阈值=53.0µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
+- 最优 chunk 切分（cv=0.000，阈值=53.0µs）：各组窗口数：22,22,22,22,22,22,22,22,22,22,22,22
 - Cast 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 0（首窗前 0，窗内 0，末窗后 0）
 - 总耗时 Top10：MegaMoe(132次,621535µs)、SparseAttnSharedkv(132次,130528µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(732次,106045µs)、hcom_receive__535_11_1(1次,105504µs)、hcom_receive__535_3_1(1次,105086µs)、hcom_receive__535_0_1(1次,104748µs)、hcom_receive__535_5_1(1次,102782µs)、HcPre(264次,88902µs)、Compressor(204次,71849µs)、aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul(132次,66947µs)
@@ -98,7 +98,7 @@
 - 层窗数：312；窗耗时 µs：min=365 max=7895 p50=5163
 - HcPre 起点间隙 µs：p50=5618.0 p90=7467.8 p99=308781.3 max=447680.3
 - 窗边界间隙(post结束→下窗pre) µs：p50=34.3 p90=131.8 p95=8174.8 p99=308142.0 max=447040.0
-- 最优遍切分（cv=0.000，阈值=8277.5µs）：各组窗口数：26,26,26,26,26,26,26,26,26,26,26,26
+- 最优 chunk 切分（cv=0.000，阈值=8277.5µs）：各组窗口数：26,26,26,26,26,26,26,26,26,26,26,26
 - Cast 落点：共 12（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 174（首窗前 0，窗内 0，末窗后 15）
 - 总耗时 Top10：MegaMoe(156次,622568µs)、hcom_receive__491_3_1(1次,140021µs)、hcom_receive__491_0_1(1次,139738µs)、hcom_receive__491_11_1(1次,139400µs)、hcom_receive__491_5_1(1次,134819µs)、SparseAttnSharedkv(156次,113436µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(876次,102956µs)、hcom_receive__491_2_1(1次,87403µs)、HcPre(312次,83644µs)、aclnnMatmul_MatMulV3Common_MatMulV3(179次,65689µs)
@@ -112,7 +112,7 @@
 - 层窗数：312；窗耗时 µs：min=364 max=8181 p50=5186
 - HcPre 起点间隙 µs：p50=5591.5 p90=7478.0 p99=308776.8 max=447672.5
 - 窗边界间隙(post结束→下窗pre) µs：p50=33.0 p90=127.8 p95=8180.0 p99=308140.8 max=447036.0
-- 最优遍切分（cv=0.000，阈值=8289.5µs）：各组窗口数：26,26,26,26,26,26,26,26,26,26,26,26
+- 最优 chunk 切分（cv=0.000，阈值=8289.5µs）：各组窗口数：26,26,26,26,26,26,26,26,26,26,26,26
 - Cast 落点：共 12（首窗前 0，窗内 0，末窗后 0）
 - ArgMax 落点：共 174（首窗前 0，窗内 0，末窗后 15）
 - 总耗时 Top10：MegaMoe(156次,619867µs)、hcom_receive__394_11_1(1次,140427µs)、hcom_receive__394_0_1(1次,140084µs)、hcom_receive__394_3_1(1次,136137µs)、hcom_receive__394_5_1(1次,134003µs)、SparseAttnSharedkv(156次,116850µs)、aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3(876次,103642µs)、hcom_receive__394_2_1(1次,83764µs)、HcPre(312次,83702µs)、aclnnMatmul_MatMulV3Common_MatMulV3(179次,65539µs)
@@ -192,47 +192,47 @@
 - 每个 HcPre→HcPost 窗包裹**一个半层**：奇数窗（1,3,5,…）为**注意力半层**（SparseAttnSharedkv、
   aclnnQuantMatmulWeightNz、TransposeBatchMatMul、Compressor、hcom_alltoall 等），偶数窗为 **MoE 半层**
   （MegaMoe 4.8–7.4ms、DequantSwigluQuant、MoeGatingTopKHash、allgather/alltoall/reduce_scatter AicpuKernel 等），
-  严格交替；pp0/pp1/pp2/pp3 每个 stage 的每遍均以注意力窗起始。
+  严格交替；pp0/pp1/pp2/pp3 每个 stage 的每个 chunk 均以注意力窗起始。
 - 用户需求中的结构单元（SWA+MoE / C4A+MoE）即一对窗 = 模型 1 层。**「模型层」= 注意力窗 + MoE 窗
   = 2 个 HcPre 窗**；层耗时（需求口径）= 该层 MoE 窗的 HcPost(Start+Dur) − 该层注意力窗的 HcPre(Start)。
-- pp0/pp1/pp2 每 stage 每遍 22 窗 = 11 层；pp3 每遍 20 大窗 = 10 层 + 6 短窗。
+- pp0/pp1/pp2 每 stage 每个 chunk 22 窗 = 11 层；pp3 每个 chunk 20 大窗 = 10 层 + 6 短窗。
 - **层区间连续假设下跨 pp 重建**：pp0→1-11 层、pp1→12-22、pp2→23-33、pp3→34-43；
   Flash 块边界 [0,2,22,43] 与 pp1 末层 22 / pp2 首层 23 天然吻合（C4A 两段的分界恰为 pp1/pp2 分界）。
-  Σ各 pp 级每遍层数 = 11+11+11+10 = **43 ✓ 与 DeepSeek-V4-Flash 精确匹配**。
+  Σ各 pp 级每个 chunk 层数 = 11+11+11+10 = **43 ✓ 与 DeepSeek-V4-Flash 精确匹配**。
 
 ### 2. pp3 的 6 短窗 = 采样/投机解码段（非模型层）
 
-- pp3 每遍 26 窗实为 **12 ×（20 层窗 + 6 短窗）**：短窗 ~0.37–0.70ms（大窗 3.6–8.0ms，比值 >5×），
+- pp3 每个 chunk 26 窗实为 **12 ×（20 层窗 + 6 短窗）**：短窗 ~0.37–0.70ms（大窗 3.6–8.0ms，比值 >5×），
   但仍是完整的注意力+MoE 交替对（3 对），体量极小 = 每 chunk 尾部的采样与投机解码（MTP/EAGLE 类草稿步，
   只出现在末级 pp3）。
 - ArgMax（pp3 共 174，其中 ArgMaxV2 精确名 72）全部落在采样段前后：每 chunk 层段结束后 ~3 个 +
   短窗段结束后 10–15 个，绝不落在层窗内（Cast/ArgMax 落点统计：窗内 0）。
 - Cast（`GeScalar_CastAiCore_Cast`，pp3 上为 `aclnnGeScalar_CastAiCore_Cast`，共 12 = 每 chunk 1 个，
-  恰在每遍首个层窗前）→ 主模型起始定位可靠；只存在于 pp0/pp3（前/后处理锚点在无 Cast 的 pp1/pp2 缺失，
+  恰在每 chunk 首个层窗前）→ 主模型起始定位可靠；只存在于 pp0/pp3（前/后处理锚点在无 Cast 的 pp1/pp2 缺失，
   以「无主模型标记」降级并提示）。
 
-### 3. 遍（chunk）切分阈值（定稿）
+### 3. chunk切分阈值（定稿）
 
 - 层窗边界间隙（前一 HcPost 结束 → 后一 HcPre 起点）三峰清晰：
   窗内 p50≈32µs / p95≈49µs；pp3 的 20→6 采样段间隙 ≈8.3ms；chunk 间 p99≈310–335ms。
 - **定稿阈值 T = max(p90×K1, p50 + K2)，K1=2.5、K2=100（µs）**：
-  pp0-2：p50≈32、p90≈42 → T≈132µs；pp3：p50≈34、p90≈132 → T≈330µs。均正确把每个 chunk 切成一遍
-  （pp3 切成 24 遍 = 12×(20 层遍 + 6 采样遍)，与 probe 原 8.3ms 阈值 12×26 语义等价，后者便于
-  跨 stage 逐 chunk 对齐，前者便于遍内分类——seg.js 采用**两遍分段**：大间隙切 chunk，再在 chunk 内
+  pp0-2：p50≈32、p90≈42 → T≈132µs；pp3：p50≈34、p90≈132 → T≈330µs。均正确把每个 chunk 切成一个 chunk
+  （pp3 切成 24 chunk = 12×(20 chunk + 6 采样 chunk)，与 probe 原 8.3ms 阈值 12×26 语义等价，后者便于
+  跨 stage 逐 chunk 对齐，前者便于 chunk 内分类——seg.js 采用**两遍分段**：大间隙切 chunk，再在 chunk 内
   以短窗阈值区分层窗/采样窗）。
-- 结果规整度：cv=0.000（12 组同窗数），无任何 stage 出现遍间窗口数漂移。
+- 结果规整度：cv=0.000（12 组同窗数），无任何 stage 出现 chunk 间窗口数漂移。
 
 ### 4. 窗内短窗分类阈值（定稿）
 
-- 遍内窗耗时 < 该遍众数窗耗时 × 0.3 → 判定为「采样/投机解码窗」（短窗 0.37–0.70ms vs 大窗 ≥3.6ms，
+- chunk 内窗耗时 < 该 chunk 众数窗耗时 × 0.3 → 判定为「采样/投机解码窗」（短窗 0.37–0.70ms vs 大窗 ≥3.6ms，
   实际比值 >5×，0.3 余量充足）。短窗不计入模型层数；其后的 ArgMax 聚簇作为「投机推理尾段」标注。
 
 ### 5. 模型匹配规则（定稿）
 
-- 整模型单文件：一遍的「层窗对数」== 模型层数 → exact（Flash 43 / Pro 61）。若一遍恰为
+- 整模型单文件：一个 chunk 的「层窗对数」== 模型层数 → exact（Flash 43 / Pro 61）。若一个 chunk 恰为
   model.layers 个 HcPre 窗（单窗=整层形态，尚无样本），按单窗/层渲染，二者均以层数为准。
-- 分卡 run：各 stage 的**层遍**按序号 k 跨卡对齐（stage 文件内剔除采样遍后，各 stage 层遍数应相等），
-  对每 k 求 Σ_s(该 stage 层遍 k 的层窗对数)；Σ==43/61 → exact 重建全局层序（连续切分假设，界面上注明）；
+- 分卡 run：各 stage 的**chunk**按序号 k 跨卡对齐（stage 文件内剔除采样 chunk 后，各 stage chunk 数应相等），
+  对每 k 求 Σ_s(该 stage chunk k 的层窗对数)；Σ==43/61 → exact 重建全局层序（连续切分假设，界面上注明）；
   恒定但不等 → unknown（实测 N 层）；随 k 漂移 → weak，逐卡视图并显著提示。
 - A2 组与 prof_0728 无裸 `HcPre`/`HcPost`（A2 为 `HcPre_<hash>_0` 哈希后缀形态；prof_0728 完全无标记）→
   **层标记匹配必须容忍前缀**（`Name === 'HcPre' || Name.startsWith('HcPre_')`），并保留无标记退化视图。
@@ -246,9 +246,9 @@
 
 ### 7. 已知边界（实现注意）
 
-- A2 pp0 卡（111 行纯通信、无层标记）→ 该 stage 层遍数=0，Σ 校验失败 → run 级弱化提示，UI 显示该卡
+- A2 pp0 卡（111 行纯通信、无层标记）→ 该 stage chunk 数=0，Σ 校验失败 → run 级弱化提示，UI 显示该卡
   为「仅通信卡」并跳过其层重建，不阻断其余 stage。
-- A2 各 rank 层窗数（pp1:17、pp2:18 等）与 cc192 不同 → 窗口数/遍不可跨样本硬编码，一律按上述
+- A2 各 rank 层窗数（pp1:17、pp2:18 等）与 cc192 不同 → 窗口数/chunk 不可跨样本硬编码，一律按上述
   数据驱动规则即时判定。
 - 主模型语义（Cast 起始、ArgMax 结束、前/后处理、投机计数）按需求 3.1 只用于**整模型单文件**形态；
   分卡 run 形态以「chunk 尾段 + ArgMax 聚簇」呈现，不套用逐 ArgMax 投机计数（pp3 每 chunk 10–18 个

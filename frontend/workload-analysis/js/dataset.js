@@ -74,7 +74,7 @@ function () {
    *      下一 Prefill chunk / Decode；Decode 层窗数同 Prefill 不得当采样；Prefill/
    *      Decode = 算子名 + 时长（Decode 明显短于 Prefill）；GQA = FusedInferAttentionScore
    *      （Prefill/Decode 同算子）。 */
-  var ENGINE_VER = 17;
+  var ENGINE_VER = 18;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -631,8 +631,11 @@ function () {
     //   Cast 每个 chunk 1 个在首窗前（前处理尾部）；ArgMax 采样簇在末窗 HcPost 之后。
     var mk = seg.markers;
     var pLo = primary.winLo, pHi = primary.winHi;
-    var firstW = seg.windows[pLo];
-    var lastW = seg.windows[pHi];
+    // 主模型窗（剔除短窗/投机窗）：MTP 并入 Prefill/Decode 后 chunk 末窗是投机，
+    // 结束锚点仍取「末模型窗之后的首个 ArgMax」（主采样），其后才是投机 ArgMax。
+    var primWs = modelWindowsOfPass(seg, primary);
+    var firstW = primWs.length ? primWs[0] : seg.windows[pLo];
+    var lastW = primWs.length ? primWs[primWs.length - 1] : seg.windows[pHi];
     // 结束锚点：优先精确 ArgMaxV2 名，回退子串。取「末窗结束后的首个 ArgMax」（主采样）；
     // 若不存在则取主 chunk 窗界内最后一个（罕见）
     var argIn = mk.argMaxExact.length ? mk.argMaxExact : mk.argMaxAll;
@@ -682,7 +685,6 @@ function () {
     }
     // 后处理末界 = 主 chunk 末个「模型窗」（短窗/模型尾窗剔除同口径）——Qwen 模型尾
     // （final norm + lm_head）窗的耗时归后处理，不算层
-    var primWs = modelWindowsOfPass(seg, primary);
     var lastUnitW = primWs.length ? primWs[primWs.length - 1] : lastW;
     // Qwen：前处理 = Index ~ 首层 GemmaRmsNorm（缺 Index 回退 Cast）；
     // 后处理 = 链末 ANB（tail）~ ArgMax。

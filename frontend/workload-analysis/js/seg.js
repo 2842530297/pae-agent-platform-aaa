@@ -1115,16 +1115,19 @@ function () {
     var rowS = new Array(rows.length);   // 每行归零后 start；无 start 行 = NaN
     var rowD = new Array(rows.length);   // 每行 duration
     var rowN = new Array(rows.length);   // 驻留 name（null = 无）
+    var rowSh = new Array(rows.length);  // Input Shapes 原文（无列 = ''）
+    var hasShapes = map.has && map.has('shapes');
 
     for (var ri = 1; ri < rows.length; ri++) {
       var row = rows[ri];
-      if (!row) { rowS[ri] = NaN; continue; }
+      if (!row) { rowS[ri] = NaN; rowSh[ri] = ''; continue; }
       var nm = map.getTrim(row, nameKey);
       rowN[ri] = nm ? (intern ? intern(nm) : nm) : null;
       var s = csv.num(map.get(row, startKey));
       rowS[ri] = (s === null) ? NaN : s;
       if (s !== null && s < minStart) minStart = s;
       rowD[ri] = csv.num(map.get(row, durKey));
+      rowSh[ri] = hasShapes ? (map.get(row, 'shapes') || '') : '';
     }
     var nKernels = 0, nWithTime = 0;
     for (var ri2 = 1; ri2 < rows.length; ri2++) {
@@ -1449,17 +1452,25 @@ function () {
         }
       }
 
-      // --- chunk 相位（Prefill/Decode）：算子名证据 + 时长兜底 ---
+      // Prefill/Decode 含主模型 + 投机：全 spec 的 MTP chunk 并回上一主 chunk。
+      // 切界只靠 slot_mapping（及间隙/Cast 合并），不把投机单独成组。
+      passes = absorbSpecPasses(wins, passes);
+
+      // --- chunk 相位（Prefill/Decode）：算子名证据 + Input Shapes 首维 + 时长兜底 ---
       // prefill 证据（如 GDN 分块扫描 Chunk*）优先于 decode：vLLM chunked prefill
       // 迭代可同时携带 decode token（Chunk*+Recurrent* 并存，实测归 Prefill）；
-      // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → 时长兜底。
-      // Decode 前处理+主模型+后处理明显短于 Prefill（slot_mapping 切开后的主 chunk）。
+      // 仅 decode 证据（Recurrent*）→ decode；两者皆无 → 形状/时长兜底。
+      // 相位算子只扫主模型段（投机窗可能含 Indexer/SFA，不能把 Decode 标成 Prefill）。
+      // Decode 前处理+主模型+投机明显短于 Prefill（slot_mapping 切开后的主 chunk）；
+      // Decode 算子 Input Shapes 第一维通常很小（token=1 量级）。
       var ph = sem.phaseHints || {};
       var preK = ph.prefill || [], decK = ph.decode || [];
       for (var ppi = 0; ppi < passes.length; ppi++) {
+        var span = mainSpanOfPass(passes[ppi], wins);
         passes[ppi].phase = (preK.length || decK.length) ?
-          phaseOfPass(passes[ppi], rowN, rowS, preK, decK) : null;
+          phaseOfPass(span, rowN, rowS, preK, decK) : null;
       }
+      refinePhaseByShape(passes, rowS, rowSh, wins, sp.decodeShapeDimMax);
       refinePhaseByDuration(passes, sp.phaseDurRatio);
     }
 
@@ -1485,6 +1496,54 @@ function () {
     p.d = p.e - p.s;
   }
 
+  /** chunk 是否整段投机窗（MTP 草稿，不计模型层） */
+  function passAllSpec(wins, p) {
+    if (!p || p.winLo == null || p.winHi < p.winLo) return false;
+    var n = 0, nSpec = 0;
+    for (var i = p.winLo; i <= p.winHi; i++) {
+      n++;
+      if (wins[i] && wins[i].spec) nSpec++;
+    }
+    return n > 0 && nSpec === n;
+  }
+
+  /** 全 spec 的 MTP chunk 并入上一主模型 chunk：Prefill/Decode = 主模型+投机，
+   *  切界靠 slot_mapping，不把投机单独成组。 */
+  function absorbSpecPasses(wins, passes) {
+    if (!passes || passes.length < 2) return passes;
+    var out = [passes[0]];
+    for (var i = 1; i < passes.length; i++) {
+      var p = passes[i];
+      var prev = out[out.length - 1];
+      var specOnly = !!(p && (p.mtp || passAllSpec(wins, p)));
+      var prevMain = prev && !prev.mtp && !passAllSpec(wins, prev);
+      if (specOnly && prevMain) {
+        prev.winHi = p.winHi;
+        prev.e = Math.max(prev.e, p.e);
+        finalizePass(prev, wins);
+        prev.sampling = false;
+        prev.mtp = false;
+        prev.specStep = undefined;
+      } else {
+        out.push(p);
+      }
+    }
+    for (var k = 0; k < out.length; k++) out[k].k = k;
+    return out;
+  }
+
+  /** 主模型时间域：投机窗之前。相位/形状判定只用这段，避免 MTP 的 Indexer/SFA
+   *  把 Decode 标成 Prefill；chunk 总耗时仍含投机（Prefill ≫ Decode）。 */
+  function mainSpanOfPass(p, wins) {
+    var e = p.e;
+    if (wins && p.winLo != null) {
+      for (var i = p.winLo; i <= p.winHi; i++) {
+        if (wins[i] && wins[i].spec) { e = wins[i].s; break; }
+      }
+    }
+    return { s: p.s, e: e };
+  }
+
   /** chunk 相位判定：chunk 时间域 [p.s, p.e] 内算子名证据计数 —— prefill 证据（GDN 分块
    *  扫描 Chunk* 等）命中 → 'prefill'（chunked prefill 迭代可混 decode 算子，取
    *  prefill 优先）；否则 decode 证据（Recurrent* 等）→ 'decode'；皆无 → null。 */
@@ -1505,7 +1564,7 @@ function () {
     return nPre > 0 ? 'prefill' : (nDec > 0 ? 'decode' : null);
   }
 
-  /** Decode 前处理+主模型+后处理明显短于 Prefill：主模型 chunk 最长/最短 ≥ ratio
+  /** Decode 前处理+主模型+投机明显短于 Prefill：主模型 chunk 最长/最短 ≥ ratio
    *  时，短侧标 decode；未标注的长侧标 prefill。采样/MTP chunk 不参与。 */
   function refinePhaseByDuration(passes, ratio) {
     ratio = ratio != null ? ratio : 5;
@@ -1526,6 +1585,54 @@ function () {
       var p = passes[idxs[k]];
       if (p.d < cut) p.phase = 'decode';
       else if (!p.phase) p.phase = 'prefill';
+    }
+  }
+
+  /** Input Shapes 第一维（token 维）。`2048,128` / `(1, 4096)` / `1` → 数字。 */
+  function firstShapeDim(sh) {
+    if (sh == null || sh === '') return null;
+    var m = String(sh).match(/(\d+)/);
+    if (!m) return null;
+    var n = +m[1];
+    return isFinite(n) && n > 0 ? n : null;
+  }
+
+  /** Decode 算子 Input Shapes 第一维通常很小。主模型段中位数 ≤ maxDec，或
+   *  同文件大/小维差 ≥8× 时短侧 → decode；未标注长侧 → prefill。三族共用。 */
+  function refinePhaseByShape(passes, rowS, rowSh, wins, maxDec) {
+    maxDec = maxDec != null ? maxDec : 16;
+    if (!rowSh || !rowS) return;
+    var idxs = [], meds = [];
+    for (var i = 0; i < passes.length; i++) {
+      if (passes[i].sampling || passes[i].mtp) continue;
+      var span = mainSpanOfPass(passes[i], wins);
+      var dims = [];
+      for (var ri = 1; ri < rowSh.length; ri++) {
+        var s = rowS[ri];
+        if (isNaN(s) || s < span.s || s > span.e) continue;
+        var d = firstShapeDim(rowSh[ri]);
+        if (d != null) dims.push(d);
+      }
+      if (!dims.length) continue;
+      idxs.push(i);
+      meds.push(median(dims));
+    }
+    if (!idxs.length) return;
+    var maxM = 0, minM = Infinity;
+    for (var j = 0; j < meds.length; j++) {
+      if (meds[j] > maxM) maxM = meds[j];
+      if (meds[j] < minM) minM = meds[j];
+    }
+    var split = idxs.length >= 2 && minM > 0 && maxM >= Math.max(maxDec * 4, minM * 8);
+    for (var k = 0; k < idxs.length; k++) {
+      var p = passes[idxs[k]];
+      if (split) {
+        if (meds[k] <= maxDec || meds[k] < Math.sqrt(maxM * minM)) p.phase = 'decode';
+        else if (!p.phase) p.phase = 'prefill';
+      } else if (!p.phase) {
+        if (meds[k] <= maxDec) p.phase = 'decode';
+        else if (meds[k] > maxDec * 4) p.phase = 'prefill';
+      }
     }
   }
 
@@ -1563,6 +1670,9 @@ function () {
     windowKindHint: windowKindHint,
     phaseOfPass: phaseOfPass,
     refinePhaseByDuration: refinePhaseByDuration,
+    refinePhaseByShape: refinePhaseByShape,
+    firstShapeDim: firstShapeDim,
+    absorbSpecPasses: absorbSpecPasses,
     KIND_HINTS: KIND_HINTS,
     pct: pct, median: median
   };

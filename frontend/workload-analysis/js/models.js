@@ -5,8 +5,11 @@
  *
  * 全局不变量（现有模型与未来新增模型一律遵守，禁止按模型另写切分）：
  *   chunk 只按 `_compute_slot_mapping_kernel`（markers.slotMap）切开；没有该算子
- *   → 整段同一 chunk。PP 只看相邻两次之间层数是否为整模型的几分之一。
- *   每份 Profiling 的主模型 chunk 必须落到 Prefill 或 Decode，界面画对应方块。 */
+ *   → 整段同一 chunk。连续多段（算子被断开）合成一次切点。PP 只看相邻两次之间
+ *   层数是否为整模型的几分之一。
+ *   每份 Profiling 的主模型 chunk 必须落到 Prefill 或 Decode，界面画对应方块。
+ *   主模型 ArgMax 之后的投机（GemmaRmsNorm→ArgMax 一步，步内可多 Gemma）不计层；
+ *   识别不准时，chunk 前缀层符合某模型结构即可标出该模型。 */
 (function (root) {
   'use strict';
 
@@ -398,7 +401,8 @@
     splitProfile: {
       /* chunkCut — 全局不变量（现有 + 未来新增模型，禁止按模型另开切分路径）：
        *   只按 markers.slotMap（`_compute_slot_mapping_kernel`）切开；无该算子 →
-       *   同一 chunk。K1/K2 仅作窗间隙统计参考，不再切 chunk。 */
+       *   同一 chunk。连续多段（算子被断开成相邻片段，或时间紧挨着）合成一次。
+       *   K1/K2 仅作窗间隙统计参考，不再切 chunk。 */
       chunkCut: 'slotMap',
       /* 阶段0 探测校准（probe-report.md 结论段）定稿，勿随意改：
        * K1/K2 — 层窗边界间隙统计参考（不再用作 chunk 切分）。 */

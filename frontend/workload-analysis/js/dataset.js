@@ -82,8 +82,11 @@ function () {
    *      并画方块（无算子/形状证据时按时长或默认 Prefill）；
    *  21 = Qwen 链内 `IndexAiCore_Index` 不再断链（35B 层内上千次 Index 会把每个
    *      chunk 掐成 1 窗）；切 chunk 只认 slot_mapping。LA 证据补 CausalConv1d /
-   *      fused_gdn_gating / recompute_w_u_fwd。 */
-  var ENGINE_VER = 21;
+   *      fused_gdn_gating / recompute_w_u_fwd。
+   *  22 = 连续 `_compute_slot_mapping_kernel`（算子被断开成多段）合成一次切点。
+   *  23 = 主 ArgMax 后投机按 Gemma→ArgMax 收一步（步内多 Gemma 不当新层）；
+   *      投机不得污染下一主 chunk 层数；前缀层符合结构即可大胆标模型。 */
+  var ENGINE_VER = 23;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -202,7 +205,9 @@ function () {
       if (units && !formMatches(m, units)) continue;
       return { model: m, layers: unitCount };
     }
-    // 整模型层数多 1..8：MTP 投机层并入本 chunk（81=3+78）时剥掉头/尾再配
+    // 整模型层数多 1..16：MTP 投机层并入本 chunk 时剥掉头/尾再配。
+    // 有结构声明的模型：前/后精确 layers 位形态吻合即可大胆命中（投机识别不准时
+    // 仍按前缀标模型）；无结构声明的（DeepSeek）仍要求剥掉段像 MTP。
     if (units) {
       var stripped = matchMtpStrip(units, models, ffnForm, opts);
       if (stripped) return stripped;
@@ -222,8 +227,28 @@ function () {
     var moe = (u.w1 && u.w1.moe) || (u.w0 && u.w0.moe);
     return !!(moe && u.w0 && u.w0.dsa);
   }
+  /** 有层型/单位形态声明 → 前缀吻合即可大胆标模型（不依赖投机窗是否打上 spec）。 */
+  function hasStructGate(m) {
+    if (m._unitKinds) return true;
+    var exp = m._expanded;
+    if (!exp) return false;
+    for (var t = 1; t <= exp.layers; t++) {
+      var ty = exp[t] && exp[t].type;
+      if (ty === 'LA' || ty === 'FA' || ty === 'DSA' || ty === 'SFA') return true;
+    }
+    return false;
+  }
+  function looksLikeSpecExtra(u) {
+    if (looksLikeMtpUnit(u)) return true;
+    if (!u) return false;
+    if (u.w0 && (u.w0.spec || u.w0.short) && u.w1) return true;
+    // Qwen 投机常见 FA+MoE / FA+FFN（未打 spec 时）
+    return !!(u.w0 && u.w0.fa && u.w1 && (u.w1.moe || u.w1.ffn || u.kind === 'pair'));
+  }
   function matchMtpStrip(units, models, ffnForm, opts) {
-    var maxExtra = 8;
+    var maxExtra = 16;
+    var maxBold = 6; // 无投机形态时最多按前缀剥这么多层
+    var best = null;
     for (var i = 0; i < models.length; i++) {
       var m = models[i];
       var extra = units.length - m.layers;
@@ -231,18 +256,22 @@ function () {
       if (opts.scheme && m.chain && m.chain !== opts.scheme) continue;
       if (ffnForm === 'moe' && m.denseFFN) continue;
       if (ffnForm === 'dense' && m.moeFFN) continue;
-      var pre = units.slice(0, extra);
-      var rest = units.slice(extra);
-      if (pre.every(looksLikeMtpUnit) && formMatches(m, rest)) {
-        return { model: m, layers: m.layers, skipHead: extra };
-      }
+      var bold = hasStructGate(m);
       var head = units.slice(0, m.layers);
       var suf = units.slice(m.layers);
-      if (suf.every(looksLikeMtpUnit) && formMatches(m, head)) {
-        return { model: m, layers: m.layers, skipTail: extra };
+      if (formMatches(m, head) && (suf.every(looksLikeSpecExtra) || (bold && extra <= maxBold))) {
+        var recT = { model: m, layers: m.layers, skipTail: extra };
+        if (!best || extra < best.extra) best = { extra: extra, rec: recT };
+        continue;
+      }
+      var pre = units.slice(0, extra);
+      var rest = units.slice(extra);
+      if (formMatches(m, rest) && (pre.every(looksLikeSpecExtra) || (bold && extra <= maxBold))) {
+        var recH = { model: m, layers: m.layers, skipHead: extra };
+        if (!best || extra < best.extra) best = { extra: extra, rec: recH };
       }
     }
-    return null;
+    return best ? best.rec : null;
   }
   /** PP 前缀/末段分片匹配（matchModel 整模型未命中后的回退；单卡 whole 开 PP 场景）：
    *  单卡 profiling 只含一个 stage 的层。首 stage（pp0）= 整模型前缀：实测
@@ -745,7 +774,12 @@ function () {
           k: i + 1, sampling: !!p.sampling, isPrimary: isPrimary, phase: p.phase || null,
           mtp: !!p.mtp, specStep: p.specStep || 0,
           nWin: p.nWin, nShort: p.nShort, s: p.s, e: p.e, d: p.d,
-          layerUnits: u.units.length, pairForm: u.pairForm
+          layerUnits: (function () {
+            var nU = u.units.length;
+            if (isPrimary && skipHead) nU -= skipHead;
+            else if (isPrimary && skipTail) nU -= skipTail;
+            return nU;
+          })(), pairForm: u.pairForm
         };
       }),
       // UI 树层节点数据源（primary chunk）：层号 = 全局层号（末段分片 j → total-L+j，前缀 1 起）

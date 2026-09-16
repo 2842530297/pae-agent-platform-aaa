@@ -38,9 +38,10 @@
  *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对）只标 FA
  *     窗起点，不切 chunk。ArgMaxV2 断链后首个普通 RmsNorm 开投机 MTP 单窗（short，
  *     并入本 chunk）；末 SA moe 后 ANB 止于 ArgMaxV2 → tail 尾窗（final norm + lm_head，不计层）。
- *   - chunk 切分：所有模型一律按 `_compute_slot_mapping_kernel` 切开；没有该算子 →
- *     整段同一 chunk（层间间隙 / ArgMax / MTP 都不另切）。PP 不靠切分，而靠「相邻两次
- *     slot_mapping 之间层数 < 整模型」推断（如 27B 48 层、slot 间 12 层 → PP4）。
+   *   - chunk 切分：所有模型一律按 `_compute_slot_mapping_kernel` 切开；没有该算子 →
+   *     整段同一 chunk（层间间隙 / ArgMax / MTP 都不另切）。连续多段（算子被断开成
+   *     相邻片段，或时间紧挨着）合成一次切点。PP 不靠切分，而靠「相邻两次
+   *     slot_mapping 之间层数 < 整模型」推断（如 27B 48 层、slot 间 12 层 → PP4）。
  *   - 短窗：窗耗时 < 该文件众数窗耗时 × shortWindowFrac(0.3) → 采样/投机解码窗（不计模型层数）；
  *     仅对无 role 的窗（Hc 方案）生效 —— GLM/Qwen 模块窗耗时天然悬殊（GDN≪FFN），
  *     采样/投机 chunk 改由 chunk 级兜底判定。
@@ -185,14 +186,35 @@ function () {
     return !!(m.qwen && m.qwen.slotMap && nm.indexOf(m.qwen.slotMap.value) >= 0);
   }
   function isQwenSlotMapName(nm, sem) { return isSlotMapName(nm, sem); }
+  /** 同一 `_compute_slot_mapping_kernel` 被工具链拆成多段时的片段间隔上限（µs）。
+   *  连续（中间无其它算子）一律合成一次；中间夹了短算子但时间紧挨着也合成。 */
+  var SLOT_FRAG_SLACK = 500;
+  function slotMapContinues(s, lastWasSlot, runE) {
+    if (lastWasSlot) return true;
+    return runE != null && s <= runE + SLOT_FRAG_SLACK;
+  }
   /** `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点
-   *  （首 chunk 前处理里那次会被 applyChunkCutBreaks 因 ≤ 首窗而跳过）。 */
-  function collectChunkCuts(rowN, rowS, sem) {
-    var cuts = [];
+   *  （首 chunk 前处理里那次会被 applyChunkCutBreaks 因 ≤ 首窗而跳过；
+   *   连续/紧挨着的断开片段只保留首段起点）。 */
+  function collectChunkCuts(rowN, rowS, sem, rowD) {
+    var items = [];
     for (var i = 1; i < rowN.length; i++) {
       var nm = rowN[i], s = rowS[i];
       if (!nm || isNaN(s)) continue;
-      if (isSlotMapName(nm, sem)) cuts.push(s);
+      items.push({ nm: nm, s: s, e: s + ((rowD && rowD[i]) || 0), i: i });
+    }
+    items.sort(function (a, b) { return a.s - b.s || a.i - b.i; });
+    var cuts = [];
+    var lastWasSlot = false, runE = null;
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (isSlotMapName(it.nm, sem)) {
+        if (!slotMapContinues(it.s, lastWasSlot, runE)) cuts.push(it.s);
+        runE = Math.max(runE == null ? it.e : runE, it.e);
+        lastWasSlot = true;
+      } else {
+        lastWasSlot = false;
+      }
     }
     return cuts;
   }
@@ -643,6 +665,16 @@ function () {
         continue;
       }
       if (ev.k === 13 || ev.k === 16) { // Index / slot_mapping → 下一主 chunk（不用 Cast：Cast 常夹在 ArgMax 与 MTP 之间，会把投机并进下一 chunk）
+        if (ev.k === 16) {
+          var prevSlotEv = null;
+          for (var ps = i - 1; ps >= 0; ps--) {
+            if (evs[ps].k === 16) { prevSlotEv = evs[ps]; break; }
+          }
+          if (prevSlotEv) {
+            var pe = prevSlotEv.s + (rowD[prevSlotEv.ri] || 0);
+            if (evs[i - 1].k === 16 || ev.s <= pe + SLOT_FRAG_SLACK) continue;
+          }
+        }
         onNewMainPre(ev);
         continue;
       }
@@ -685,7 +717,8 @@ function () {
    * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
    * 产窗规则（对齐 Qwen3.5-27B kernel_details.csv）：
    *   前处理 = IndexAiCore_Index ~ 链首 GemmaRmsNorm（缺 Index 回退 Cast）；
-   *   chunk 起点 = `_compute_slot_mapping_kernel`（硬断；层内 IndexAiCore_Index 不断链）；
+   *   chunk 起点 = `_compute_slot_mapping_kernel`（硬断；连续/断开片段合成一次；
+   *     层内 IndexAiCore_Index 不断链）；
    *   链起点 = GemmaRmsNorm（仅第 1 层注意；层 2 起注意以 AddRmsNormBias 起）；
    *   模块边界 = AddRmsNormBias：注意（GDN LA / GQA FA）与 FFN/MoE 严格交替；
    *   周期 = [LA×3 + FA×1]：27B 重复 12 次、35B 重复 10 次；FA = 窗内 FusedInferAttentionScore
@@ -694,19 +727,23 @@ function () {
    *     fused_gdn_gating / recompute_w_u_fwd（la 标记）；
    *   FFN = 窗内 SwiGLU/QuantMatmul/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；
    *   后处理 = 链末奇数模块 AddRmsNormBias ~ ArgMaxV2（tail，不计层）；
-   *   ArgMaxV2 断链；投机：35B = 逐步 FA+MoE；27B = Gemma 起 FA+FFN 可无逐步 ArgMax
-   *   （Index/slot_mapping 收投机链）。 */
+   *   ArgMaxV2 断链；投机：主模型 ArgMax 之后 GemmaRmsNorm→ArgMaxV2 为一步，
+   *     一步内可有多个 GemmaRmsNorm（不当新层/新步）；不得并入下一主 chunk 层数。
+   *     无逐步 ArgMax 的短草稿同样标 spec。slot_mapping 只切下一主 chunk，不结束投机区。 */
   function qwenChainWindows(rowN, rowS, rowD, sem, warnings) {
     var wins = [];
     var chain = false;      // 处于一条 GemmaRmsNorm 起的链（主模型 / 投机链）
     var cur = null;         // 当前模块 { s, ri, role, maxE, fa, moe, brk }
     var lastRole = null;    // 链内上一模块角色（交替依据）
     var pendingBrk = false; // ArgMax / Index 之后的新链首窗硬断 chunk
+    var prevSlot = false;   // 上一行已是 slot_mapping（连续片段）
+    var slotRunE = null;    // 当前 slot 片段 run 的结束时刻
     var chainWin0 = 0;      // 当前链首窗下标（奇偶计数判模型尾）
     var sawMain = false;    // 已收过长于 MTP 草稿的主模型链
+    var afterMain = false;  // 主模型 ArgMax 之后：直到下一条长主链都是投机区
     var specStep = 0;       // FA+MoE / FA+FFN 投机步序号（1 起）
     var lastArgE = null;    // 上一 ArgMax 结束（下一步前处理起点）
-    var MAX_SPEC_WINS = 16; // 投机链最多 8 步对窗（无逐步 ArgMax 时整段收）
+    var MAX_SPEC_WINS = 16; // 投机一步最多窗数（长于这 = 下一主模型）
     function closeAt(endVal, riEnd) {
       if (!cur) return;
       var e = Math.min(cur.maxE, endVal); // 不越过下一模块起点
@@ -760,6 +797,25 @@ function () {
       if (hi < lo) return;
       var n = hi - lo + 1;
       var w0 = wins[lo], w1 = n >= 2 ? wins[lo + 1] : null;
+      // 主 ArgMax 之后的短链 = 投机（Gemma→ArgMax 一步；无逐步 ArgMax 的 FA+MoE 对仍按步拆）
+      if (afterMain && n <= MAX_SPEC_WINS) {
+        if (looksSpecRun(lo, hi)) {
+          for (var p = lo; p <= hi; p += 2) {
+            specStep++;
+            markSpecWins(p, Math.min(p + 1, hi), specStep, null, null);
+          }
+        } else {
+          specStep++;
+          markSpecWins(lo, hi, specStep, argS, argE);
+        }
+        return;
+      }
+      if (afterMain && n > MAX_SPEC_WINS) {
+        afterMain = false;
+        sawMain = true;
+        closeChainTail();
+        return;
+      }
       var looksMtp = sawMain && w0 && w0.role === 'attn' && w0.fa && w1 && w1.role === 'moe' && n <= 3;
       if (looksMtp) {
         specStep++;
@@ -782,24 +838,41 @@ function () {
       if (chain) finishQwenChain(null, null);
       chain = false;
       pendingBrk = true;
+      // 不复位 afterMain：Index+slot 常在投机之前（下一步 prepare）
     }
     for (var ri = 1; ri < rowN.length; ri++) {
       var nm = rowN[ri];
       if (!nm || isNaN(rowS[ri])) continue;
       var s = rowS[ri], e = s + (rowD[ri] || 0);
       // 层内 aclnnIndex_IndexAiCore_Index 是普通算子（35B 实测上千次），不得断链；
-      // 切 chunk 只认 `_compute_slot_mapping_kernel`。
+      // 切 chunk 只认 `_compute_slot_mapping_kernel`；连续/断开片段合成一次。
       if (isQwenSlotMapName(nm, sem)) {
-        onNewChunkPre(s, ri);
+        if (!slotMapContinues(s, prevSlot, slotRunE)) onNewChunkPre(s, ri);
+        slotRunE = Math.max(slotRunE == null ? e : slotRunE, e);
+        prevSlot = true;
         continue;
       }
+      prevSlot = false;
       if (isQwenGemmaName(nm, sem)) {          // 链起点（容错：层内出现亦按模块界处理）
+        // 一步投机内可有多个 Gemma：仍在注意模块里则吸收，不当新层
+        if (afterMain && chain && cur && cur.role === 'attn') {
+          if (e > cur.maxE) cur.maxE = e;
+          continue;
+        }
         if (cur) closeAt(s, ri);
-        // Index/slot 常在投机 FA+FFN 之前：若当前链已是投机草稿，先收口再开下一主链
-        if (chain && sawMain) {
+        // 投机步已闭合（对窗/短 FA 链）后再来 Gemma = 下一步投机或下一主链
+        if (afterMain && chain) {
           var hiG = wins.length - 1;
           if (hiG >= chainWin0 && (looksSpecRun(chainWin0, hiG) ||
-              (hiG - chainWin0 + 1 <= 3 && wins[chainWin0] && wins[chainWin0].fa))) {
+              (hiG - chainWin0 + 1 <= 4))) {
+            finishQwenChain(null, null);
+            chain = false;
+          }
+        }
+        if (chain && sawMain && !afterMain) {
+          var hiG2 = wins.length - 1;
+          if (hiG2 >= chainWin0 && (looksSpecRun(chainWin0, hiG2) ||
+              (hiG2 - chainWin0 + 1 <= 3 && wins[chainWin0] && wins[chainWin0].fa))) {
             finishQwenChain(null, null);
             chain = false;
           }
@@ -815,8 +888,9 @@ function () {
         cur = { s: s, ri: ri, role: role, maxE: e, fa: false, moe: false, la: false, ffn: false, brk: false };
       } else if (chain && isQwenFaName(nm, sem)) {   // FIA → 当前注意模块为 GQA
         if (cur) { cur.fa = true; if (e > cur.maxE) cur.maxE = e; }
-      } else if (chain && isMainEndName(nm, sem)) {  // ArgMaxV2 → 断链
+      } else if (chain && isMainEndName(nm, sem)) {  // ArgMaxV2 → 断链（主模型止 / 一次投机步止）
         if (cur) { closeAt(s, ri); finishQwenChain(s, e); } // 末模块止于 ArgMax 前；MTP 后再纳入 ArgMax
+        if (sawMain) afterMain = true;
         chain = false; pendingBrk = true;
         lastArgE = e;
       } else if (cur) {                              // 模块内普通算子：推进结束时刻
@@ -1225,7 +1299,15 @@ function () {
       else if (ev.k === 4) { argMaxExact.push({ s: ev.s, e: mEnd, ri: ev.ri }); argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri }); }
       else if (ev.k === 5) argMaxAll.push({ s: ev.s, e: mEnd, ri: ev.ri });
       else if (ev.k === 13) hcPreStart.push({ s: ev.s, e: mEnd, ri: ev.ri });
-      else if (ev.k === 16) slotMap.push({ s: ev.s, e: mEnd, ri: ev.ri });
+      else if (ev.k === 16) {
+        var smLast = slotMap.length ? slotMap[slotMap.length - 1] : null;
+        var prevEv = ei > 0 ? evs[ei - 1] : null;
+        if (smLast && ((prevEv && prevEv.k === 16) || ev.s <= smLast.e + SLOT_FRAG_SLACK)) {
+          smLast.e = Math.max(smLast.e, mEnd);
+        } else {
+          slotMap.push({ s: ev.s, e: mEnd, ri: ev.ri });
+        }
+      }
       else if (useHc) {
         if (ev.k === 1) { stack.push(ev); continue; }
         if (ev.k === 2) {
@@ -1335,7 +1417,7 @@ function () {
       wins.sort(function (a, b) { return a.s - b.s || a.k - b.k; });
       // 重新编号
       for (var wi2 = 0; wi2 < wins.length; wi2++) wins[wi2].k = wi2;
-      var slotCuts = collectChunkCuts(rowN, rowS, sem);
+      var slotCuts = collectChunkCuts(rowN, rowS, sem, rowD);
       applyChunkCutBreaks(wins, slotCuts);
       // 切 chunk 只认 `_compute_slot_mapping_kernel`（跳过已标投机的窗，硬断落在其后首个主模型窗）。
       // ArgMax 断链 / 层间大间隙不再切开：无该算子 → 整段同一 chunk；投机并入本 chunk。

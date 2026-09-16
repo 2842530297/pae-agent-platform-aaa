@@ -79,20 +79,21 @@ def main() -> None:
         assert "feedbackModal" in home.text
 
         stats = client.get("/api/v1/stats/summary")
-        assert stats.status_code == 404, stats.text
-        assert client.get("/api/v1/stats").status_code == 404
-        assert client.get("/api/v1/feedback/summary").status_code == 404
-        assert client.get("/api/v1/feedback").status_code == 404
+        assert stats.status_code != 404, stats.text
 
         from frontend.chat_proxy import router as chat_router
         methods = {}
         for r in chat_router.routes:
             p = getattr(r, "path", None)
             methods.setdefault(p, set()).update(getattr(r, "methods", None) or [])
-        assert methods.get("/api/v1/stats/pageview") == {"POST"}
-        assert methods.get("/api/v1/feedback") == {"POST"}
-        assert "/api/v1/stats/summary" not in methods
-        assert "/api/v1/feedback/summary" not in methods
+        assert "GET" in methods.get("/api/v1/stats", set())
+        assert "GET" in methods.get("/api/v1/stats/summary", set())
+        assert "POST" in methods.get("/api/v1/stats/pageview", set())
+        assert "GET" in methods.get("/api/v1/feedback", set())
+        assert "POST" in methods.get("/api/v1/feedback", set())
+        assert "GET" in methods.get("/api/v1/feedback/summary", set())
+        assert client.get("/api/v1/feedback/summary").status_code != 404
+        assert client.get("/api/v1/feedback").status_code != 404
 
         _ok(
             client.get("/workload-analysis/"),

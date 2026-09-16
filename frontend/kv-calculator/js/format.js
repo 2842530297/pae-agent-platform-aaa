@@ -30,9 +30,9 @@
   function fmtTokens(x) {
     if (x === null || x === undefined) return "—";
     const v = Number(x);
-    if (v >= 1e8) return fmtNum(v / 1e8, 2) + "亿";
-    if (v >= 1e4) return fmtNum(v / 1e4, 2) + "万";
-    return String(v);
+    if (Number.isNaN(v)) return "—";
+    // 完整数字(千分位分组),不用 万/亿 缩写
+    return Math.trunc(v).toLocaleString("en-US");
   }
 
   function fmtPctUI(x) {

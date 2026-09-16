@@ -51,6 +51,7 @@
     <button id="btnNavToggle" type="button" title="隐藏侧栏" aria-controls="pae-nav" aria-expanded="true"><span class="nav-toggle-ic" aria-hidden="true"></span></button>
     <div class="logo"><span class="ic">AI</span><span id="topTitle">工作台</span></div>
     <div class="tb-right">
+      <button id="btnFeedback" type="button" title="意见反馈">意见反馈</button>
       <button id="btnThemeToggle" type="button" title="切换到深色主题" aria-label="切换主题"><span class="theme-toggle-ic" aria-hidden="true"></span><span class="theme-toggle-label">浅色</span></button>
       <button id="btnChatToggle" type="button" title="隐藏分析助手" aria-controls="chat" aria-expanded="true">分析助手</button>
     </div>
@@ -182,6 +183,33 @@
   </div>
   <div id="chatMount"></div>
 </aside>
+
+<div id="feedbackModal" class="home-modal" hidden>
+  <div class="home-modal-backdrop" data-fb-close="1"></div>
+  <div class="home-modal-box feedback-modal-box" role="dialog" aria-modal="true" aria-labelledby="feedbackTitle">
+    <h3 id="feedbackTitle">意见反馈</h3>
+    <p>遇到问题或有改进建议，欢迎告诉我们。内容仅供运维查看，不会上传你的 Profiling 数据。</p>
+    <form id="feedbackForm" class="feedback-form">
+      <label class="feedback-label">类型
+        <select id="feedbackKind" name="kind" required>
+          <option value="problem">问题</option>
+          <option value="suggestion">建议</option>
+        </select>
+      </label>
+      <label class="feedback-label">正文
+        <textarea id="feedbackBody" name="body" rows="5" maxlength="2000" required placeholder="请简要描述问题或建议"></textarea>
+      </label>
+      <label class="feedback-label">联系方式（可选）
+        <input id="feedbackContact" name="contact" type="text" maxlength="120" placeholder="邮箱 / 工号等">
+      </label>
+      <p id="feedbackMsg" class="feedback-msg" hidden></p>
+      <div class="home-modal-actions">
+        <button type="button" id="feedbackCancel" data-fb-close="1">取消</button>
+        <button type="submit" id="feedbackSubmit" class="primary">提交</button>
+      </div>
+    </form>
+  </div>
+</div>
 </div>
 
 <script src="/shell/shell.js?v=2"></script>

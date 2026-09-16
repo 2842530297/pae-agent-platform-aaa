@@ -8,6 +8,8 @@ data/*.db-shm
 data/uploads/
 data/pageviews.json
 data/.pageviews.*.tmp
+data/feedback.json
+data/.feedback.*.tmp
 outputs/
 *.egg-info/
 .pytest_cache/

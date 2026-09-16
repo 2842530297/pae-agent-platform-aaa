@@ -12,7 +12,9 @@ sys.path.insert(0, str(ROOT))
 
 _TZ = timezone(timedelta(hours=8))
 _STATS = Path(tempfile.mkdtemp()) / "pageviews.json"
+_FEEDBACK = Path(tempfile.mkdtemp()) / "feedback.json"
 os.environ["PAE_STATS_PATH"] = str(_STATS)
+os.environ["PAE_FEEDBACK_PATH"] = str(_FEEDBACK)
 
 from fastapi.testclient import TestClient
 
@@ -142,6 +144,60 @@ def main():
         assert pages["home"]["pv"] == 4 and pages["home"]["today_pv"] == 0, body
         assert pages["home"]["today_uv"] == 0, body
         assert pages["kv-calculator"]["pv"] == 2 and pages["kv-calculator"]["today_pv"] == 0, body
+
+        fb_empty = client.get("/api/v1/feedback/summary")
+        assert fb_empty.status_code == 200, fb_empty.text
+        assert fb_empty.json()["total"] == 0 and fb_empty.json()["items"] == [], fb_empty.text
+
+        dash_fb = client.get("/api/v1/feedback")
+        assert dash_fb.status_code == 200, dash_fb.text
+        assert "text/html" in (dash_fb.headers.get("content-type") or "")
+        assert "意见收集" in dash_fb.text
+
+        assert client.post("/api/v1/feedback", json={"kind": "problem", "body": "x"}).status_code == 401
+        bad_kind = client.post(
+            "/api/v1/feedback",
+            headers=S1,
+            json={"kind": "other", "body": "hello"},
+        )
+        assert bad_kind.status_code == 400, bad_kind.text
+
+        ok_fb = client.post(
+            "/api/v1/feedback",
+            headers=S1,
+            json={
+                "kind": "suggestion",
+                "body": "希望增加导出",
+                "contact": "a@b.c",
+                "page": "home",
+            },
+        )
+        assert ok_fb.status_code == 200, ok_fb.text
+        fb_body = ok_fb.json()
+        assert fb_body["ok"] is True and fb_body["total"] == 1, fb_body
+        assert fb_body["item"]["kind"] == "suggestion", fb_body
+        assert fb_body["item"]["body"] == "希望增加导出", fb_body
+        assert "sid" not in fb_body["item"], fb_body
+
+        limited = client.post(
+            "/api/v1/feedback",
+            headers=S1,
+            json={"kind": "problem", "body": "again"},
+        )
+        assert limited.status_code == 429, limited.text
+
+        other = client.post(
+            "/api/v1/feedback",
+            headers=S2,
+            json={"kind": "problem", "body": "另一个会话", "page": "not-a-page"},
+        )
+        assert other.status_code == 200, other.text
+        assert other.json()["item"]["page"] == "unknown", other.text
+
+        listed = client.get("/api/v1/feedback/summary").json()
+        assert listed["total"] == 2, listed
+        assert listed["items"][0]["body"] == "另一个会话", listed
+        assert "sid_short" in listed["items"][0], listed
 
         print("verify ok")
 

@@ -176,8 +176,8 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
-| `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
-| `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
+| `/api/v1/stats/pageview` | 同源上报打开次数（POST）；列表页不代理 |
+| `/api/v1/feedback` | 同源提交意见（POST）；列表页不代理 |
 | `/health` | 前端存活 |
 
 ## 静态资源怎么缓存
@@ -189,7 +189,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 ## 目录
 
 ```
-backend/                           :8000 密钥 + 转发 + 整站 PV
+backend/                           :8000 密钥 + 转发 + 整站 PV + 意见收集
 frontend/app.py                      :3000 Gradio 壳 + 静态挂载 + 对话代理
 frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
@@ -219,5 +219,7 @@ test/                                全部自动化测试
 - 禁止 `skill_run`，禁止执行用户或 Skill 里的任意脚本
 - 禁止把 Profiling CSV 或未聚合的算子表发到 backend
 - 统计接口只计壳打开与功能页切换次数，不得携带 CSV / 算子表
+- 意见反馈只收用户填写的文本与可选联系方式，不得携带 CSV / 算子表
+- 助手不得读取或复述访问量 / 意见列表；GET 展示页只挂在 backend `:8000`，不经 Gradio 同源代理
 - 不外链、不反向代理 GitHub Pages / ModelScope 来算显存
 - 新能力做成某 Skill 的 tool，不要做成启动即可见的全局 tool

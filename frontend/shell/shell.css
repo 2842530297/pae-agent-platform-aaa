@@ -152,6 +152,11 @@ html.nav-collapsed #pae-nav {
   border-radius:9px; display:inline-flex; align-items:center; justify-content:center;
   color:var(--fg2);
 }
+#btnFeedback {
+  flex:none; width:auto; min-height:34px; padding:0 12px;
+  border-radius:9px; display:inline-flex; align-items:center; justify-content:center;
+  font-weight:600; font-size:12px; color:var(--fg);
+}
 #btnThemeToggle {
   width:auto; min-width:34px; padding:0 10px; gap:6px;
   font-weight:600; font-size:12px; color:var(--fg);
@@ -336,6 +341,23 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
 .home-modal-actions button.danger {
   border-color:var(--bad); background:var(--bad); color:#fff;
 }
+.feedback-modal-box { width:min(460px, 100%); }
+.feedback-form { display:flex; flex-direction:column; gap:10px; }
+.feedback-label {
+  display:flex; flex-direction:column; gap:6px;
+  font-size:12px; font-weight:600; color:var(--fg2);
+}
+.feedback-label select,
+.feedback-label textarea,
+.feedback-label input[type="text"] {
+  width:100%; box-sizing:border-box;
+  border:1px solid var(--bd); background:var(--bg0); color:var(--fg);
+  border-radius:8px; padding:8px 10px; font-size:14px; font-weight:400;
+  font-family:inherit;
+}
+.feedback-label textarea { resize:vertical; min-height:110px; line-height:1.5; }
+.feedback-msg { margin:0; font-size:13px; color:var(--ok); }
+.feedback-msg.is-err { color:var(--bad); }
 .home-import {
   margin:14px 36px 0; max-width:720px;
   padding:14px 16px 12px;

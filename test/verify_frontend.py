@@ -44,6 +44,9 @@ def main() -> None:
             "/api/v1/stats/pageview",
             "pingPage",
             "homeVisitStats",
+            "btnFeedback",
+            "/api/v1/feedback",
+            "feedbackUI",
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis", "home-visit-stats")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
@@ -71,9 +74,25 @@ def main() -> None:
         assert "调度数据" in home.text
         assert "homeVisitStats" in home.text
         assert "home-visit-stats" in home.text
+        assert "btnFeedback" in home.text
+        assert "意见反馈" in home.text
+        assert "feedbackModal" in home.text
 
         stats = client.get("/api/v1/stats/summary")
-        assert stats.status_code != 404, stats.text
+        assert stats.status_code == 404, stats.text
+        assert client.get("/api/v1/stats").status_code == 404
+        assert client.get("/api/v1/feedback/summary").status_code == 404
+        assert client.get("/api/v1/feedback").status_code == 404
+
+        from frontend.chat_proxy import router as chat_router
+        methods = {}
+        for r in chat_router.routes:
+            p = getattr(r, "path", None)
+            methods.setdefault(p, set()).update(getattr(r, "methods", None) or [])
+        assert methods.get("/api/v1/stats/pageview") == {"POST"}
+        assert methods.get("/api/v1/feedback") == {"POST"}
+        assert "/api/v1/stats/summary" not in methods
+        assert "/api/v1/feedback/summary" not in methods
 
         _ok(
             client.get("/workload-analysis/"),
@@ -137,6 +156,7 @@ def main() -> None:
             "vllm-scheduler",
             "profiling",
             "请先新建并选择数据组",
+            "意见收集是运维数据",
         )
 
         cat = client.get("/skills/catalog.json")

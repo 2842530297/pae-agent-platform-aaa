@@ -57,19 +57,14 @@ async def _proxy_stats(request: Request, path: str, method: str):
     )
 
 
-@router.get("/api/v1/stats/summary")
-async def proxy_stats_summary(request: Request):
-    return await _proxy_stats(request, "/api/v1/stats/summary", "GET")
-
-
-@router.get("/api/v1/stats")
-async def proxy_stats_dashboard(request: Request):
-    return await _proxy_stats(request, "/api/v1/stats", "GET")
-
-
 @router.post("/api/v1/stats/pageview")
 async def proxy_stats_pageview(request: Request):
     return await _proxy_stats(request, "/api/v1/stats/pageview", "POST")
+
+
+@router.post("/api/v1/feedback")
+async def proxy_feedback_submit(request: Request):
+    return await _proxy_stats(request, "/api/v1/feedback", "POST")
 
 
 @router.post("/api/v1/profiling-openai/chat/completions")

@@ -17,7 +17,8 @@ const SYSTEM =
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。' +
-  '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
+  '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
+  '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。';
 
 let catalog = [];
 const activeSkills = {};
@@ -291,7 +292,7 @@ function systemWithSnap(snap) {
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
-  if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍三项能力，或请用户打开对应页。';
+  if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍三项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);

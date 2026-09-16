@@ -73,8 +73,14 @@ function () {
    *  17 = Qwen3.5-35B：10×(3×(GDN+MoE)+1×(GQA+MoE))=40 层；slot_mapping 单独即切
    *      下一 Prefill chunk / Decode；Decode 层窗数同 Prefill 不得当采样；Prefill/
    *      Decode = 算子名 + 时长（Decode 明显短于 Prefill）；GQA = FusedInferAttentionScore
-   *      （Prefill/Decode 同算子）。 */
-  var ENGINE_VER = 18;
+   *      （Prefill/Decode 同算子）；
+   *  18 = Prefill/Decode 含主模型+投机，全 spec 的 MTP 并入上一主 chunk；
+   *  19 = chunk 只按 `_compute_slot_mapping_kernel` 切开（无该算子则同一 chunk；
+   *      层间间隙/ArgMax 不再切）；相邻两次之间层数不足整模型才判 PP
+   *      （如 27B 48 层、slot 间 12 层 → PP4）。
+   *  20 = 切分规则升为全局不变量（现有+未来模型）；主模型 chunk 必标 Prefill/Decode
+   *      并画方块（无算子/形状证据时按时长或默认 Prefill）。 */
+  var ENGINE_VER = 20;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {

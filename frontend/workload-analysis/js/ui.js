@@ -437,20 +437,20 @@ function () {
     return n;
   }
   /* ---------------- chunk 相位（Prefill/Decode）标签 ----------------
-   * seg 按算子名证据给 chunk 置 phase（models.js phaseHints 可配）；UI 相位内 1 起编号
-   * （Prefill 1 / Decode 2…），无相位回退 chunk N。chunked prefill 长序列被切成
-   * 多个 Prefill chunk 时序号自然区分（实测 35B：4 Prefill + 16 Decode 混排）。 */
+   * 主模型 chunk 必有 phase（seg.ensurePhase）；UI 相位内 1 起编号（Prefill 1 /
+   * Decode 2…）。chunked prefill 长序列被切成多个 Prefill chunk 时序号自然区分。 */
   function phaseTagOf(phase, n) {
-    return phase === 'prefill' ? 'Prefill ' + n : phase === 'decode' ? 'Decode ' + n : null;
+    return phase === 'decode' ? 'Decode ' + n : 'Prefill ' + n;
   }
   /** 相位内编号序列：[{phase}] → 每项该相位第几个（1 起；无相位/未标注 = 0） */
   function phaseSeqOf(list) {
     var c = { prefill: 0, decode: 0 }, out = [];
     for (var i = 0; i < list.length; i++) {
-      var ph = list[i] && list[i].phase;
-      if (ph === 'prefill') { c.prefill++; out.push(c.prefill); }
-      else if (ph === 'decode') { c.decode++; out.push(c.decode); }
-      else out.push(0);
+      var p = list[i];
+      if (!p || p.sampling || p.mtp) { out.push(0); continue; }
+      var ph = p.phase === 'decode' ? 'decode' : 'prefill';
+      if (ph === 'decode') { c.decode++; out.push(c.decode); }
+      else { c.prefill++; out.push(c.prefill); }
     }
     return out;
   }
@@ -1355,6 +1355,42 @@ function () {
     }
     return null;
   }
+  /** 层格单行占用（min-width 2px + gap 3px + 跨类型额外缝，C4A/C128A 交替不加缝） */
+  function archTypeGap(a, b) {
+    if (!a || !b || a === b) return 0;
+    if ((a === 'C4A' && b === 'C128A') || (a === 'C128A' && b === 'C4A')) return 0;
+    return 3;
+  }
+  function archSpanPx(cells, lo, hi) {
+    var n = hi - lo;
+    if (n <= 0) return 0;
+    var w = n * 2 + (n - 1) * 3;
+    for (var i = lo + 1; i < hi; i++) w += archTypeGap(cells[i - 1].ty, cells[i].ty);
+    return w;
+  }
+  /** 左列装不下就换行：现有模型与以后新增模型同一规则，不按模型名特判 */
+  function archRowCount(cells, availPx) {
+    var n = cells.length;
+    if (!n) return 1;
+    // 左列内容宽约 272px；量到更窄则按实宽。更宽也不放宽单行上限，避免 48 层
+    // Qwen（LA/FA 跨类型缝）撑出方框。
+    var budget = 272;
+    if (availPx > 40 && availPx < budget) budget = availPx;
+    if (archSpanPx(cells, 0, n) <= budget) return 1;
+    var rows;
+    for (rows = 2; rows <= 4; rows++) {
+      var cols = Math.ceil(n / rows);
+      var ok = true;
+      for (var r = 0; r < rows; r++) {
+        var lo = r * cols;
+        if (lo >= n) break;
+        var hi = Math.min(n, lo + cols);
+        if (archSpanPx(cells, lo, hi) > budget) { ok = false; break; }
+      }
+      if (ok) return rows;
+    }
+    return 4;
+  }
   function renderArch() {
     var rec = vm && vm.rec;
     var box = $('archBox'), arch = $('arch'), meta = $('archMeta'), note = $('archNote');
@@ -1389,12 +1425,13 @@ function () {
       (rec.ppPrefix ? ' · 淡格 = 本卡未覆盖层（单卡 PP 分片，共 ' + (rec.layers - rec.ppPrefix.layers) + ' 层）' : '') +
       (rec.summary && rec.summary.moeForm ? ' · MoE 形态 ' + moeFormLabel(rec.summary.moeForm) : '')));
     var selG = (sel && sel.kind === 'layer' && sel.layerJ > 0) ? sel.layerJ : 0;
-    /* 溢出防护：层格单行最小宽 ≈2px+3px 缝，左列内容宽 ~272px → 48 层已是单行极限
-     * （现状最宽 48 层模型 ~2.7px/格仍可辨）；78 层（GLM5.1）单行需 ~390px 会溢出
-     * 面板。超出 → 网格多行均分（≤96 层 2 行 / 更深 3 行），层序逐行从左到右。 */
+    /* 溢出防护：按左列实宽与层格最小宽/缝计算，装不下即网格多行均分（层序逐行）。
+     * 旧阈值 `>48` 把恰好 48 层（Qwen3.5-27B/122B）留在单行，LA/FA 跨类型缝会撑出左列。 */
     arch.classList.remove('multi');
     arch.style.gridTemplateColumns = '';
-    var archRows = cells.length > 96 ? 3 : (cells.length > 48 ? 2 : 1);
+    var avail = 0;
+    try { avail = arch.clientWidth || 0; } catch (e1) { avail = 0; }
+    var archRows = archRowCount(cells, avail);
     if (archRows > 1) {
       arch.classList.add('multi');
       arch.style.gridTemplateColumns = 'repeat(' + Math.ceil(cells.length / archRows) + ', 1fr)';
@@ -1456,11 +1493,9 @@ function () {
     var items = [];
     for (var k = 0; k < mpis.length; k++) {
       var p = seg.passes[mpis[k]];
-      var ph = p.phase;
+      var ph = p.phase === 'decode' ? 'decode' : 'prefill';
       var n = seq[k];
-      var label = ph === 'prefill' ? 'Prefill ' + n
-        : ph === 'decode' ? 'Decode ' + n
-        : 'Chunk ' + (k + 1);
+      var label = ph === 'decode' ? 'Decode ' + n : 'Prefill ' + n;
       var s = { rk: rk, kind: 'pass', passIdx: mpis[k] };
       if (st != null) { s.st = st; s.chunkK = k + 1; }
       items.push({ phase: ph, n: n, label: label, sel: s, d: p.d });
@@ -1498,14 +1533,18 @@ function () {
   function renderModBar() {
     var mb = $('modbar'); clear(mb);
     var rec = vm && vm.rec;
-    if (!rec || rec.layers <= 0 || rec.mode === 'degraded' || rec.confidence === 'weak') {
+    if (!rec || rec.layers <= 0 || rec.mode === 'degraded') {
       mb.className = 'mb-none';
       return;
     }
-    var p = ensureProfile();
+    var p = rec.confidence === 'weak' ? null : ensureProfile();
     mb.className = '';
     var nav = phaseNavBox();
     if (nav) mb.appendChild(nav);
+    if (rec.confidence === 'weak' && !nav) {
+      mb.className = 'mb-none';
+      return;
+    }
     var mh = h('div', 'mb-head');
     mh.appendChild(h('span', '', '模块分层耗时汇总'));
     mb.appendChild(mh);
@@ -1548,7 +1587,6 @@ function () {
         tr.appendChild(i2);
       });
       mb.appendChild(tr);
-      if (p.chunks && p.chunks.length > 1) mb.appendChild(chunkSection(p));
       if (p.specN) {
         var mtpN = rec.summary && rec.summary.mtpN;
         var specTxt = mtpN
@@ -1561,91 +1599,6 @@ function () {
     mb.appendChild(h('div', 'mb-loading',
       vm._profDead ? '该数据集无分层窗结构，模块汇总不可用'
                    : '正在统计模块分层耗时（算子明细解析中）…'));
-  }
-
-  /** 模块耗时 → 降序 [{key,label,us,n}]（0 耗时不展示） */
-  function modListOf(mu, mn) {
-    var out = [];
-    Object.keys(mu || {}).forEach(function (key) {
-      if (!(mu[key] > 0)) return;
-      var def = null;
-      for (var di = 0; di < MOD_DEFS.length; di++) if (MOD_DEFS[di].key === key) { def = MOD_DEFS[di]; break; }
-      if (!def) return;
-      out.push({ key: key, label: modLabelOf(key, def.label), us: mu[key], n: (mn && mn[key]) || 0 });
-    });
-    out.sort(function (a, b) { return b.us - a.us; });
-    return out;
-  }
-
-  var chunkOpen = null;   // 分 chunk 汇总折叠状态：null=≤6 个自动展开
-  /** run 多 chunk：整体汇总条下方逐 chunk 模块耗时明细；点行选中该 chunk（联动树/条带） */
-  function chunkSection(p) {
-    var sec = h('div', 'mb-sec');
-    var isOpen = chunkOpen != null ? chunkOpen : p.chunks.length <= 6;
-    var fold = h('div', 'mb-fold');
-    var ar = h('span', '', isOpen ? '▾' : '▸');
-    fold.appendChild(ar);
-    var nPre = 0, nDec = 0;
-    p.chunks.forEach(function (c) {
-      if (c.phase === 'prefill') nPre++; else if (c.phase === 'decode') nDec++;
-    });
-    fold.appendChild(h('span', '',
-      '分 chunk模块耗时 · ' + p.chunks.length + ' 个' +
-      ((nPre || nDec) ? '（Prefill ' + nPre + ' · Decode ' + nDec + '）' : '') +
-      ' · 每行 = 该 chunk 号各 stage 代表卡相加；点行定位树/条带'));
-    sec.appendChild(fold);
-    var list = h('div', 'mb-chklist');
-    if (!isOpen) list.style.display = 'none';
-    fold.onclick = function () {
-      chunkOpen = !isOpen;
-      list.style.display = chunkOpen ? '' : 'none';
-      ar.textContent = chunkOpen ? '▾' : '▸';
-    };
-    p.chunks.forEach(function (ck, ci) {
-      var items = modListOf(ck.modUs, ck.modN);
-      var tot = 0;
-      items.forEach(function (m) { tot += m.us; });
-      var on = !!(sel && ck.sel && sameSel(sel, ck.sel));
-      var phT = ck.phase ? phaseTagOf(ck.phase, phaseSeqOf(p.chunks)[ci]) : null;
-      var name = phT || ('chunk ' + ck.k);
-      var crow = h('div', 'mb-crow' + (on ? ' on' : ''));
-      crow.title = name + '：各 stage 第 ' + ck.k + ' 个 chunk（代表卡）模块耗时相加' +
-        (ck.phase === 'prefill' ? ' · Prefill（含分块预填充迭代）' : ck.phase === 'decode' ? ' · Decode（自回归解码迭代）' : '') +
-        ' · 单击选中该 chunk';
-      var line = h('div', 'mb-cline');
-      line.appendChild(h('span', 'ck', name));
-      line.appendChild(h('b', 'cku', U.fmtUs(tot)));
-      var chips = h('div', 'mb-cchips');
-      items.forEach(function (m) {
-        var c = h('span', 'mc2');
-        var dot = h('i', 'dot'); dot.style.background = modColor(m.key);
-        c.appendChild(dot);
-        c.appendChild(h('span', 'n', m.label + (m.n > 1 ? ' ×' + m.n : '')));
-        c.appendChild(h('b', 'u', U.fmtUs(m.us)));
-        c.appendChild(h('span', 'p', tot > 0 ? (m.us / tot * 100).toFixed(1) + '%' : ''));
-        chips.appendChild(c);
-      });
-      line.appendChild(chips);
-      crow.appendChild(line);
-      var tr2 = h('div', 'mb-track mini');
-      items.forEach(function (m) {
-        var i2 = h('i');
-        if (tot > 0) i2.style.width = Math.max(0.4, m.us / tot * 100) + '%';
-        i2.style.background = modColor(m.key);
-        tr2.appendChild(i2);
-      });
-      crow.appendChild(tr2);
-      if (ck.sel) {
-        crow.onclick = function () {
-          var s2 = { rk: ck.sel.rk, kind: 'pass', passIdx: ck.sel.passIdx, st: ck.sel.st, chunkK: ck.sel.chunkK };
-          s2.src = 'chunk';
-          if (!sel || !sameSel(sel, s2)) setSel(s2);
-        };
-      }
-      list.appendChild(crow);
-    });
-    sec.appendChild(list);
-    return sec;
   }
 
   /* ---------------- 算子条带 ---------------- */
@@ -2010,7 +1963,6 @@ function () {
   /* ---------------- 统计表 ---------------- */
   var tblSort = { key: null, dir: 0 };   // 表排序：key（lead 或 util key）、dir 1=升 -1=降、0=取消
   var tblFilt = '';                      // 表筛选：Name / Input Shapes 子串（不区分大小写）
-  var chunkOpen = null;                  // 分 chunk 模块汇总折叠状态：null=≤6 个自动展开
   function tableAgg(seg, rng) {
     var rows = seg.rows, map = seg.map;
     var ft = tblFilt ? String(tblFilt).trim().toLowerCase() : '';
@@ -2502,7 +2454,6 @@ function () {
     if (vm && vm.rec && vm.rec.model) vm.rec.model = liveModelOf(vm.rec.model);
     CUR_MODEL = (vm && vm.rec && vm.rec.model) || null; // catOf 模型专属类别（Dense/DSA）
     renderLegend();                                    // 图例按命中模型的层型裁剪
-    chunkOpen = null;   // 新数据集按 chunk 数自动决定折叠
     opts = opts || {};
     $('app').classList.add('show');
     $('gallery').style.display = 'none';

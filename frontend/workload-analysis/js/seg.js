@@ -35,15 +35,12 @@
  *     FA 全注意力层 [Gemma 对(输入norm+q norm) → FusedInfer/SwiGLU 区间] 整层单窗
  *     （role='single'）；SA 稀疏注意力层对窗 —— attn 半层 [AddRmsNormBias → ANB]
  *     （含 split_qkv/MsaIndex/SparseAttentionScore）+ moe 半层 [ANB → ANB]
- *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对，每个 chunk 1 个）
- *     = chunk 起点（prefill 无 ArgMax 的 PP 卡亦可靠此切 chunk）；ArgMaxV2 断链后首个普通
- *     RmsNorm 开投机 MTP 单窗（brk+short，独立成采样 chunk）；末 SA moe 后 ANB 止于
- *     ArgMaxV2 → tail chunk 尾窗（final norm + lm_head，不计层）。
- *   - chunk 切分：层窗边界间隙三峰（窗内 ~35µs / pp3 采样段界 ~8ms / 处理片间 ~300ms），
- *     阈值 T = max(p90×K1, p50+K2)，K1=2.5、K2=100µs（PA_SEMANTICS.splitProfile 定稿）；
- *     混含 prefill/decode chunk 的 GLM 文件 decode chunk 内间隙可达 prefill 的 5-7×，T 被标定
- *     过低时 decode chunk 会被切碎 —— GLM 方案下 Cast/Index/slot_mapping 锚定合并修正
- *     （间隙区内无这些起点标记的切分并回前一 chunk；Hc 方案采样突发段机制独立校准不受影响）。
+ *     （MoeGatingTopK/MegaMoE）；Gemma 对 run≥3（embedding norm 紧邻 FA1 对）只标 FA
+ *     窗起点，不切 chunk。ArgMaxV2 断链后首个普通 RmsNorm 开投机 MTP 单窗（short，
+ *     并入本 chunk）；末 SA moe 后 ANB 止于 ArgMaxV2 → tail 尾窗（final norm + lm_head，不计层）。
+ *   - chunk 切分：所有模型一律按 `_compute_slot_mapping_kernel` 切开；没有该算子 →
+ *     整段同一 chunk（层间间隙 / ArgMax / MTP 都不另切）。PP 不靠切分，而靠「相邻两次
+ *     slot_mapping 之间层数 < 整模型」推断（如 27B 48 层、slot 间 12 层 → PP4）。
  *   - 短窗：窗耗时 < 该文件众数窗耗时 × shortWindowFrac(0.3) → 采样/投机解码窗（不计模型层数）；
  *     仅对无 role 的窗（Hc 方案）生效 —— GLM/Qwen 模块窗耗时天然悬殊（GDN≪FFN），
  *     采样/投机 chunk 改由 chunk 级兜底判定。
@@ -771,6 +768,9 @@ function () {
           specStep++;
           markSpecWins(p, Math.min(p + 1, hi), specStep, null, null);
         }
+      } else if (sawMain && n >= 2 && (n % 2) === 0 && n <= 4) {
+        // 主链之后的短草稿（GDN+FFN 无 FA）不计层，并入本 chunk（无 slot 不另切）
+        for (var qi = lo; qi <= hi; qi++) wins[qi].short = true;
       } else {
         if (n >= 4) sawMain = true;
         closeChainTail();
@@ -837,9 +837,8 @@ function () {
    *   证据、ArgMax——打断；普通行 matmul/通信/rope/Swiglu/Cast 不断）。run 的闭算子
    *   定其义：闭于 FusedInfer → FA 层起点对（输入 norm + q norm，层起点 = run 倒数
    *   第 2 个），开 FA 整层单窗（role='single'）；闭于 SA 证据（MsaIndex 等）→ SA
-   *   层内 q/k 对，为注意半层内容不开窗。run 长 ≥3（embedding norm 紧邻 FA1 对，
-   *   每个 chunk 恰 1 个）= chunk 起点 → FA 首窗 brk 硬断 chunk（prefill 无 ArgMax 的 PP 卡亦可靠
-   *   此切 chunk）；
+   *   层内 q/k 对，为注意半层内容不开窗。run 长 ≥3（embedding norm 紧邻 FA1 对）
+   *   仅标 FA 窗 brk（窗标记；chunk 一律按 `_compute_slot_mapping_kernel` 切）；
    *   SA 层对窗：attn 半层起 = AddRmsNormBias（FA3 层内残差 ANB 与 SA1 attn 起为
    *     同一物理算子——ANB pend 证据段判别：pend 后续边界前出现 SA 证据 → attn 边界；
    *     FA 层内 ANB#1/#2 由下一 Gemma 对吸收，新 ANB 替换旧 pend）；moe 半层起 =
@@ -848,7 +847,7 @@ function () {
    *     lm_head）→ tail 窗（不计层单位，耗时归后处理）；
    *   ArgMaxV2 = 主采样（首个 = 主模型结束锚点）+ 断链：其后首个普通 RmsNorm
    *     （投机 MTP 层输入 norm，非 Gemma/ANB 族；每投机 chunk 3-5 个）开投机单窗
-   *     （brk+short+role='single'，独立成采样 chunk），止于下一个 ArgMaxV2。防御：
+   *     （short+role='single'，并入本 chunk），止于下一个 ArgMaxV2。防御：
    *     无 fa/sa/moe 证据的投机窗在下一 FA 层起点到达时弃窗，brk 移交新 FA 窗
    *     （实测末个 ArgMax 后无 RmsNorm，正常数据不触发）。 */
   function mm3ChainWindows(rowN, rowS, rowD, sem, warnings) {
@@ -1038,8 +1037,14 @@ function () {
       var p = passes[mainPi[mi]];
       var lastMainE = -Infinity;
       for (var wl2 = p.winLo; wl2 <= p.winHi; wl2++) {
-        if (wins[wl2].e > lastMainE) lastMainE = wins[wl2].e;
+        if ((wins[wl2].idx || wins[wl2].comp) && wins[wl2].e > lastMainE) lastMainE = wins[wl2].e;
       }
+      if (lastMainE === -Infinity) {
+        for (var wl3 = p.winLo; wl3 <= p.winHi; wl3++) {
+          if (!wins[wl3].spec && !wins[wl3].short && wins[wl3].e > lastMainE) lastMainE = wins[wl3].e;
+        }
+      }
+      if (lastMainE === -Infinity) continue;
       var argLo = -1; // 主 ArgMax = 末窗结束后的首个 ArgMax；无 → 本 chunk 后无投机区（PP 前缀卡）
       for (var ai = 0; ai < args.length; ai++) {
         if (args[ai].s >= lastMainE) { argLo = ai; break; }
@@ -1327,7 +1332,21 @@ function () {
       wins.sort(function (a, b) { return a.s - b.s || a.k - b.k; });
       // 重新编号
       for (var wi2 = 0; wi2 < wins.length; wi2++) wins[wi2].k = wi2;
-      applyChunkCutBreaks(wins, collectChunkCuts(rowN, rowS, sem));
+      var slotCuts = collectChunkCuts(rowN, rowS, sem);
+      applyChunkCutBreaks(wins, slotCuts);
+      // 切 chunk 只认 `_compute_slot_mapping_kernel`（跳过已标投机的窗，硬断落在其后首个主模型窗）。
+      // ArgMax 断链 / 层间大间隙不再切开：无该算子 → 整段同一 chunk；投机并入本 chunk。
+      // PP 不靠切分，而靠「相邻两次 slot_mapping 之间层数 < 整模型」推断（如 12/48 → PP4）。
+      var slotBrkAt = {};
+      if (wins.length && slotCuts.length) {
+        var w0s = wins[0].s;
+        for (var sc = 0; sc < slotCuts.length; sc++) {
+          if (slotCuts[sc] <= w0s) continue;
+          for (var sw = 1; sw < wins.length; sw++) {
+            if (wins[sw].s >= slotCuts[sc] && !wins[sw].spec) { slotBrkAt[sw] = true; break; }
+          }
+        }
+      }
       var gaps = [];
       for (var gi = 1; gi < wins.length; gi++) gaps.push(wins[gi].s - wins[gi - 1].e);
       gaps.sort(function (a, b) { return a - b; });
@@ -1345,15 +1364,15 @@ function () {
       for (var wj = 0; wj < wins.length; wj++) {
         if (!wins[wj].role && wins[wj].d < modalDur * frac) wins[wj].short = true;
       }
-      // 切 chunk（brk = Qwen 方案 ArgMax 断链后新链首窗 → 硬断 chunk，不受阈值影响）
+      // 切 chunk：仅 slot_mapping 打上的 slotBrkAt（不再用窗 brk / 间隙 T）
       var cur = { k: 0, winLo: 0, winHi: -1, s: wins[0].s, e: wins[0].e };
       for (var wk = 0; wk < wins.length; wk++) {
-        if (wk > 0 && (wins[wk].brk || wins[wk].s - wins[wk - 1].e > T)) {
+        if (wk > 0 && slotBrkAt[wk]) {
           cur.winHi = wk - 1;
           finalizePass(cur, wins);
           passes.push(cur);
           cur = { k: passes.length, winLo: wk, winHi: -1, s: wins[wk].s, e: wins[wk].e,
-                  brkStart: !!wins[wk].brk };
+                  brkStart: true };
         }
         cur.e = Math.max(cur.e, wins[wk].e);
       }
@@ -1472,6 +1491,7 @@ function () {
       }
       refinePhaseByShape(passes, rowS, rowSh, wins, sp.decodeShapeDimMax);
       refinePhaseByDuration(passes, sp.phaseDurRatio);
+      ensurePhase(passes); // 主模型 chunk 必标 Prefill/Decode（现有+未来模型同一规则）
     }
 
     return {
@@ -1588,6 +1608,35 @@ function () {
     }
   }
 
+  /** 主模型 chunk 必须落到 Prefill 或 Decode。算子/形状/时长之后仍未标的：
+   *  相对时长（短侧 Decode，阈值低于 phaseDurRatio，以便已标 Prefill 旁的短未标
+   *  chunk 仍能识别成 Decode）；其余默认 Prefill。采样/MTP 不标。 */
+  function ensurePhase(passes, ratio) {
+    ratio = ratio != null ? ratio : 1.5;
+    var idxs = [];
+    for (var i = 0; i < passes.length; i++) {
+      if (!passes[i].sampling && !passes[i].mtp) idxs.push(i);
+    }
+    if (!idxs.length) return;
+    var maxD = 0, minD = Infinity;
+    for (var j = 0; j < idxs.length; j++) {
+      var d = passes[idxs[j]].d;
+      if (d > maxD) maxD = d;
+      if (d < minD) minD = d;
+    }
+    if (idxs.length >= 2 && minD > 0 && maxD >= minD * ratio) {
+      var cut = Math.sqrt(maxD * minD);
+      for (var k = 0; k < idxs.length; k++) {
+        var p = passes[idxs[k]];
+        if (p.phase) continue;
+        p.phase = p.d < cut ? 'decode' : 'prefill';
+      }
+    }
+    for (var m = 0; m < idxs.length; m++) {
+      if (!passes[idxs[m]].phase) passes[idxs[m]].phase = 'prefill';
+    }
+  }
+
   /** Input Shapes 第一维（token 维）。`2048,128` / `(1, 4096)` / `1` → 数字。 */
   function firstShapeDim(sh) {
     if (sh == null || sh === '') return null;
@@ -1671,6 +1720,7 @@ function () {
     phaseOfPass: phaseOfPass,
     refinePhaseByDuration: refinePhaseByDuration,
     refinePhaseByShape: refinePhaseByShape,
+    ensurePhase: ensurePhase,
     firstShapeDim: firstShapeDim,
     absorbSpecPasses: absorbSpecPasses,
     KIND_HINTS: KIND_HINTS,

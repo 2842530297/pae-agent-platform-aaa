@@ -230,8 +230,8 @@ function () {
       }
     }
   }
-  /** 下一主 chunk 开头误吃的 MTP：Index+slot 常在投机之前，3 层 MTP 会和后面 78 层
-   *  粘在同一 pass（81 层未知）。把开头 1..8 层投机窗并回上一 pass。 */
+  /** 下一主 chunk 开头误吃的 MTP：Index+slot 常在投机之前，投机窗会和后面主层
+   *  粘在同一 pass。把开头最多 16 层已标 spec 的窗并回上一 pass。 */
   function isLeadSpecWin(w) {
     return !!(w && w.spec);
   }
@@ -240,7 +240,7 @@ function () {
     for (var i = 1; i < passes.length; i++) {
       var p = passes[i], prev = passes[i - 1];
       var j = p.winLo, nLay = 0;
-      while (j <= p.winHi && nLay < 8) {
+      while (j <= p.winHi && nLay < 16) {
         if (!isLeadSpecWin(wins[j])) break;
         j++;
         nLay++;
@@ -825,8 +825,8 @@ function () {
    *     层内 IndexAiCore_Index 不断链）；
    *   链起点 = GemmaRmsNorm（仅第 1 层注意；层 2 起注意以 AddRmsNormBias 起）；
    *   模块边界 = AddRmsNormBias：注意（GDN LA / GQA FA）与 FFN/MoE 严格交替；
-   *   周期 = [LA×3 + FA×1]：27B 重复 12 次、35B 重复 10 次；FA = 窗内 FusedInferAttentionScore
-   *     （Prefill / Decode 同算子）；
+   *   周期 = [LA×3 + FA×1]：27B 重复 12 次、3.6-27B 重复 16 次、35B 重复 10 次；
+   *     FA = 窗内 FusedInferAttentionScore（Prefill / Decode 同算子）；
    *   LA = 窗内 ChunkGateDelta/ChunkGatedDelta + CausalConv1D/CausalConv1d +
    *     fused_gdn_gating / recompute_w_u_fwd（la 标记）；
    *   FFN = 窗内 SwiGLU/QuantMatmul/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；

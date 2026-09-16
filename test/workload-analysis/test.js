@@ -2220,6 +2220,51 @@ sec('Qwen3.6-27B: 16 周期 LA×3+FA×1（64 层 Dense，与 3.5-27B 同结构�
   eq(rec32.model && rec32.model.id, 'Qwen3.6-27B', '32 层 Dense 前缀命中 3.6（PP2）');
   eq(rec32.ppPrefix, { stage: 2, layers: 32, total: 64, tail: false }, '32/64 → PP2');
   eq(rec32.layers, 64, '命中后 layers=整模型 64');
+
+  // 投机未打 spec 的整齐对窗残层：前/后缀 64 层结构吻合即可大胆标 3.6
+  var mmT36 = D.matchModel(mkPairs(72), MODELS);
+  eq(mmT36.model && mmT36.model.id, 'Qwen3.6-27B', '64 对+8 尾对窗 → 3.6 skipTail');
+  eq(mmT36.skipTail, 8, 'skipTail=8（未打 spec 的对窗残层仍剥）');
+  var headSpec = Array.from({ length: 8 }, function () {
+    return { kind: 'pair', w0: { spec: true, fa: true }, w1: {} };
+  });
+  var mmH36 = D.matchModel(headSpec.concat(mkPairs(64)), MODELS);
+  eq(mmH36.model && mmH36.model.id, 'Qwen3.6-27B', '8 投机头+64 → 3.6 skipHead');
+  eq(mmH36.skipHead, 8, 'skipHead=8（头窗 fa 破坏 3.6 前缀，只能剥头）');
+  eq(D.matchModel(mkPairs(56), MODELS).model && D.matchModel(mkPairs(56), MODELS).model.id,
+     'Qwen3.5-27B', '48+8 仍优先 27B（更小残层），不误贴 3.6');
+});
+
+sec('Qwen3.6-27B: 与 3.5 同一套 ArgMax 后 Gemma→ArgMax 投机，不并入相邻 chunk', function () {
+  var f = qwenFileRows({ nLayers: 64, nPass: 2, mtp: 3, glueMtp: true, mtpExtraGemma: 2 });
+  var seg = parseQwen(f);
+  var rec = D.buildWhole({ key: 'q36mtp', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'Qwen3.6-27B', '双 chunk + 投机仍命中 3.6-27B');
+  eq(rec.confidence, 'exact', 'exact（投机不计层）');
+  eq(rec.layers, 64, '64 层');
+  var ns = rec.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(ns.length >= 2, true, '至少 2 个主模型 chunk — ' + ns.join(','));
+  eq(ns[0], 64, 'chunk1 = 64（投机未并入前一 chunk）');
+  eq(ns[1], 64, 'chunk2 = 64（投机未并入后一 chunk）');
+  ok(rec.summary.mtpN >= 3, 'mtpN≥3 — ' + rec.summary.mtpN);
+
+  var fSlot = qwenFileRows({ nLayers: 64, nPass: 2, mtp: 3, glueMtp: true, slotThenMtp: true });
+  var recSlot = D.buildWhole({ key: 'q36slot', dir: 'd', seg: parseQwen(fSlot) }, MODELS, SEM);
+  eq(recSlot.model && recSlot.model.id, 'Qwen3.6-27B', 'slot 后再投机仍命中 3.6');
+  var nsS = recSlot.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsS[0], 64, 'slotThenMtp chunk1 = 64');
+  eq(nsS[1], 64, 'slotThenMtp chunk2 = 64');
+
+  var fGdn = qwenFileRows({ nLayers: 64, nPass: 2, mtp: 3, mtpGdn: true, glueMtp: true, mtpExtraGemma: 2 });
+  var recGdn = D.buildWhole({ key: 'q36gdn', dir: 'd', seg: parseQwen(fGdn) }, MODELS, SEM);
+  eq(recGdn.model && recGdn.model.id, 'Qwen3.6-27B', '3.6 GDN 投机仍命中');
+  var nsG = recGdn.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsG[0], 64, 'GDN chunk1 = 64');
+  eq(nsG[1], 64, 'GDN chunk2 = 64');
+  ok(recGdn.summary.mtpN >= 3, '3.6 GDN mtpN≥3 — ' + recGdn.summary.mtpN);
 });
 
 sec('Qwen3.5 MoE 系列（35B/122B/397B）: MoE 证据切窗（moe 标记）与整模型判别', function () {

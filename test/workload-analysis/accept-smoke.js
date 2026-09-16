@@ -1653,8 +1653,8 @@ async function main() {
       'Qwen 架构注记：LA×36 · FA×12 · 每层含注意+FFN 两阶段', Q && Q.dom.archNote);
     ok(Q && Q.dom.archTitle1.indexOf('LA 线性注意') >= 0 && Q.dom.archTitle4.indexOf('FA 全注意') >= 0,
       'Qwen 架构格 tooltip：层1 LA / 层4 FA', { t1: Q && Q.dom.archTitle1, t4: Q && Q.dom.archTitle4 });
-    ok(Q && Q.dom.l1 === '层 1' && Q.dom.tag1 === 'LA' && Q.dom.tag2 === 'LA' && Q.dom.tag4 === 'FA',
-      'Qwen 结构树：层1/2 = LA、层4 = FA（对窗层标「层」+ 层型 tag）', Q && Q.dom);
+    ok(Q && Q.dom.l1 === '层 1' && Q.dom.tag1 === 'GDN+FFN' && Q.dom.tag2 === 'GDN+FFN' && Q.dom.tag4 === 'GQA+FFN',
+       'Qwen 结构树：层1/2 tag GDN+FFN，层4 tag GQA+FFN', Q && Q.dom);
     ok(Q && Q.dom.phase1.indexOf('LinearAttention') >= 0 && Q.dom.phase1.indexOf('FFN 阶段') >= 0
       && Q.dom.phase1.indexOf('MoE 阶段') < 0 && Q.dom.phase1.indexOf('注意力阶段') < 0,
       'Qwen 阶段子行：LinearAttention/FFN 阶段（LA 层型专属名；Dense 模型不显示 MoE）', Q && Q.dom.phase1);
@@ -1692,8 +1692,8 @@ async function main() {
     ok(QM && QM.dom.archTitle1.indexOf('LA 线性注意') >= 0 && QM.dom.archTitle4.indexOf('FA 全注意') >= 0,
       'Qwen MoE 架构格 tooltip：层1 LA / 层4 FA（周期结构同 27B）',
       { t1: QM && QM.dom.archTitle1, t4: QM && QM.dom.archTitle4 });
-    ok(QM && QM.dom.tag1 === 'LA' && QM.dom.tag4 === 'FA',
-      'Qwen MoE 结构树：层1 LA / 层4 FA tag', QM && QM.dom);
+    ok(QM && QM.dom.tag1 === 'GDN+MoE' && QM.dom.tag4 === 'GQA+MoE',
+       'Qwen MoE 结构树：层1 tag GDN+MoE / 层4 tag GQA+MoE', QM && QM.dom);
     ok(QM && QM.dom.phase1.indexOf('LinearAttention') >= 0 && QM.dom.phase1.indexOf('MoE 阶段') >= 0
       && QM.dom.phase1.indexOf('FFN 阶段') < 0,
       'Qwen MoE 阶段子行：LinearAttention/MoE 阶段（MoE 模型不显示 FFN）', QM && QM.dom.phase1);

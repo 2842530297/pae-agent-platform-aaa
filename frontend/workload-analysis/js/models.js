@@ -8,8 +8,8 @@
  *   → 整段同一 chunk。连续多段（算子被断开）合成一次切点。PP 只看相邻两次之间
  *   层数是否为整模型的几分之一。
  *   每份 Profiling 的主模型 chunk 必须落到 Prefill 或 Decode，界面画对应方块。
- *   主模型 ArgMax 之后的投机（GemmaRmsNorm→ArgMax 一步，步内可多 Gemma）不计层；
- *   识别不准时，chunk 前缀层符合某模型结构即可标出该模型。 */
+   *   主模型 ArgMax 之后的投机（链起点→ArgMax 一步，步内可多 Gemma/RmsNorm）不计层，
+   *   所有模型同一规则；识别不准时，chunk 前缀层符合某模型结构即可标出该模型。 */
 (function (root) {
   'use strict';
 
@@ -162,11 +162,9 @@
      * Prefill / Decode：算子名证据（ChunkGatedDeltaRule vs RecurrentGatedDeltaRule）
      *   优先；Decode 的前处理+主模型+后处理耗时明显小于 Prefill → 时长兜底。
      * GQA 证据（Prefill/Decode 相同）：注意模块内 FusedInferAttentionScore。
-     * Qwen3.5-35B 投机推理（MTP）：主模型 ArgMax 之后 n 步，每步形态 = FA 全注意 + MoE
-     * （非 27B 的 GDN 草稿链）。一步 = GemmaRmsNorm 起 → 窗内 FusedInferAttentionScore
-     * → AddRmsNormBias 为 attention/MoE 边界 → 下一 AddRmsNormBias 至 ArgMaxV2 为本步
-     * 后处理；该 ArgMax 至下一 GemmaRmsNorm 为下一步前处理。seg 打 spec/specStep，
-     * 不计 40 层层数（dataset.modelWindowsOfPass 剔除）。 */
+     * Qwen 投机推理（MTP，27B/35B/122B/397B 同一规则）：主模型 ArgMax 之后 n 步。
+     * 一步 = GemmaRmsNorm 起 → ArgMaxV2 止（步内可有多个 Gemma）；35B 草稿常见
+     * GQA+MoE，27B 草稿常见 GDN+FFN。seg 打 spec/specStep，不计主模型层数。 */
     {
       id: 'Qwen3.5-35B',
       chain: 'qwen',
@@ -442,11 +440,11 @@
      *      decode 算子，取 prefill 优先）；否则 decode 证据 → 'decode'。
      *   2) `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点。
      *      Prefill/Decode 含主模型 + 投机推理，投机不单独成组。
-     *   3) Input Shapes 第一维：Decode 通常很小（≤ decodeShapeDimMax）；同文件
-     *      大/小维差明显时短侧 Decode（三族共用）。
-     *   4) 时长兜底：Decode 前处理+主模型+投机明显短于 Prefill（最长/最短 ≥
-     *      splitProfile.phaseDurRatio）→ 短侧 Decode，未标注长侧 Prefill。
-     *   5) 仍未标：相对时长（短侧 Decode）；其余默认 Prefill（单段压测 / 分块预填充）。
+     *   3) Input Shapes 序列维（各操作数第一维取最大）：Decode 通常很小
+     *      （≤ decodeShapeDimMax）；明显更大 → 锁 Prefill。同文件大/小维差明显时短侧 Decode。
+     *   4) 时长兜底：只填尚未标注的 chunk；用中位数抗异常长尾（某一个 Prefill
+     *      卡住变很长时，其余不得改成 Decode）。
+     *   5) 仍未标：相对中位时长明显更短 → Decode；其余默认 Prefill。
      *      采样/MTP 不标。界面上方始终画 Prefill/Decode 方块。
      * Qwen3.5 实测（35B, 20260903）：prefill chunk = GDN 分块扫描 ChunkGatedDeltaRule+
      * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode chunk = RecurrentGatedDeltaRule

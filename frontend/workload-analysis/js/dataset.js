@@ -85,8 +85,12 @@ function () {
    *      fused_gdn_gating / recompute_w_u_fwd。
    *  22 = 连续 `_compute_slot_mapping_kernel`（算子被断开成多段）合成一次切点。
    *  23 = 主 ArgMax 后投机按 Gemma→ArgMax 收一步（步内多 Gemma 不当新层）；
-   *      投机不得污染下一主 chunk 层数；前缀层符合结构即可大胆标模型。 */
-  var ENGINE_VER = 23;
+   *      投机不得污染下一主 chunk 层数；前缀层符合结构即可大胆标模型。
+   *  24 = Prefill/Decode：Input Shapes 序列维大则锁 Prefill，时长不得因某一个
+   *      异常偏长的 Prefill 把其余大 shape chunk 改成 Decode。
+   *  25 = 投机规则覆盖所有模型（Qwen GDN+FFN / GLM A2 / MiniMax 与 35B/A3/hc
+   *      同一口径：主 ArgMax 后至下一步 ArgMax 为一步，不得并入前后 chunk 层数）。 */
+  var ENGINE_VER = 25;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -130,6 +134,7 @@ function () {
         st.postUs = Math.max(0, w.specPostE - w.specPostS);
       }
       if (w.role === 'attn' && !w.specPost) st.faUs = w.d;
+      else if (w.role === 'single' && (w.fa || w.la) && !w.specPost) st.faUs = w.d;
       else if (w.role === 'moe') st.moeUs = w.d;
       else if (!w.role && w.kind === 'attn' && !w.specPost) st.faUs = w.d; // hc SWA 注意窗
       else if (!w.role && w.kind === 'moe') st.moeUs = w.d;                // hc MoE 窗
@@ -241,9 +246,11 @@ function () {
   function looksLikeSpecExtra(u) {
     if (looksLikeMtpUnit(u)) return true;
     if (!u) return false;
-    if (u.w0 && (u.w0.spec || u.w0.short) && u.w1) return true;
-    // Qwen 投机常见 FA+MoE / FA+FFN（未打 spec 时）
-    return !!(u.w0 && u.w0.fa && u.w1 && (u.w1.moe || u.w1.ffn || u.kind === 'pair'));
+    if (u.w0 && (u.w0.spec || u.w0.short) && (u.w1 || u.kind === 'single')) return true;
+    // 未打 spec 时：Qwen GQA/GDN 对窗、DeepSeek SWA、GLM DSA 草稿
+    if (u.w0 && u.w0.fa && u.w1 && (u.w1.moe || u.w1.ffn || u.kind === 'pair')) return true;
+    if (u.w0 && u.w0.la && u.w1) return true;
+    return !!(u.w0 && (u.w0.sa || u.w0.dsa) && u.w1);
   }
   function matchMtpStrip(units, models, ffnForm, opts) {
     var maxExtra = 16;

@@ -730,6 +730,14 @@ function () {
       && !a.phase === !b.phase && a.layerJ === b.layerJ;
   }
 
+  /** 当前选中所在 Prefill/Decode；点方块时收起另一组，使目标紧挨模型架构下方 */
+  function selPhaseOf(seg) {
+    if (!sel || sel.passIdx == null || !seg || !seg.passes) return null;
+    if (sel.kind !== 'pass' && sel.kind !== 'layer') return null;
+    var p = seg.passes[sel.passIdx];
+    return (p && p.phase) || null;
+  }
+
   /** whole：逐 chunk → 层单位叶子 + 前/后处理叶 */
   function wholeTree(rec, seg) {
     var rk = sel.rk; // 唯一 rank
@@ -856,10 +864,13 @@ function () {
     // 分组渲染：含相位证据 → Prefill / Decode / 采样·未标注（投机挂在所属 chunk 下）
     if (nPhased) {
       var groups = [];
+      var selPh = selPhaseOf(seg);
       if (bPre.length) groups.push({
-        label: 'Prefill（' + bPre.length + ' chunk · 分块预填充）', rowCls: 't1', children: bPre });
+        label: 'Prefill（' + bPre.length + ' chunk · 分块预填充）', rowCls: 't1',
+        closed: selPh === 'decode', children: bPre });
       if (bDec.length) groups.push({
-        label: 'Decode（' + bDec.length + ' chunk · 自回归解码）', rowCls: 't1', children: bDec });
+        label: 'Decode（' + bDec.length + ' chunk · 自回归解码）', rowCls: 't1',
+        closed: selPh === 'prefill', children: bDec });
       if (bRest.length) groups.push({
         label: '采样 / 未标注（' + bRest.length + ' chunk）', rowCls: 't1', closed: true, children: bRest });
       root.push({ label: 'chunk 序列（' + seg.passes.length + '）', rowCls: 't1', children: groups });
@@ -1002,10 +1013,13 @@ function () {
           else kRest.push(kNode);
         }
         if (kPre.length || kDec.length) {
+          var selPh2 = selPhaseOf(seg);
           if (kPre.length) sNode.children.push({
-            label: 'Prefill（' + kPre.length + ' · 分块预填充）', rowCls: 't1', children: kPre });
+            label: 'Prefill（' + kPre.length + ' · 分块预填充）', rowCls: 't1',
+            closed: selPh2 === 'decode', children: kPre });
           if (kDec.length) sNode.children.push({
-            label: 'Decode（' + kDec.length + ' · 自回归解码）', rowCls: 't1', children: kDec });
+            label: 'Decode（' + kDec.length + ' · 自回归解码）', rowCls: 't1',
+            closed: selPh2 === 'prefill', children: kDec });
           if (kRest.length) sNode.children.push({
             label: '其他 chunk（' + kRest.length + '）', rowCls: 't1', children: kRest });
         } else {
@@ -1419,6 +1433,67 @@ function () {
     });
   }
 
+  /** 模块分层耗时汇总上方：Prefill/Decode 方块导航（点选 → 左树展开该 chunk） */
+  function phaseNavItems() {
+    var rec = vm && vm.rec;
+    if (!rec || !vm.segs) return [];
+    var rk, seg, st = null;
+    if (rec.form === 'whole') {
+      if (!rec.ranks || !rec.ranks[0]) return [];
+      rk = rec.ranks[0].key;
+      seg = vm.segs.get(rk);
+    } else {
+      var stage = rec.stages && rec.stages[0];
+      if (!stage || !stage.repKey) return [];
+      rk = stage.repKey;
+      st = stage.pp;
+      seg = vm.segs.get(rk);
+    }
+    if (!seg || seg.mode !== 'layered' || !seg.passes) return [];
+    var mpis = modelPassIndexes(seg);
+    if (!mpis.length) return [];
+    var seq = phaseSeqOf(mpis.map(function (i) { return seg.passes[i]; }));
+    var items = [];
+    for (var k = 0; k < mpis.length; k++) {
+      var p = seg.passes[mpis[k]];
+      var ph = p.phase;
+      var n = seq[k];
+      var label = ph === 'prefill' ? 'Prefill ' + n
+        : ph === 'decode' ? 'Decode ' + n
+        : 'Chunk ' + (k + 1);
+      var s = { rk: rk, kind: 'pass', passIdx: mpis[k] };
+      if (st != null) { s.st = st; s.chunkK = k + 1; }
+      items.push({ phase: ph, n: n, label: label, sel: s, d: p.d });
+    }
+    return items;
+  }
+  function phaseNavBox() {
+    var items = phaseNavItems();
+    if (!items.length) return null;
+    var box = h('div', 'mb-phase');
+    items.forEach(function (it) {
+      var on = !!(sel && sameSel(sel, it.sel));
+      var cls = 'mb-ph' + (it.phase === 'prefill' ? ' pre' : it.phase === 'decode' ? ' dec' : '')
+        + (on ? ' on' : '');
+      var tile = h('div', cls);
+      tile.appendChild(h('span', 'nm', it.label));
+      if (it.d != null && it.d > 0) tile.appendChild(h('span', 'du', U.fmtUs(it.d)));
+      tile.title = '定位左侧结构树：' + it.label;
+      tile.onclick = function () {
+        var s2 = { rk: it.sel.rk, kind: 'pass', passIdx: it.sel.passIdx };
+        if (it.sel.st != null) { s2.st = it.sel.st; s2.chunkK = it.sel.chunkK; }
+        s2.src = 'phase';
+        if (!sel || !sameSel(sel, s2)) setSel(s2);
+        else {
+          var row = $('tree') && $('tree').querySelector('.t-row.sel');
+          if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+        }
+      };
+      box.appendChild(tile);
+    });
+    return box;
+  }
+
   /** #4 模块分层耗时汇总（大字，置于最上方）：模块耗时按降序排布 + 比例条 */
   function renderModBar() {
     var mb = $('modbar'); clear(mb);
@@ -1429,23 +1504,12 @@ function () {
     }
     var p = ensureProfile();
     mb.className = '';
+    var nav = phaseNavBox();
+    if (nav) mb.appendChild(nav);
     var mh = h('div', 'mb-head');
     mh.appendChild(h('span', '', '模块分层耗时汇总'));
+    mb.appendChild(mh);
     if (p) {
-      var capTxt;
-      if (p.chunks && p.chunks.length > 1) {
-        capTxt = p.whole
-          ? '占比 = 本文件全部 Prefill/Decode 主模型层（不含投机）；下方为单个 chunk'
-          : '整体 = 全部 ' + p.chunks.length + ' 个 chunk 各 stage 代表卡相加 · 卡间时间轴独立，占比仅供参考；逐 chunk 明细见下';
-      } else if (p.whole) {
-        capTxt = '占比 = 该 Prefill/Decode 主模型层内各模块耗时（不含投机）';
-      } else {
-        capTxt = '口径：各 stage chunk（代表卡）相加 · 卡间时间轴独立，占比仅供参考';
-      }
-      var cap = h('span', 'mb-cap', capTxt);
-      mh.appendChild(cap);
-      mb.appendChild(mh);
-      // 组装（未命中模块不展示）
       var list = [];
       Object.keys(p.modUs).forEach(function (key) {
         var def = null;
@@ -1494,7 +1558,6 @@ function () {
       }
       return;
     }
-    mb.appendChild(mh);
     mb.appendChild(h('div', 'mb-loading',
       vm._profDead ? '该数据集无分层窗结构，模块汇总不可用'
                    : '正在统计模块分层耗时（算子明细解析中）…'));

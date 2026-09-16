@@ -742,6 +742,14 @@ const SCEN = String.raw`
     })[0] || null;
     var bandAfterCard = '';
     if (tp1) { tp1.click(); bandAfterCard = (document.getElementById('bandTitle') || {}).textContent || ''; }
+    var phaseTiles = labels('#modbar .mb-ph .nm');
+    var decTile = document.querySelector('#modbar .mb-ph.dec');
+    var treeSelAfterDecode = '';
+    if (decTile) {
+      decTile.click();
+      var sr = document.querySelector('#tree .t-row.sel');
+      treeSelAfterDecode = sr ? ((sr.querySelector('.lb') || {}).textContent || '') : '';
+    }
     return {
       rec: { form: rec.form, conf: rec.confidence, model: rec.model && rec.model.id, layers: rec.layers,
              nStage: rec.summary.nStage, chunkN: rec.summary.chunkN,
@@ -758,6 +766,8 @@ const SCEN = String.raw`
         chunkLabels: labels('#tree .t-row .lb').filter(function (t) { return /^(Prefill|Decode|Chunk|chunk)/.test(t); }),
         chunkFold: (function () { var f = document.querySelector('#modbar .mb-fold'); return f ? f.textContent : ''; })(),
         chunkChips: labels('#modbar .mb-chklist .ck'),
+        phaseTiles: phaseTiles,
+        treeSelAfterDecode: treeSelAfterDecode,
         archNote: (document.getElementById('archNote') || {}).textContent || '',
         modText: (document.getElementById('modbar') || {}).textContent || '',
         legend: (document.getElementById('legend') || {}).textContent || '',
@@ -1675,6 +1685,13 @@ async function main() {
     ok(QR && QR.dom.chunkChips.length === 2 && QR.dom.chunkChips[0] === 'Prefill 1'
       && QR.dom.chunkChips[1] === 'Decode 1',
       '分 chunk 明细行 chip：Prefill 1 / Decode 1（替代 chunk 1/chunk 2）', QR && QR.dom.chunkChips);
+    ok(QR && QR.dom.phaseTiles && QR.dom.phaseTiles[0] === 'Prefill 1'
+      && QR.dom.phaseTiles[1] === 'Decode 1',
+      '模块汇总上方 Prefill/Decode 方块：Prefill 1 / Decode 1', QR && QR.dom.phaseTiles);
+    ok(QR && QR.dom.treeSelAfterDecode === 'Chunk 1/1',
+      '点 Decode 1 方块 → 左树展开并选中该 Decode chunk', QR && QR.dom.treeSelAfterDecode);
+    ok(QR && QR.dom.modText.indexOf('口径介绍') < 0,
+      '模块汇总条已去掉右侧口径介绍', QR && QR.dom.modText.slice(0, 80));
     ok(QR && QR.dom.chunkFold.indexOf('Prefill 1 · Decode 1') >= 0,
       '分 chunk 折叠头含相位计数（Prefill 1 · Decode 1）', QR && QR.dom.chunkFold);
     ok(QR && QR.dom.archNote.indexOf('LA×30') >= 0 && QR.dom.archNote.indexOf('FA×10') >= 0,

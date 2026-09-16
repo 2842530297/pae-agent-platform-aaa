@@ -342,8 +342,9 @@
        *   faHint：FusedInferAttentionScore —— 注意模块内出现 → FullAttention GQA
        *     （Prefill / Decode 同算子，不用 PromptFlashAttention / PagedAttention 判层型）；
        *   laHints：LinearAttention GDN 证据 —— ChunkGateDelta / ChunkGatedDelta
-       *     （计算核，版本融合名不同）+ CausalConv1D/Conv1D 卷积；旧名 GdnUpdate
-       *     兜底。窗记 la，与 fa 互斥判别周期 [LA×3+FA×1]；
+       *     （计算核，版本融合名不同）+ CausalConv1D/CausalConv1d + fused_gdn_gating /
+       *     recompute_w_u_fwd（35B 20260903 融合核）；旧名 GdnUpdate 兜底。
+       *     窗记 la，与 fa 互斥判别周期 [LA×3+FA×1]；
        *   ffnHints：Dense FFN 证据（SwiGLU / QuantMatmul / QuantBatchMatmul / MatMul），
        *     27B 后半模块与投机 FFN；
        *   moeHints：MoE 证据算子（模块内出现 → 窗记 moe，区分 27B Dense FFN
@@ -357,8 +358,9 @@
         addNorm: { kind: 'contains', value: 'AddRmsNormBias' },
         faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
         slotMap: { kind: 'contains', value: '_compute_slot_mapping_kernel' },
-        laHints: ['ChunkGatedDelta', 'ChunkGateDelta', 'GatedDelta', 'CausalConv1D', 'Conv1D', 'GdnUpdate'],
-        ffnHints: ['SwiGLU', 'Swiglu', 'QuantMatmul', 'QuantBatchMatmul', 'MatMulV2', 'MatmulCommon'],
+        laHints: ['ChunkGatedDelta', 'ChunkGateDelta', 'GatedDelta', 'CausalConv1D', 'CausalConv1d',
+                  'Conv1D', 'Conv1d', 'GdnUpdate', 'fused_gdn_gating', 'recompute_w_u_fwd'],
+        ffnHints: ['SwiGLU', 'SwiGlu', 'Swiglu', 'QuantMatmul', 'QuantBatchMatmul', 'MatMulV2', 'MatmulCommon'],
         moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
       },
       /* MiniMax-M3 工具链层结构标记（markers.mm3；Name 子串包含）：

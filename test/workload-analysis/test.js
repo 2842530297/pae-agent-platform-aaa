@@ -1576,7 +1576,7 @@ var Q_STEP = 800; // 层距
  *  前处理锚 = IndexAiCore_Index + _compute_slot_mapping_kernel（与 Cast 同起点，
  *  前处理耗时口径不变）。
  *  opts: { nLayers, noArg, ffn, tail, mtp, nPass, glueMtp, noIndex, faOp,
- *  passPhase, passScale, passShape, gdnOp }——ffn: 'dense'（默认）|
+ *  passPhase, passScale, passShape, gdnOp, indexInLayer }——ffn: 'dense'（默认）|
  *  'moe' | 'moeOld'。tail: true → 末层后补 final norm + lm_head。
  *  mtp: n → 主 ArgMax 后 n 步投机。moe = FA+MoE（逐步 ArgMax）；dense = 27B
  *  FA+FFN（QuantMatmul/split_qkv_rmsnorm_mrope/FIA + QuantBatchMatmul/SwiGlu，
@@ -1625,6 +1625,7 @@ function qwenFileRows(opts) {
       var s = s0 + (i - 1) * step;
       if (i === 1) addKernel(rows, HEAD, Q_GEMMA, s, sc(8));
       else addKernel(rows, HEAD, Q_ANB, s, sc(10));
+      if (opts.indexInLayer) addKernel(rows, HEAD, DS_IDX, s + sc(40), sc(8));
       if (i % 4 === 0 && !opts.noFa) { // FA 层：GQA（窗内含 FusedInferAttentionScore）
         addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + sc(100), sc(30));
         addKernel(rows, HEAD, faOp, s + sc(150), sc(80));
@@ -2247,6 +2248,20 @@ sec('Qwen3.5-35B: 10×(3×(GDN+MoE)+1×(GQA+MoE))、slot_mapping 切 Prefill/Dec
   eq(nsSlot.length >= 2, true, '至少 2 个主 chunk — ' + nsSlot.join(','));
   eq(nsSlot[0], 40, 'chunk1 = 40');
   eq(nsSlot[1], 40, 'chunk2 = 40（slot_mapping 切开下一 Prefill）');
+
+  // 层内 IndexAiCore_Index 不得断链（35B 实测每层多次 Index，断链会变成每 chunk 1 窗）
+  ok(S.isQwenLaName('CausalConv1d', SEM) && S.isQwenLaName('fused_gdn_gating_kernel_0', SEM)
+     && S.isQwenLaName('recompute_w_u_fwd_kernel', SEM),
+     '35B 融合核 CausalConv1d / fused_gdn_gating / recompute_w_u_fwd = LA');
+  ok(S.isQwenFfnName('SwiGlu', SEM), 'SwiGlu（非 SwiGLU）= FFN');
+  var fIdx = qwenFileRows({ nLayers: 40, ffn: 'moe', nPass: 2, noArg: true, indexInLayer: true });
+  var sIdx = parseQwen(fIdx);
+  var recIdx = D.buildWhole({ key: 'q35idx', dir: 'd', seg: sIdx }, MODELS, SEM);
+  eq(recIdx.model && recIdx.model.id, 'Qwen3.5-35B', '层内 Index 仍命中 35B');
+  var nsIdx = recIdx.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsIdx[0], 40, '层内 Index 后 chunk1 仍 40 层（不断成 1 窗）');
+  eq(nsIdx[1], 40, '层内 Index 后 chunk2 仍 40 层');
 
   // Prefill（长）+ Decode（短，层窗同量级）：不得当采样；时长把短侧标 Decode
   var fMix = qwenFileRows({

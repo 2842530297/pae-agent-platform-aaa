@@ -79,8 +79,11 @@ function () {
    *      层间间隙/ArgMax 不再切）；相邻两次之间层数不足整模型才判 PP
    *      （如 27B 48 层、slot 间 12 层 → PP4）。
    *  20 = 切分规则升为全局不变量（现有+未来模型）；主模型 chunk 必标 Prefill/Decode
-   *      并画方块（无算子/形状证据时按时长或默认 Prefill）。 */
-  var ENGINE_VER = 20;
+   *      并画方块（无算子/形状证据时按时长或默认 Prefill）；
+   *  21 = Qwen 链内 `IndexAiCore_Index` 不再断链（35B 层内上千次 Index 会把每个
+   *      chunk 掐成 1 窗）；切 chunk 只认 slot_mapping。LA 证据补 CausalConv1d /
+   *      fused_gdn_gating / recompute_w_u_fwd。 */
+  var ENGINE_VER = 21;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {

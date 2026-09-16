@@ -685,12 +685,13 @@ function () {
    * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
    * 产窗规则（对齐 Qwen3.5-27B kernel_details.csv）：
    *   前处理 = IndexAiCore_Index ~ 链首 GemmaRmsNorm（缺 Index 回退 Cast）；
-   *   chunk 起点 = Index 后的 _compute_slot_mapping_kernel（硬断，投机不并入下一 chunk）；
+   *   chunk 起点 = `_compute_slot_mapping_kernel`（硬断；层内 IndexAiCore_Index 不断链）；
    *   链起点 = GemmaRmsNorm（仅第 1 层注意；层 2 起注意以 AddRmsNormBias 起）；
    *   模块边界 = AddRmsNormBias：注意（GDN LA / GQA FA）与 FFN/MoE 严格交替；
    *   周期 = [LA×3 + FA×1]：27B 重复 12 次、35B 重复 10 次；FA = 窗内 FusedInferAttentionScore
    *     （Prefill / Decode 同算子）；
-   *   LA = 窗内 ChunkGateDelta/ChunkGatedDelta + Conv1D/CausalConv1D（la 标记）；
+   *   LA = 窗内 ChunkGateDelta/ChunkGatedDelta + CausalConv1D/CausalConv1d +
+   *     fused_gdn_gating / recompute_w_u_fwd（la 标记）；
    *   FFN = 窗内 SwiGLU/QuantMatmul/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；
    *   后处理 = 链末奇数模块 AddRmsNormBias ~ ArgMaxV2（tail，不计层）；
    *   ArgMaxV2 断链；投机：35B = 逐步 FA+MoE；27B = Gemma 起 FA+FFN 可无逐步 ArgMax
@@ -776,7 +777,7 @@ function () {
         closeChainTail();
       }
     }
-    function onNewChunkPre(s, ri) { // Index / slot_mapping：下一 Prefill chunk 或 Decode
+    function onNewChunkPre(s, ri) { // 仅 slot_mapping：下一 Prefill chunk 或 Decode
       if (cur) closeAt(s, ri);
       if (chain) finishQwenChain(null, null);
       chain = false;
@@ -786,7 +787,9 @@ function () {
       var nm = rowN[ri];
       if (!nm || isNaN(rowS[ri])) continue;
       var s = rowS[ri], e = s + (rowD[ri] || 0);
-      if (isHcPreStartName(nm, sem) || isQwenSlotMapName(nm, sem)) {
+      // 层内 aclnnIndex_IndexAiCore_Index 是普通算子（35B 实测上千次），不得断链；
+      // 切 chunk 只认 `_compute_slot_mapping_kernel`。
+      if (isQwenSlotMapName(nm, sem)) {
         onNewChunkPre(s, ri);
         continue;
       }

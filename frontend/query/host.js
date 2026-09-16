@@ -292,7 +292,9 @@
           return null;
         }
         var planned = root.PA.pipeline.targetsFromScan(r);
-        setStatus('正在读取并解析「' + planned.rootName + '」…', '');
+        setStatus('本地目录：' + planned.rootName, '');
+        appendLog('dim', '本地目录：' + planned.rootName);
+        setProg(0.02, '本地目录：' + planned.rootName);
         return root.PA.pipeline.run({
           scanRes: r,
           targets: planned.targets,
@@ -318,8 +320,8 @@
             notify(snapshot(out.rec, { issues: out.issues && out.issues.length ? out.issues : null }));
             renderList();
             var extra = out.issues && out.issues.length ? '（部分失败 ' + out.issues.length + '）' : '';
-            setStatus('已挂载 ' + out.rec.name + extra, extra ? 'bad' : 'ok');
-            setProg(1, '完成');
+            setStatus('已挂载本地目录「' + out.rec.name + '」' + extra, extra ? 'bad' : 'ok');
+            setProg(1, '完成：' + out.rec.name);
             return out.rec;
           });
         });

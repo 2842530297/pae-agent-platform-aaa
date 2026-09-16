@@ -148,7 +148,7 @@
       var labels = { log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
       if (val) {
         var extra = (slot === 'plot' && val.nParsed != null) ? '（' + val.nParsed + ' 请求）' : '';
-        setStatus('已添加' + (labels[slot] || slot) + '：' + val.name + extra, 'ok');
+        setStatus('已添加' + (labels[slot] || slot) + '：本地文件「' + val.name + '」' + extra, 'ok');
       } else {
         setStatus('已移除' + (labels[slot] || slot), 'ok');
       }
@@ -179,14 +179,14 @@
     if (busy) return Promise.resolve();
     if (!confirmOverwrite('log')) return Promise.resolve();
     setWork(true);
-    setStatus('正在解析服务化日志…');
+    setStatus('正在解析本地文件「' + file.name + '」…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseServiceLog(text);
       var keys = Object.keys((r && r.found) || {});
       if (!keys.length) throw new Error('未识别到服务化参数（需要包含 max_num_batched_tokens 等行的启动日志）');
       return persist('log', { name: file.name, found: r.found, stats: r.stats }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 
@@ -195,12 +195,12 @@
     if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
-      setStatus(file.name + '：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
+      setStatus('本地文件「' + file.name + '」：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
       return Promise.resolve();
     }
     if (!confirmOverwrite('plot')) return Promise.resolve();
     setWork(true);
-    setStatus('正在解析请求分布图…');
+    setStatus('正在解析本地文件「' + file.name + '」…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseAisbenchHtml(text);
       if (!r || !r.requests || !r.requests.length) throw new Error('未解析到请求');
@@ -211,7 +211,7 @@
         nParsed: r.nParsed != null ? r.nParsed : r.requests.length
       }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 
@@ -220,18 +220,18 @@
     if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
-      setStatus(file.name + '：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
+      setStatus('本地文件「' + file.name + '」：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
       return Promise.resolve();
     }
     if (!confirmOverwrite('stats')) return Promise.resolve();
     setWork(true);
-    setStatus('正在解析实测结果…');
+    setStatus('正在解析本地文件「' + file.name + '」…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var st = root.VPP.parseAisbenchText(text);
       if (!st) throw new Error('未识别到 aisbench 实测统计（打屏表 / 汇总表 / markdown / 键值行）');
       return persist('stats', { name: file.name, data: st }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 

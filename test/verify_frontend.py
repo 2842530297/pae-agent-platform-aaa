@@ -54,7 +54,7 @@ def main() -> None:
         _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
         _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal")
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'")
-        _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan")
+        _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
         assert "/query/core.js" in home.text
         assert "/query/host.js" in home.text
         assert "/query/group.js" in home.text

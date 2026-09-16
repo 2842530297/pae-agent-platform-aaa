@@ -231,6 +231,21 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .legend-item .lg-val { color: var(--text-muted); }
 .legend-item .lg-pct { width: 52px; text-align: right; color: var(--text-faint); }
 
+/* 环形图 hover 凸显:悬停/联动扇区上浮(整体升起 + 底部投影 + 轻微提亮),
+   其余扇区退隐;位移/淡出均带 0.16s 过渡。:has 不可用时仅保留扇区自身上浮。 */
+.donut-svg .donut-slice { transition: transform .16s ease, opacity .16s ease, filter .16s ease; }
+.donut-svg .donut-slice:hover,
+.donut-svg .donut-slice.lifted {
+  transform: translateY(-6px);
+  filter: brightness(1.07) drop-shadow(0 3px 3px rgba(15, 18, 25, .3));
+}
+.donut-svg:has(.donut-slice:hover) .donut-slice:not(:hover),
+.donut-svg:has(.donut-slice.lifted) .donut-slice:not(.lifted) { opacity: .45; }
+/* 图例行:悬停/联动时浅色洗底(负 margin 抵消 padding,不改变对齐) */
+.donut-legend .legend-item { border-radius: 6px; padding: 2px 6px; margin: 0 -6px; transition: background .16s ease; }
+.donut-legend .legend-item:hover,
+.donut-legend .legend-item.hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+
 /* ---------- Deploy Config ---------- */
 .deploy-pre {
   margin: 0; padding: 12px 14px;

@@ -164,13 +164,21 @@
     try {
       frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
     } catch (e) {}
+    if (window.PA && window.PA.host && window.PA.host.notifyCurrent) {
+      window.PA.host.notifyCurrent();
+    }
   }
 
   function sendKvInit() {
     var frame = document.getElementById('frame-kv');
-    if (!frame || !frame.contentWindow || !profilingCtx) return;
-    var msg = { type: 'pae-memory-init' };
-    Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
+    if (!frame || !frame.contentWindow) return;
+    var msg;
+    if (!profilingCtx) {
+      msg = { type: 'pae-memory-init', action: 'cleared' };
+    } else {
+      msg = { type: 'pae-memory-init' };
+      Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
+    }
     try { frame.contentWindow.postMessage(msg, window.location.origin); } catch (e) {}
   }
 
@@ -248,11 +256,15 @@
 
   function applyProfilingCtx(d) {
     if (!d || d.source === 'scheduler') return;
-    if (d.action === 'cleared') {
+    if (d.action === 'cleared' || d.ready === false) {
       profilingCtx = null;
+      sendKvInit();
       var agentOff = window.PA && window.PA.agent;
       if (agentOff && agentOff.setReady) agentOff.setReady(false);
-      if (agentOff && agentOff.setScope) agentOff.setScope('');
+      if (agentOff && agentOff.setScope) {
+        var g = window.PA && window.PA.group;
+        agentOff.setScope((g && g.activeName && g.activeName()) || '');
+      }
       return;
     }
     profilingCtx = {
@@ -268,7 +280,10 @@
     sendKvInit();
     var agent = window.PA && window.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!d.ready);
-    if (agent && agent.setScope) agent.setScope(d.label || '');
+    if (agent && agent.setScope) {
+      var g2 = window.PA && window.PA.group;
+      agent.setScope((g2 && g2.activeName && g2.activeName()) || d.label || '');
+    }
   }
 
   window.addEventListener('hashchange', function () {

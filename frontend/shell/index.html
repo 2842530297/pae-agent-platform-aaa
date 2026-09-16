@@ -64,25 +64,48 @@
           <p id="homeVisitStats" class="home-visit-stats" hidden></p>
         </div>
         <h1>工作台</h1>
-        <p>三项能力都在浏览器里算完。Profiling 与调度数据在本页挂载；显存计算与调度仿真嵌在右侧助手旁。切换页面不会关掉助手。</p>
+        <p>每个框是一组相关联的数据。右边一格的 + 新建数据组；框内用弹窗添加 Profiling、服务化日志、请求分布图或实测结果。同一时间只有一组生效。</p>
       </div>
-      <div class="home-mounts">
+      <div class="home-groups" id="groupBar">
+        <div class="home-groups-track">
+          <div id="groupCards" class="home-groups-cards"></div>
+          <button type="button" class="home-group-add" id="btnGroupNew" title="新建数据组" aria-label="新建数据组">+</button>
+        </div>
+      </div>
+      <p id="groupHint" class="home-group-hint">点右侧格子里的 + 新建数据组，再在框内添加数据源。</p>
+      <div id="mountPanel" class="home-import" hidden>
+        <div class="home-import-head">
+          <div class="home-import-title">
+            <span class="home-import-dot" aria-hidden="true"></span>
+            <strong id="mountStatus">准备中</strong>
+          </div>
+          <button type="button" class="home-import-close" id="btnMountDismiss" title="收起" aria-label="收起">✕</button>
+        </div>
+        <div id="mountProg" class="home-import-prog" hidden>
+          <div class="home-import-bar"><i id="mountBar"></i></div>
+          <span id="mountProgMsg" class="home-import-phase"></span>
+        </div>
+        <div id="mountLog" class="home-import-log" hidden></div>
+      </div>
+      <div id="groupModal" class="home-modal" hidden>
+        <div class="home-modal-backdrop" data-close="1"></div>
+        <div class="home-modal-box" role="dialog" aria-modal="true" aria-labelledby="groupModalTitle">
+          <h3 id="groupModalTitle"></h3>
+          <div id="groupModalBody"></div>
+          <div id="groupModalActions" class="home-modal-actions"></div>
+        </div>
+      </div>
+      <div class="home-mount-hidden" id="homeMounts">
       <div class="home-mount" id="homeMount">
         <div class="home-mount-head">
-          <h2>Profiling 数据</h2>
+          <h2>本组 Profiling</h2>
           <button type="button" class="primary" id="btnMountProfiling">挂载目录</button>
         </div>
-        <p id="mountStatus" class="home-mount-status"></p>
-        <div id="mountProg" class="home-mount-prog" hidden>
-          <div class="home-mount-bar"><i id="mountBar"></i></div>
-          <span id="mountProgMsg"></span>
-        </div>
-        <pre id="mountLog" class="home-mount-log"></pre>
         <div id="mountList" class="home-mount-list"></div>
       </div>
       <div class="home-mount" id="homeMountSched">
         <div class="home-mount-head">
-          <h2>调度数据</h2>
+          <h2>本组调度数据</h2>
         </div>
         <div class="home-dz-row">
           <div class="home-dz" id="dropSchedLog">
@@ -117,7 +140,7 @@
             <span class="home-badge">本地解析</span>
           </div>
           <div class="home-name">AI负载分析</div>
-          <p>查看已挂载的 Profiling：模型分层与算子耗时。</p>
+          <p>查看当前数据组已挂载的 Profiling：模型分层与算子耗时。</p>
           <p class="home-open">打开</p>
         </a>
         <a class="home-card" href="#kv-calculator" data-page="kv-calculator">
@@ -126,7 +149,7 @@
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">显存计算</div>
-          <p>本地估算每 rank 可用 KV、权重与并发。挂载 Profiling 后可预填模型。</p>
+          <p>本地估算每 rank 可用 KV、权重与并发。当前数据组挂载 Profiling 后可预填模型。</p>
           <p class="home-open">打开</p>
         </a>
         <a class="home-card" href="#vllm-scheduler" data-page="vllm-scheduler">
@@ -135,7 +158,7 @@
             <span class="home-badge">内嵌工具</span>
           </div>
           <div class="home-name">调度仿真</div>
-          <p>工作台挂载分布图后，调节 mnbt / mns 看 TTFT、TPOT。</p>
+          <p>当前数据组挂载分布图后，调节 mnbt / mns 看 TTFT、TPOT。</p>
           <p class="home-open">打开</p>
         </a>
       </div>

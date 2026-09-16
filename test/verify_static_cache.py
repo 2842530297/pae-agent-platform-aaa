@@ -34,6 +34,8 @@ def main() -> None:
     assert cache.digest_for("/agent/dist/agent.bundle.js")
     assert cache.digest_for("/query/core.js")
     assert cache.digest_for("/query/host.js")
+    assert cache.digest_for("/query/group.js")
+    assert cache.digest_for("/query/group_host.js")
     assert cache.digest_for("/query/scheduler_host.js")
     assert cache.digest_for("/query/pipeline.js")
     assert cache.digest_for("/query/profiling.js")
@@ -68,6 +70,8 @@ def main() -> None:
         assert f"/shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/query/core.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/query/host.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"/query/group.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"/query/group_host.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"/agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
 
         page = client.get("/workload-analysis/")

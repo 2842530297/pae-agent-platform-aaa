@@ -654,13 +654,24 @@
     if (!SCAN.isHandleApi()) {
       UI.setStatus('当前浏览器未提供目录授权 API（File System Access）—— 请用 Chrome / Edge 打开（file:// 直开或 HTTPS 环境）。', 'bad');
     }
-    var start = updateList().then(readLast).then(function (lastId) {
-      if (lastId) {
-        var meta = list.filter(function (m) { return m.id === lastId; })[0];
-        if (meta) return open(lastId);
+    var start = updateList().then(function () {
+      var embed = typeof document !== 'undefined' && document.documentElement.classList.contains('pae-embed');
+      if (embed) {
+        try {
+          var host = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.host;
+          if (host && typeof host.notifyCurrent === 'function') host.notifyCurrent();
+        } catch (e) { /* ignore */ }
+        UI.viewGallery();
+        return null;
       }
-      UI.viewGallery();
-      return null;
+      return readLast().then(function (lastId) {
+        if (lastId) {
+          var meta = list.filter(function (m) { return m.id === lastId; })[0];
+          if (meta) return open(lastId);
+        }
+        UI.viewGallery();
+        return null;
+      });
     });
     return start;
   }
@@ -682,7 +693,14 @@
     window.addEventListener('message', function (e) {
       if (e.origin !== location.origin) return;
       var d = e.data;
-      if (!d || d.type !== 'pae-query' || d.action !== 'activated' || !d.id) return;
+      if (!d || d.type !== 'pae-query' || d.source === 'scheduler') return;
+      if (d.action === 'cleared' || !d.id) {
+        cur = null;
+        fullLoaders.clear();
+        UI.viewGallery();
+        return;
+      }
+      if (d.action !== 'activated' || !d.id) return;
       updateList().then(function () { open(d.id); });
     });
   }

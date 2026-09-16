@@ -1,0 +1,398 @@
+/* group.js — 数据组 CRUD（瘦记录 + 按组隔离的调度 key）。
+ * 同时只有一个 pa:group:active。不自动建默认组。浏览器 IndexedDB / Node 内存库。
+ */
+(function (root, factory) {
+  if (root.PA && root.PA.group && typeof root.PA.group.create === 'function') {
+    if (typeof module !== 'undefined' && module.exports) module.exports = root.PA.group;
+    return;
+  }
+  var api = factory(root);
+  root.PA = root.PA || {};
+  root.PA.group = api;
+  if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
+})(typeof globalThis !== 'undefined' ? globalThis
+  : typeof window !== 'undefined' ? window
+  : typeof self !== 'undefined' ? self
+  : this,
+function (root) {
+  'use strict';
+
+  var LIST_KEY = 'pa:group:list';
+  var ACTIVE_KEY = 'pa:group:active';
+  var MIGRATE_KEY = 'pa:group:migrateAsked';
+  var SLOTS = ['log', 'plot', 'stats'];
+  var MEMBER_KINDS = ['profiling', 'log', 'plot', 'stats'];
+
+  var cache = { list: [], activeId: null, rec: null };
+  var work = 0;
+  var busyFns = [];
+
+  function store() {
+    var s = root.PA && root.PA.store;
+    if (!s || typeof s.kvGet !== 'function') throw new Error('store 未加载');
+    return s;
+  }
+
+  function recKey(id) { return 'pa:group:' + id; }
+
+  function schedKey(gid, slot) {
+    return 'pa:g:' + gid + ':sched:' + slot;
+  }
+
+  function emptyMembers() {
+    return {
+      profiling: null,
+      scheduler: { log: null, plot: null, stats: null },
+      host: null,
+      env: null,
+      ibmc: null
+    };
+  }
+
+  function normMembers(m) {
+    var base = emptyMembers();
+    if (!m || typeof m !== 'object') return base;
+    if (m.profiling) base.profiling = m.profiling;
+    var sch = m.scheduler || {};
+    SLOTS.forEach(function (slot) {
+      base.scheduler[slot] = sch[slot] || null;
+    });
+    base.host = m.host || null;
+    base.env = m.env || null;
+    base.ibmc = m.ibmc || null;
+    return base;
+  }
+
+  function newId() {
+    var rand = Math.floor(Math.random() * 1e9).toString(36);
+    return 'g' + Date.now().toString(36) + rand;
+  }
+
+  function confirmFn(msg) {
+    if (root.PA && typeof root.PA._groupConfirm === 'function') {
+      return root.PA._groupConfirm(msg);
+    }
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      return window.confirm(msg);
+    }
+    return false;
+  }
+
+  function promptFn(msg, def) {
+    if (root.PA && typeof root.PA._groupPrompt === 'function') {
+      return root.PA._groupPrompt(msg, def);
+    }
+    if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
+      return window.prompt(msg, def == null ? '' : def);
+    }
+    return def;
+  }
+
+  function onBusy(fn) { busyFns.push(fn); }
+
+  function fireBusy() {
+    var on = work > 0;
+    for (var i = 0; i < busyFns.length; i++) {
+      try { busyFns[i](on); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function beginWork() { work += 1; fireBusy(); }
+  function endWork() { work = Math.max(0, work - 1); fireBusy(); }
+  function isBusy() { return work > 0; }
+
+  function listMeta() {
+    return store().kvGet(LIST_KEY).then(function (v) { return v || []; });
+  }
+
+  function saveList(ls) {
+    cache.list = ls || [];
+    return store().kvSet(LIST_KEY, cache.list);
+  }
+
+  function get(id) {
+    if (!id) return Promise.resolve(null);
+    return store().kvGet(recKey(id)).then(function (rec) {
+      if (!rec) return null;
+      rec.members = normMembers(rec.members);
+      return rec;
+    });
+  }
+
+  function put(rec) {
+    rec.members = normMembers(rec.members);
+    return store().kvSet(recKey(rec.id), rec).then(function () {
+      if (cache.activeId === rec.id) cache.rec = rec;
+      return rec;
+    });
+  }
+
+  function refreshCache() {
+    return listMeta().then(function (ls) {
+      cache.list = ls || [];
+      return store().kvGet(ACTIVE_KEY);
+    }).then(function (id) {
+      cache.activeId = id || null;
+      if (!cache.activeId) {
+        cache.rec = null;
+        return cache;
+      }
+      return get(cache.activeId).then(function (rec) {
+        if (!rec) {
+          cache.activeId = null;
+          cache.rec = null;
+          return store().kvDel(ACTIVE_KEY).then(function () { return cache; });
+        }
+        cache.rec = rec;
+        return cache;
+      });
+    });
+  }
+
+  function defaultName(ls) {
+    var n = (ls || []).length + 1;
+    var taken = {};
+    (ls || []).forEach(function (m) { taken[m.name] = 1; });
+    var name = '数据组 ' + n;
+    while (taken[name]) {
+      n += 1;
+      name = '数据组 ' + n;
+    }
+    return name;
+  }
+
+  function create(name) {
+    return listMeta().then(function (ls) {
+      ls = ls || [];
+      var rec = {
+        id: newId(),
+        name: String(name || defaultName(ls)).trim() || defaultName(ls),
+        createdAt: Date.now(),
+        members: emptyMembers()
+      };
+      ls.push({ id: rec.id, name: rec.name, createdAt: rec.createdAt });
+      return put(rec).then(function () { return saveList(ls); }).then(function () {
+        return setActive(rec.id).then(function () { return rec; });
+      });
+    });
+  }
+
+  function rename(id, name) {
+    name = String(name || '').trim();
+    if (!id || !name) return Promise.resolve(null);
+    return get(id).then(function (rec) {
+      if (!rec) return null;
+      rec.name = name;
+      return put(rec).then(function () { return listMeta(); }).then(function (ls) {
+        ls = (ls || []).map(function (m) {
+          if (m.id === id) return { id: m.id, name: name, createdAt: m.createdAt };
+          return m;
+        });
+        return saveList(ls).then(function () { return rec; });
+      });
+    });
+  }
+
+  function dropSched(gid) {
+    var s = store();
+    return Promise.all(SLOTS.map(function (slot) { return s.kvDel(schedKey(gid, slot)); }));
+  }
+
+  function remove(id) {
+    if (!id) return Promise.resolve(null);
+    return get(id).then(function (rec) {
+      if (!rec) return null;
+      var ds = rec.members && rec.members.profiling;
+      var pDel = (ds && store().deleteDataset)
+        ? store().deleteDataset(ds).catch(function () { return null; })
+        : Promise.resolve();
+      return pDel.then(function () { return dropSched(id); }).then(function () {
+        return store().kvDel(recKey(id));
+      }).then(function () { return listMeta(); }).then(function (ls) {
+        ls = (ls || []).filter(function (m) { return m.id !== id; });
+        return saveList(ls).then(function () {
+          if (cache.activeId !== id) return rec;
+          var next = ls.length ? ls[ls.length - 1].id : null;
+          return setActive(next).then(function () { return rec; });
+        });
+      });
+    });
+  }
+
+  function setActive(id) {
+    cache.activeId = id || null;
+    if (!id) {
+      cache.rec = null;
+      return store().kvDel(ACTIVE_KEY).then(function () { return null; });
+    }
+    return store().kvSet(ACTIVE_KEY, id).then(function () { return get(id); }).then(function (rec) {
+      cache.rec = rec;
+      return rec;
+    });
+  }
+
+  function mergeScheduler(cur, patch) {
+    var out = { log: cur.log, plot: cur.plot, stats: cur.stats };
+    SLOTS.forEach(function (slot) {
+      if (Object.prototype.hasOwnProperty.call(patch, slot)) out[slot] = patch[slot] || null;
+    });
+    return out;
+  }
+
+  function patchMembers(id, patch) {
+    if (!id || !patch) return Promise.resolve(null);
+    return get(id).then(function (rec) {
+      if (!rec) return null;
+      var m = rec.members;
+      if (Object.prototype.hasOwnProperty.call(patch, 'profiling')) {
+        m.profiling = patch.profiling || null;
+      }
+      if (patch.scheduler) m.scheduler = mergeScheduler(m.scheduler, patch.scheduler);
+      ['host', 'env', 'ibmc'].forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) m[k] = patch[k] || null;
+      });
+      rec.members = m;
+      return put(rec);
+    });
+  }
+
+  function findProfilingOwner(datasetId) {
+    if (!datasetId) return Promise.resolve(null);
+    return listMeta().then(function (ls) {
+      return (ls || []).reduce(function (p, meta) {
+        return p.then(function (hit) {
+          if (hit) return hit;
+          return get(meta.id).then(function (rec) {
+            if (rec && rec.members && rec.members.profiling === datasetId) return rec;
+            return null;
+          });
+        });
+      }, Promise.resolve(null));
+    });
+  }
+
+  function snapshotMeta() {
+    var rec = cache.rec;
+    if (!rec) {
+      return {
+        group_id: null,
+        group_name: null,
+        ready: false,
+        members: {},
+        missing: MEMBER_KINDS.slice()
+      };
+    }
+    var members = {};
+    var missing = [];
+    if (rec.members.profiling) members.profiling = rec.members.profiling;
+    else missing.push('profiling');
+    SLOTS.forEach(function (slot) {
+      var name = rec.members.scheduler[slot];
+      if (name) members[slot] = name;
+      else missing.push(slot);
+    });
+    return {
+      group_id: rec.id,
+      group_name: rec.name,
+      ready: true,
+      members: members,
+      missing: missing
+    };
+  }
+
+  function requireError() {
+    if (!cache.activeId || !cache.rec) return { error: '请先新建并选择数据组' };
+    return null;
+  }
+
+  function hasLegacy(vals) {
+    var log = vals[0], plot = vals[1], stats = vals[2], last = vals[3], datasets = vals[4];
+    if (log || plot || stats || last) return true;
+    return !!(datasets && datasets.length);
+  }
+
+  function copyLegacySched(gid, slot, val) {
+    if (!val) return Promise.resolve();
+    return store().kvSet(schedKey(gid, slot), val);
+  }
+
+  function maybeMigrate() {
+    return store().kvGet(MIGRATE_KEY).then(function (asked) {
+      if (asked) return null;
+      return listMeta().then(function (ls) {
+        if (ls && ls.length) {
+          return store().kvSet(MIGRATE_KEY, 1).then(function () { return null; });
+        }
+        var s = store();
+        return Promise.all([
+          s.kvGet('pa:sched:log'),
+          s.kvGet('pa:sched:plot'),
+          s.kvGet('pa:sched:stats'),
+          s.kvGet('pa:last'),
+          s.list ? s.list() : Promise.resolve([])
+        ]).then(function (vals) {
+          if (!hasLegacy(vals)) {
+            return store().kvSet(MIGRATE_KEY, 1).then(function () { return null; });
+          }
+          var ok = confirmFn('检测到此前工作台挂载的数据。是否收入新数据组「原工作台」？取消则保留文件但不再使用，请新建组后重新挂载。');
+          return store().kvSet(MIGRATE_KEY, 1).then(function () {
+            if (!ok) return null;
+            return create('原工作台').then(function (rec) {
+              var log = vals[0], plot = vals[1], stats = vals[2], last = vals[3];
+              var sch = {
+                log: log && log.name ? log.name : null,
+                plot: plot && plot.name ? plot.name : null,
+                stats: stats && stats.name ? stats.name : null
+              };
+              return Promise.all([
+                copyLegacySched(rec.id, 'log', log),
+                copyLegacySched(rec.id, 'plot', plot),
+                copyLegacySched(rec.id, 'stats', stats)
+              ]).then(function () {
+                return patchMembers(rec.id, {
+                  profiling: last || null,
+                  scheduler: sch
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  }
+
+  function _resetForTest() {
+    cache = { list: [], activeId: null, rec: null };
+    work = 0;
+  }
+
+  return {
+    LIST_KEY: LIST_KEY,
+    ACTIVE_KEY: ACTIVE_KEY,
+    MIGRATE_KEY: MIGRATE_KEY,
+    schedKey: schedKey,
+    emptyMembers: emptyMembers,
+    list: listMeta,
+    get: get,
+    create: create,
+    rename: rename,
+    remove: remove,
+    setActive: setActive,
+    patchMembers: patchMembers,
+    findProfilingOwner: findProfilingOwner,
+    refreshCache: refreshCache,
+    maybeMigrate: maybeMigrate,
+    snapshotMeta: snapshotMeta,
+    requireError: requireError,
+    activeId: function () { return cache.activeId; },
+    active: function () { return cache.rec; },
+    activeName: function () { return cache.rec ? cache.rec.name : ''; },
+    beginWork: beginWork,
+    endWork: endWork,
+    isBusy: isBusy,
+    onBusy: onBusy,
+    confirm: confirmFn,
+    prompt: promptFn,
+    _resetForTest: _resetForTest
+  };
+});

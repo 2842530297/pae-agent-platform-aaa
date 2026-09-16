@@ -450,6 +450,12 @@
    *  gpu_memory_utilization、num_speculative_tokens。 */
   function applyData(data) {
     if (!data || typeof data !== "object") return false;
+    if (data.action === "cleared") {
+      state.profiling = null;
+      fillFormFromModel();
+      scheduleRecompute();
+      return false;
+    }
     state.profiling = {
       modelId: data.modelId || data.model || null,
       dp: data.dp,

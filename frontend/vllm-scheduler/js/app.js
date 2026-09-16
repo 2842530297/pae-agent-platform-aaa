@@ -1457,7 +1457,7 @@
   function applyParams(over) {
     over = over || {};
     if (!S.ds) {
-      return { error: "请先在工作台挂载请求分布图", ready: false, mounted: { log: !!S.logBase, plot: false, stats: !!S.obsStats } };
+      return { error: "当前数据组未挂载请求分布图", ready: false, mounted: { log: !!S.logBase, plot: false, stats: !!S.obsStats } };
     }
     if (over.mnbt != null || over.max_num_batched_tokens != null) {
       setPair('p_mnbt', 'p_mnbt_r', over.mnbt != null ? over.mnbt : over.max_num_batched_tokens);

@@ -5,7 +5,7 @@ description: "查询浏览器本地已导入的昇腾 Profiling：热算子、�
 
 # Profiling 本地查询
 
-按需激活。工具在浏览器执行，只读当前已导入的 Profiling。
+按需激活。工具在浏览器执行，只读**当前数据组**已挂载的 Profiling。没有当前组或本组未挂 Profiling 时 tool 会返回 error，请用户先在工作台处理。
 
 详细用法见 `references/query.md`（用 `read_skill_file`，id=`profiling-query`，path=`references/query.md`）。
 

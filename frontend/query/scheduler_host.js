@@ -6,10 +6,33 @@
   if (root.__paeSchedHost) return;
   root.__paeSchedHost = true;
 
-  var KEYS = { log: 'pa:sched:log', plot: 'pa:sched:plot', stats: 'pa:sched:stats' };
   var bundle = { log: null, plot: null, stats: null };
   var parserP = null;
   var storeP = null;
+  var busy = false;
+
+  function groupApi() { return root.PA && root.PA.group; }
+
+  function activeGroupId() {
+    var g = groupApi();
+    return g && g.activeId ? g.activeId() : null;
+  }
+
+  function keyOf(slot, gid) {
+    gid = gid || activeGroupId();
+    if (!gid) return null;
+    var g = groupApi();
+    if (g && g.schedKey) return g.schedKey(gid, slot);
+    return 'pa:g:' + gid + ':sched:' + slot;
+  }
+
+  function setWork(on) {
+    busy = !!on;
+    var g = groupApi();
+    if (!g) return;
+    if (on && g.beginWork) g.beginWork();
+    else if (!on && g.endWork) g.endWork();
+  }
 
   function loadScript(src) {
     return new Promise(function (res, rej) {
@@ -42,6 +65,8 @@
 
   function snapshot(action) {
     var hasAny = !!(bundle.log || bundle.plot || bundle.stats);
+    var g = groupApi();
+    var meta = g && g.snapshotMeta ? g.snapshotMeta() : null;
     return {
       type: 'pae-query',
       source: 'scheduler',
@@ -49,7 +74,9 @@
       ready: !!bundle.plot,
       log: bundle.log,
       plot: bundle.plot,
-      stats: bundle.stats
+      stats: bundle.stats,
+      group_id: meta && meta.group_id || activeGroupId(),
+      group_name: meta && meta.group_name || (g && g.activeName && g.activeName()) || ''
     };
   }
 
@@ -63,6 +90,11 @@
   }
 
   function setStatus(text, kind) {
+    var host = root.PA && root.PA.host;
+    if (host && typeof host.setImportStatus === 'function') {
+      host.setImportStatus(text, kind);
+      return;
+    }
     var el = document.getElementById('schedMountStatus');
     if (!el) return;
     el.textContent = text || '';
@@ -87,23 +119,49 @@
     markSlot('log', bundle.log && bundle.log.name);
     markSlot('plot', bundle.plot && bundle.plot.name);
     markSlot('stats', bundle.stats && bundle.stats.name);
-    var parts = [];
-    if (bundle.plot) parts.push('分布图 ' + bundle.plot.name + (bundle.plot.nParsed != null ? '（' + bundle.plot.nParsed + ' 请求）' : ''));
-    if (bundle.log) parts.push('日志 ' + bundle.log.name);
-    if (bundle.stats) parts.push('实测 ' + bundle.stats.name);
-    if (!parts.length) setStatus('尚未挂载。三源可分别拖入，不必一次挂齐。');
-    else setStatus('已挂载：' + parts.join(' · '), 'ok');
+  }
+
+  function rememberSlot(slot, val) {
+    var g = groupApi();
+    var gid = activeGroupId();
+    if (!g || !gid || !g.patchMembers) return Promise.resolve();
+    var patch = { scheduler: {} };
+    patch.scheduler[slot] = val && val.name ? val.name : null;
+    return g.patchMembers(gid, patch);
   }
 
   function persist(slot, val, action) {
+    var k = keyOf(slot);
+    if (!k) {
+      setStatus('请先新建数据组', 'bad');
+      return Promise.resolve();
+    }
     return loadStore().then(function () {
-      if (val) return store().kvSet(KEYS[slot], val);
-      return store().kvDel(KEYS[slot]);
+      if (val) return store().kvSet(k, val);
+      return store().kvDel(k);
     }).then(function () {
       bundle[slot] = val || null;
+      return rememberSlot(slot, val);
+    }).then(function () {
       notify(action || (val ? 'activated' : 'cleared'));
       renderUi();
+      var labels = { log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
+      if (val) {
+        var extra = (slot === 'plot' && val.nParsed != null) ? '（' + val.nParsed + ' 请求）' : '';
+        setStatus('已添加' + (labels[slot] || slot) + '：' + val.name + extra, 'ok');
+      } else {
+        setStatus('已移除' + (labels[slot] || slot), 'ok');
+      }
     });
+  }
+
+  function confirmOverwrite(slot) {
+    if (!bundle[slot] || !bundle[slot].name) return true;
+    var labels = { log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
+    var msg = '本组已挂载「' + bundle[slot].name + '」（' + (labels[slot] || slot) + '），覆盖后不可恢复。继续？';
+    var g = groupApi();
+    if (g && g.confirm) return g.confirm(msg);
+    return window.confirm(msg);
   }
 
   function readText(file) {
@@ -117,6 +175,10 @@
 
   function ingestLog(file) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
+    if (!confirmOverwrite('log')) return Promise.resolve();
+    setWork(true);
     setStatus('正在解析服务化日志…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseServiceLog(text);
@@ -125,15 +187,19 @@
       return persist('log', { name: file.name, found: r.found, stats: r.stats }, 'activated');
     }).catch(function (err) {
       setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+    }).finally(function () { setWork(false); });
   }
 
   function ingestPlot(file) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
       setStatus(file.name + '：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
       return Promise.resolve();
     }
+    if (!confirmOverwrite('plot')) return Promise.resolve();
+    setWork(true);
     setStatus('正在解析请求分布图…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseAisbenchHtml(text);
@@ -146,15 +212,19 @@
       }, 'activated');
     }).catch(function (err) {
       setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+    }).finally(function () { setWork(false); });
   }
 
   function ingestStats(file) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
       setStatus(file.name + '：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
       return Promise.resolve();
     }
+    if (!confirmOverwrite('stats')) return Promise.resolve();
+    setWork(true);
     setStatus('正在解析实测结果…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var st = root.VPP.parseAisbenchText(text);
@@ -162,7 +232,7 @@
       return persist('stats', { name: file.name, data: st }, 'activated');
     }).catch(function (err) {
       setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+    }).finally(function () { setWork(false); });
   }
 
   function clearSlot(slot) {
@@ -195,17 +265,27 @@
   }
 
   function insertMountFromHtml(html) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    var home = document.getElementById('view-home');
+    if (!document.getElementById('groupBar')) {
+      var bar = tmp.querySelector('#groupBar');
+      if (bar && home) {
+        var hero = home.querySelector('.home-hero');
+        if (hero && hero.nextSibling) home.insertBefore(bar, hero.nextSibling);
+        else if (hero) home.appendChild(bar);
+      }
+    }
     if (document.getElementById('homeMountSched')) return true;
     var after = document.getElementById('homeMount');
     if (!after || !after.parentNode) return false;
-    var tmp = document.createElement('div');
-    tmp.innerHTML = html;
     var fresh = tmp.querySelector('#homeMountSched');
     if (!fresh) return false;
     after.parentNode.insertBefore(fresh, after.nextSibling);
     if (!after.parentNode.classList.contains('home-mounts')) {
       var row = document.createElement('div');
       row.className = 'home-mounts';
+      row.id = 'homeMounts';
       after.parentNode.insertBefore(row, after);
       row.appendChild(after);
       row.appendChild(fresh);
@@ -214,7 +294,9 @@
   }
 
   function ensureMountDom() {
-    if (document.getElementById('homeMountSched')) return Promise.resolve(true);
+    if (document.getElementById('homeMountSched') && document.getElementById('groupBar')) {
+      return Promise.resolve(true);
+    }
     return fetch('/shell/index.html', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('shell html');
       return r.text();
@@ -251,24 +333,35 @@
     });
   }
 
-  function restore() {
+  function loadGroup(gid) {
+    bundle = { log: null, plot: null, stats: null };
+    if (!gid) {
+      renderUi();
+      notify('cleared');
+      return Promise.resolve(snapshot('cleared'));
+    }
     return loadStore().then(function () {
       return Promise.all([
-        store().kvGet(KEYS.log),
-        store().kvGet(KEYS.plot),
-        store().kvGet(KEYS.stats)
+        store().kvGet(keyOf('log', gid)),
+        store().kvGet(keyOf('plot', gid)),
+        store().kvGet(keyOf('stats', gid))
       ]);
     }).then(function (vals) {
       bundle.log = vals[0] || null;
       bundle.plot = vals[1] || null;
       bundle.stats = vals[2] || null;
       renderUi();
-      if (bundle.log || bundle.plot || bundle.stats) notify('activated');
+      notify(bundle.log || bundle.plot || bundle.stats ? 'activated' : 'cleared');
       return snapshot();
     }).catch(function () {
       renderUi();
-      return snapshot();
+      notify('cleared');
+      return snapshot('cleared');
     });
+  }
+
+  function restore() {
+    return loadGroup(activeGroupId());
   }
 
   function patchHost() {
@@ -282,6 +375,7 @@
   root.PA.schedHost = {
     bindUi: bindUi,
     restore: restore,
+    loadGroup: loadGroup,
     notify: function () { notify(); },
     current: function () { return snapshot(); },
     ingestLog: ingestLog,

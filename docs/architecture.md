@@ -28,14 +28,14 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ```
 ┌────────────────────────────────────────────────────────────────────┐
 │ 前端界面                                                             │
-│  壳导航 · 工作台挂载 · 负载分析 · 显存页 · 调度仿真 what-if           │
+│  壳导航 · 工作台数据组 · 负载分析 · 显存页 · 调度仿真 what-if     │
 ├────────────────────────────────────────────────────────────────────┤
 │ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler │
 │         PA.query.get('profiling' | 'memory' | 'scheduler')         │
 ├────────────────────────────────────────────────────────────────────┤
-│ query 层：core 总线 · host/pipeline · profiling · memory · scheduler │
+│ query 层：core 总线 · 数据组 · host/pipeline · profiling · memory · scheduler │
 ├────────────────────────────────────────────────────────────────────┤
-│ 数据层：IndexedDB（Profiling + 调度三源）· KVC.evaluate · VPE.simulate │
+│ 数据层：IndexedDB（数据组 + Profiling + 调度三源）· KVC.evaluate · VPE.simulate │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -45,10 +45,10 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
-         ├─ HEAD  /query/core.js + /query/host.js + shell.js + agent
+         ├─ HEAD  /query/core.js + group.js + /query/host.js + group_host.js + shell.js + agent
          ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler
          ├─ 主区  按 hash 显示一个 .view
-         │         ├─ 工作台  挂载 Profiling + 调度三源（query/host.js）
+         │         ├─ 工作台  数据组 → 组内挂载 Profiling + 调度三源
          │         ├─ #frame-workload   → /workload-analysis/?embed=1
          │         ├─ #frame-kv         → /kv-calculator/?embed=1
          │         └─ #frame-scheduler  → /vllm-scheduler/?embed=1
@@ -59,7 +59,7 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
-| `#home` | 工作台（Profiling 目录 + 调度三源） | — | `profiling` / `scheduler`（壳绑定） | — |
+| `#home` | 工作台（数据组 + 组内 Profiling / 调度三源） | — | `profiling` / `scheduler`（当前组） | — |
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
 | `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
@@ -104,11 +104,11 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD。
 
-Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。调度三源同样在工作台挂载：host 懒加载 [`parser.js`](../frontend/vllm-scheduler/js/parser.js) 写入 `pa:sched:*`，再 `pae-query source=scheduler` 转给 `#frame-scheduler`。负载分析页与调度页在 embed 里只负责可视化，不再提供导入。显存页加载 [`kv_calculator.js`](../frontend/query/kv_calculator.js) 后 `register('memory')`。
+Profiling 在**当前数据组内挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。调度三源同样写入当前组的 `pa:g:{id}:sched:*`，再 `pae-query source=scheduler` 转给 `#frame-scheduler`。无当前组时工作台不提供挂载入口。负载分析页与调度页在 embed 里只负责可视化，不再提供导入。显存页加载 [`kv_calculator.js`](../frontend/query/kv_calculator.js) 后 `register('memory')`。
 
 ```
-工作台选目录 → query/pipeline.js 写入 IndexedDB（pa-prof-agent）
-  → 壳 PA.query.register('profiling', api)
+工作台新建数据组 → 组内选目录 → query/pipeline.js 写入 IndexedDB（pa-prof-agent）
+  → 壳 PA.query.register('profiling', api) 仅绑定当前组
 助手 / 其它页
   → PA.query.get('profiling').…
 ```
@@ -140,7 +140,7 @@ Profiling 在**工作台挂载**后，由 [`host.js`](../frontend/query/host.js)
 
 catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。
 
-每一轮还会附 **当前快照**（`buildSnapshot()`）：概览、当前范围模块拆分、当前/整份 Top8 热算子。简单问题可以不调 tool。`get_overview` 与快照重复，SKILL.md 要求不要再调。快照不够时（指定 chunk、搜算子名、整体 `scope=file`、显存 GiB）再 `activate_skill` 后调对应 tool。
+每一轮还会附 **当前快照**（`buildSnapshot()`）：当前数据组 id / 名 / 已挂类型，以及该组 Profiling 的概览与 Top8。无当前组时 `ready: false`，查询 tool 返回「请先新建并选择数据组」。简单问题可以不调 tool。`get_overview` 与快照重复，SKILL.md 要求不要再调。快照不够时（指定 chunk、搜算子名、整体 `scope=file`、显存 GiB）再 `activate_skill` 后调对应 tool。
 
 典型顺序：
 
@@ -153,7 +153,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 
 ## 页间只走壳，不走后端
 
-两页之间不传 CSV。工作台挂载成功后发 `pae-query`；可视化页选中范围仍可发 `pae-profiling`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
+两页之间不传 CSV。工作台在当前数据组内挂载成功后发 `pae-query`；切组时重发（无 Profiling 则 `cleared` / 空 `pae-memory-init`，禁止沿用上一组预填）。可视化页选中范围仍可发 `pae-profiling`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
 
 - Flash / Pro 映射为计算器里的同名模型
 - DP / TP 来自 rank 目录索引个数
@@ -194,8 +194,10 @@ frontend/static_cache.py             JS/CSS 内容 hash 与缓存头
 frontend/chat_proxy.py               同源 → backend
 frontend/shell/                      三列壳与 postMessage 总线
 frontend/query/core.js               全平台查询总线（壳 PA.query）
-frontend/query/host.js               工作台挂载 Profiling / 调度三源 / 恢复 / register
-frontend/query/scheduler_host.js     调度三源解析与 IndexedDB（pa:sched:*）
+frontend/query/host.js               当前数据组内挂载 Profiling / 调度三源 / 恢复 / register
+frontend/query/group.js              数据组 CRUD、唯一 active、按组调度 key
+frontend/query/group_host.js         工作台组条（新建 / 重命名 / 删除 / 切换）
+frontend/query/scheduler_host.js     调度三源解析与 IndexedDB（pa:g:{id}:sched:*）
 frontend/query/pipeline.js           读目录写入 IndexedDB（无 UI）
 frontend/query/profiling.js          profiling 源（get_hot_ops 等）
 frontend/query/kv_calculator.js      memory 源（get_context / estimate）

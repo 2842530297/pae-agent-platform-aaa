@@ -11,8 +11,10 @@ const SYSTEM =
   '你是昇启AI平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
   'Skill 按三级加载：系统只给出目录中的名称与描述；任务匹配后先 activate_skill(id) 读 SKILL.md，再用该 Skill 声明的 tools。' +
   '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
-  '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。没有 Profiling 数据就请用户先导入。' +
-  '若已导入 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
+  '当前数据组写在提示开头。只引用当前组已挂载的源，不要跨组借数，不要根据文件名推断两份上传是一组。' +
+  '没有当前数据组就请用户先在工作台新建并选择数据组。' +
+  '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
+  '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。';
@@ -100,9 +102,29 @@ function waitScheduler(ms) {
   });
 }
 
+function groupGuard() {
+  const g = window.PA && window.PA.group;
+  if (g && typeof g.requireError === 'function') return g.requireError();
+  if (!g || typeof g.activeId !== 'function' || !g.activeId()) {
+    return { error: '请先新建并选择数据组' };
+  }
+  return null;
+}
+
+function groupSnap() {
+  const g = window.PA && window.PA.group;
+  if (g && typeof g.snapshotMeta === 'function') return g.snapshotMeta();
+  return {
+    group_id: null, group_name: null, ready: false,
+    members: {}, missing: ['profiling', 'log', 'plot', 'stats'],
+  };
+}
+
 function j(fn, args) {
+  const miss = groupGuard();
+  if (miss) return JSON.stringify(miss);
   const api = queryApi();
-  if (!api) return JSON.stringify({ error: '查询层未加载' });
+  if (!api) return JSON.stringify({ error: '当前数据组未挂载 Profiling' });
   try {
     return JSON.stringify(fn.call(api, args || {}));
   } catch (err) {
@@ -143,27 +165,44 @@ function slimOv(ov) {
 }
 
 function buildSnapshot() {
-  const api = queryApi();
-  if (!api) return { error: '查询层未加载' };
-  const ov = slimOv(api.get_overview({}));
-  const snap = {
-    overview: ov,
-    modules: slimMod(api.get_module_breakdown({})),
-    hotOps: slimHot(api.get_hot_ops({ topN: SNAP_HOT })),
-    hotOpsFile: slimHot(api.get_hot_ops({ topN: SNAP_HOT, scope: 'file' })),
-  };
-  const nChunk = ov && ov.chunks ? +ov.chunks : 0;
-  if (nChunk > 1) {
-    const lim = Math.min(nChunk, 6);
-    snap.chunkModules = [];
-    for (let k = 1; k <= lim; k++) snap.chunkModules.push(slimMod(api.get_module_breakdown({ chunkK: k })));
-    if (nChunk > lim) snap.chunkModulesOmitted = nChunk - lim;
+  const meta = groupSnap();
+  if (!meta.group_id) {
+    return {
+      ready: false,
+      error: '请先新建并选择数据组',
+      group_id: null,
+      group_name: null,
+      members: {},
+      missing: meta.missing || ['profiling', 'log', 'plot', 'stats'],
+    };
   }
-  let s = JSON.stringify(snap);
-  while (s.length > SNAP_BYTES && snap.hotOps && snap.hotOps.ops && snap.hotOps.ops.length > 3) {
-    snap.hotOps.ops.pop();
-    snap.hotOps.truncated = true;
-    s = JSON.stringify(snap);
+  const snap = {
+    ready: true,
+    group_id: meta.group_id,
+    group_name: meta.group_name,
+    members: meta.members || {},
+    missing: meta.missing || [],
+  };
+  const api = queryApi();
+  if (api && meta.members && meta.members.profiling) {
+    const ov = slimOv(api.get_overview({}));
+    snap.overview = ov;
+    snap.modules = slimMod(api.get_module_breakdown({}));
+    snap.hotOps = slimHot(api.get_hot_ops({ topN: SNAP_HOT }));
+    snap.hotOpsFile = slimHot(api.get_hot_ops({ topN: SNAP_HOT, scope: 'file' }));
+    const nChunk = ov && ov.chunks ? +ov.chunks : 0;
+    if (nChunk > 1) {
+      const lim = Math.min(nChunk, 6);
+      snap.chunkModules = [];
+      for (let k = 1; k <= lim; k++) snap.chunkModules.push(slimMod(api.get_module_breakdown({ chunkK: k })));
+      if (nChunk > lim) snap.chunkModulesOmitted = nChunk - lim;
+    }
+    let s = JSON.stringify(snap);
+    while (s.length > SNAP_BYTES && snap.hotOps && snap.hotOps.ops && snap.hotOps.ops.length > 3) {
+      snap.hotOps.ops.pop();
+      snap.hotOps.truncated = true;
+      s = JSON.stringify(snap);
+    }
   }
   return snap;
 }
@@ -252,7 +291,7 @@ function systemWithSnap(snap) {
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
-  if (page === 'home') extra += '用户在工作台。可介绍三项能力，或请用户打开对应页。';
+  if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍三项能力，或请用户打开对应页。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
@@ -398,6 +437,8 @@ function makeTools() {
       description: '读取调度仿真页当前状态：数据集、服务化参数、最近一次仿真指标。不算新的 what-if。',
       parameters: z.object({}),
       execute: async () => {
+        const miss = groupGuard();
+        if (miss) return JSON.stringify(miss);
         const api = await waitScheduler();
         if (!api) return JSON.stringify({ error: '调度仿真页未加载' });
         return JSON.stringify(api.get_context());
@@ -421,6 +462,8 @@ function makeTools() {
         policy: z.enum(['fcfs', 'srf']).optional().nullable(),
       }),
       execute: async (args) => {
+        const miss = groupGuard();
+        if (miss) return JSON.stringify(miss);
         const api = await waitScheduler();
         if (!api) return JSON.stringify({ error: '调度仿真页未加载' });
         const o = {};
@@ -545,7 +588,7 @@ function mount() {
     if (configured === false) {
       hint.textContent = '未配置 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，对话不可用。';
     } else if (!ready) {
-      hint.textContent = '可问显存计算，或先在「AI负载分析」导入 Profiling 再问热算子。数据留在本机。';
+      hint.textContent = '可问显存计算，或先在工作台创建数据组并挂载 Profiling 再问热算子。数据留在本机。';
     } else {
       hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成。';
     }

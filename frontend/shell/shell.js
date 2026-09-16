@@ -45,11 +45,11 @@
   }
   function paintVisitStats(data) {
     var el = document.getElementById('homeVisitStats');
-    if (!el || !data || data.pv == null || data.today_pv == null) return;
-    var total = Number(data.pv);
-    var today = Number(data.today_pv);
+    if (!el || !data) return;
+    var total = Number(data.uv != null ? data.uv : data.pv);
+    var today = Number(data.today_uv != null ? data.today_uv : data.today_pv);
     if (!isFinite(total) || !isFinite(today) || total < 0 || today < 0) return;
-    el.innerHTML = '累计访问 <b>' + formatVisit(total) + '</b> · 今日访问 <b>' + formatVisit(today) + '</b>';
+    el.innerHTML = '累计访客 <b>' + formatVisit(total) + '</b> · 今日访客 <b>' + formatVisit(today) + '</b>';
     el.hidden = false;
   }
   function pingVisit() {
@@ -69,6 +69,19 @@
       .catch(fallback);
   }
   pingVisit();
+
+  var lastPvPage = null;
+  function pingPage(page) {
+    if (!PAGES[page] || page === lastPvPage) return;
+    lastPvPage = page;
+    var sid = window.paeReadSid();
+    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
+    fetch('/api/v1/stats/pageview', {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({ page: page })
+    }).catch(function () {});
+  }
 
   function applyTheme(theme) {
     var root = document.documentElement;
@@ -244,6 +257,7 @@
     current = page;
     markNav(page);
     showView(page);
+    pingPage(page);
     if (page === 'workload-analysis') ensureWorkload();
     if (page === 'kv-calculator') ensureKv();
     if (page === 'vllm-scheduler') ensureScheduler();

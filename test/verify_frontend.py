@@ -42,6 +42,7 @@ def main() -> None:
             "/vllm-scheduler/",
             "pae-query",
             "/api/v1/stats/pageview",
+            "pingPage",
             "homeVisitStats",
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis", "home-visit-stats")

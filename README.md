@@ -8,7 +8,7 @@
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
-后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 今日访问（按北京时间日历日）。运维也可 `GET http://<IP>:8000/api/v1/stats/summary`。
+后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 今日访客（按浏览器会话去重，同会话刷新不加）。运维可打开 `GET http://<IP>:8000/api/v1/stats` 查看访客与打开次数；JSON 为 `/api/v1/stats/summary`。
 
 ## 启动
 
@@ -34,7 +34,8 @@ docker compose up -d --build
 
 - 界面：`http://<服务器IP>:3000`
 - 对话代理健康检查：`http://<服务器IP>:8000/api/v1/health`
-- 访问量：`http://<服务器IP>:8000/api/v1/stats/summary`
+- 访问量展示：`http://<服务器IP>:8000/api/v1/stats`
+- 访问量 JSON：`http://<服务器IP>:8000/api/v1/stats/summary`
 
 ## 使用
 

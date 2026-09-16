@@ -62,6 +62,11 @@ async def proxy_stats_summary(request: Request):
     return await _proxy_stats(request, "/api/v1/stats/summary", "GET")
 
 
+@router.get("/api/v1/stats")
+async def proxy_stats_dashboard(request: Request):
+    return await _proxy_stats(request, "/api/v1/stats", "GET")
+
+
 @router.post("/api/v1/stats/pageview")
 async def proxy_stats_pageview(request: Request):
     return await _proxy_stats(request, "/api/v1/stats/pageview", "POST")

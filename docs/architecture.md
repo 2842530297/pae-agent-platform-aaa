@@ -6,7 +6,7 @@
 - **显存计算**：同源 KV Cache 计算器，模型 config 离线内置
 - **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
 
-右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站访问量（累计 / 今日）。
+右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 今日）。
 
 怎么加 Skill / 工具 / 页面见 [extending.md](extending.md)。
 
@@ -176,7 +176,8 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
-| `/api/v1/stats/` | 同源访问量代理（累计 / 今日） |
+| `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
+| `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
 | `/health` | 前端存活 |
 
 ## 静态资源怎么缓存
@@ -217,6 +218,6 @@ test/                                全部自动化测试
 
 - 禁止 `skill_run`，禁止执行用户或 Skill 里的任意脚本
 - 禁止把 Profiling CSV 或未聚合的算子表发到 backend
-- 统计接口只计壳打开次数，不得携带 CSV / 算子表
+- 统计接口只计壳打开与功能页切换次数，不得携带 CSV / 算子表
 - 不外链、不反向代理 GitHub Pages / ModelScope 来算显存
 - 新能力做成某 Skill 的 tool，不要做成启动即可见的全局 tool

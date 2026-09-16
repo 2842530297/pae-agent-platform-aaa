@@ -253,6 +253,20 @@ function () {
   function winKindName(w) {
     return w.kind === 'attn' ? '注意' : w.kind === 'moe' ? (isFfnHalf(w) || isDenseModel() ? 'FFN' : 'MoE') : null;
   }
+  /** 左树层 tag：Qwen 对窗 LA/FA → GDN+FFN|MoE / GQA+FFN|MoE；模型未知时用窗 la/fa。
+   *  MiniMax FA 整层单窗等仍显示模型层型（FA/SA）。 */
+  function layerTagTxt(col, u, isPair) {
+    var w0 = u && u.w0, w1 = u && u.w1;
+    var moeHalf = !!(w1 && (w1.moe || (w1.kind === 'moe' && !isFfnHalf(w1))) && !isDenseModel());
+    var half = moeHalf ? 'MoE' : 'FFN';
+    var ty = col && col.ty;
+    var isLa = ty === 'LA' || !!(w0 && w0.la && !w0.fa);
+    var isFa = ty === 'FA' || !!(w0 && w0.fa && !w0.la);
+    if (isPair && isLa) return 'GDN+' + half;
+    if (isPair && isFa) return 'GQA+' + half;
+    var w0t = winKindName(w0), w1t = w1 ? winKindName(w1) : null;
+    return ty || (isPair ? ((w0t || '?') + '+' + (w1t || '?')) : (w0t || '?')) || null;
+  }
   /** 半层窗颜色：MoE 半层 → MoE 色；注意半层 → 层型色；
    *  kind 未知但模型库层型已知时按「层 = 注意力半层 + MoE 半层」架构假设
    *  （同单位第 2 窗（order=1）视为 MoE 半层），否则灰（other）。 */
@@ -358,7 +372,7 @@ function () {
         else if (ww.specPostS != null && ww.specPostE != null && ww.specPostE > ww.specPostS) {
           postSpan = { s: ww.specPostS, e: ww.specPostE };
         }
-        if (ww.role === 'attn' && ww.fa && !ww.specPost) faW = ww;
+        if ((ww.role === 'attn' || ww.role === 'single') && (ww.fa || ww.la) && !ww.specPost) faW = ww;
         else if (ww.role === 'moe') moeW = ww;
         else if (!ww.role && ww.kind === 'attn' && !ww.specPost) faW = ww; // hc SWA 注意窗
         else if (!ww.role && ww.kind === 'moe') moeW = ww;                // hc MoE 窗
@@ -370,7 +384,7 @@ function () {
         bw: catColor('cast')
       });
       if (faW) kids.push({
-        label: isHc ? 'SWA 注意' : 'FA 全注意', sub: U.fmtUs(faW.e - faW.s),
+        label: isHc ? 'SWA 注意' : (faW.la && !faW.fa ? 'GDN 线性注意' : 'FA 全注意'), sub: U.fmtUs(faW.e - faW.s),
         sel: { rk: rk, kind: 'layer', passIdx: pi, w0: faW.k, w1: null, spec: 'fa', specStep: st.step },
         bw: catColor('FA')
       });
@@ -656,6 +670,8 @@ function () {
     rec = rec || (vm && vm.rec);
     if ((seg && seg.scheme === 'hc') || recIsHc(rec)) return 'SWA+MoE';
     if (rec && rec.model && rec.model.id === 'GLM5.2') return 'Indexer+SFA+MoE';
+    if (seg && seg.scheme === 'mm3') return 'GQA+FFN';
+    if (rec && rec.model && rec.model.denseFFN) return 'GDN+FFN';
     return 'FA+MoE';
   }
 
@@ -834,9 +850,8 @@ function () {
           var isPair = !!u.w1;
           var g = j + 1 + lOff;
           var col = unitColors(model, g, u);
-          // 类型标注：模型库命中 → 层型；否则窗口类型猜测（注意/MoE）
-          var w0t = winKindName(u.w0), w1t = u.w1 ? winKindName(u.w1) : null;
-          var tagTxt = col.ty || (isPair ? ((w0t || '?') + '+' + (w1t || '?')) : (w0t || '?')) || null;
+          // 类型标注：LA/FA → GDN+FFN / GQA+FFN（或 MoE）；未知模型用窗 la/fa
+          var tagTxt = layerTagTxt(col, u, isPair);
           var n = {
             label: ((isPair || u.w0.role === 'single') ? '层 ' + g : '窗 ' + g),
             tag: tagTxt,
@@ -990,10 +1005,9 @@ function () {
             var g = lo ? (lo + j) : (j + 1); // 全局层号（展示 + 层型标注用）
             var col = unitColors(rec.model, g, u);
             var isPair = !!u.w1;
-            var w0t = winKindName(u.w0), w1t = u.w1 ? winKindName(u.w1) : null;
             var ln = {
               label: ((isPair || u.w0.role === 'single') ? '层 ' + g : '窗 ' + g),
-              tag: col.ty || (isPair ? ((w0t || '?') + '+' + (w1t || '?')) : (w0t || '?')) || null,
+              tag: layerTagTxt(col, u, isPair),
               sub: U.fmtUs(unitDur(u)),
               bw: col.c1, bw2: col.c2,
               sel: { rk: st.repKey, kind: 'layer', passIdx: pi, w0: u.w0.k, w1: u.w1 ? u.w1.k : null,

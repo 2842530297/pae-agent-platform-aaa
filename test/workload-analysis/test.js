@@ -286,6 +286,35 @@ sec('seg: 无 slot_mapping 的大间隙不切 chunk', function () {
   eq(seg.passes[0].nWin, 23, '23 窗同属一个 chunk');
 });
 
+sec('seg: 连续 slot_mapping 片段合成一次切分', function () {
+  var rows = [HEAD.slice()];
+  rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
+  addWindowsRun(rows, HEAD, 8, PRE0, WIN_D);
+  var pre2 = lastEOf(PRE0, 8) + BIG_GAP;
+  addKernel(rows, HEAD, Q_SLOT, pre2 - 200, 20);
+  addKernel(rows, HEAD, Q_SLOT, pre2 - 175, 18);
+  addKernel(rows, HEAD, Q_SLOT, pre2 - 150, 15);
+  addWindowsRun(rows, HEAD, 7, pre2, WIN_D);
+  var seg = S.parse(rows, C.buildHeaderMap(rows[0], ST.headerWanted(SEM)), SEM, {});
+  eq(seg.passes.length, 2, '连续 3 段 slot_mapping 仍切成 2 chunk');
+  eq(seg.passes.map(function (p) { return p.nWin; }), [8, 7], '每个 chunk 窗数 (8,7)');
+  eq((seg.markers.slotMap || []).length, 1, '断开片段合成 1 个 slotMap 标记');
+});
+
+sec('seg: 断开的 slot_mapping 跨进下一 chunk 首窗仍算一次', function () {
+  var rows = [HEAD.slice()];
+  rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
+  addWindowsRun(rows, HEAD, 8, PRE0, WIN_D);
+  var pre2 = lastEOf(PRE0, 8) + BIG_GAP;
+  addKernel(rows, HEAD, Q_SLOT, pre2 - 20, 20);
+  addWin(rows, HEAD, pre2, WIN_D, false);
+  addKernel(rows, HEAD, Q_SLOT, pre2 + 10, 15);
+  for (var wi = 1; wi < 7; wi++) addWin(rows, HEAD, pre2 + wi * STEP, WIN_D, (wi % 2) === 1);
+  var seg = S.parse(rows, C.buildHeaderMap(rows[0], ST.headerWanted(SEM)), SEM, {});
+  eq(seg.passes.length, 2, '跨进首窗的断开片段不另切 chunk');
+  eq(seg.passes.map(function (p) { return p.nWin; }), [8, 7], '仍是 (8,7)，不是首窗被切走');
+});
+
 /* ================= D. 整模型 43 窗 fixture（主模型语义） ================= */
 /* opts（全部可选，缺省 = 旧行为逐字节不变）：
  *   typed      按层型发窗：nWin 窗 = nWin/2 层（偶数下标注意窗/奇数 MoE 窗），算子名
@@ -761,10 +790,31 @@ function glmFileRows(opts) {
     }
   }
   info.lastE = base - ING; // 末层 MM2 结束（dropTailMM2 时 = 假想 MM2 位置）
-  for (var ai = 0; ai < nArg; ai++) {
-    var a = { s: info.lastE + 500 + ai * 400, d: 100, e: info.lastE + 600 + ai * 400 };
-    addKernel(rows, HEAD, G_ARG, a.s, a.d);
-    info.arg.push(a);
+  if (opts.mtp) {
+    var a0 = { s: info.lastE + 200, d: 100, e: info.lastE + 300 };
+    addKernel(rows, HEAD, G_ARG, a0.s, a0.d);
+    info.arg.push(a0);
+    var ms = a0.e + 80;
+    for (var mi = 0; mi < opts.mtp; mi++) {
+      addKernel(rows, HEAD, G_NORM, ms, 8);
+      addKernel(rows, HEAD, G_IDX, ms + 40, 30);
+      addKernel(rows, HEAD, G_SFA, ms + 90, 80);
+      addKernel(rows, HEAD, G_QBM3, ms + 180, 15);
+      addKernel(rows, HEAD, G_ADD, ms + 210, 10);
+      addKernel(rows, HEAD, G_GATE, ms + 240, 30);
+      addKernel(rows, HEAD, G_DISP, ms + 280, 50);
+      addKernel(rows, HEAD, G_MM2, ms + 340, 20);
+      var am = { s: ms + 400, d: 80, e: ms + 480 };
+      addKernel(rows, HEAD, G_ARG, am.s, am.d);
+      info.arg.push(am);
+      ms = am.e + 40;
+    }
+  } else {
+    for (var ai = 0; ai < nArg; ai++) {
+      var a = { s: info.lastE + 500 + ai * 400, d: 100, e: info.lastE + 600 + ai * 400 };
+      addKernel(rows, HEAD, G_ARG, a.s, a.d);
+      info.arg.push(a);
+    }
   }
   return { rows: rows, info: info };
 }
@@ -1576,14 +1626,17 @@ var Q_STEP = 800; // 层距
  *  前处理锚 = IndexAiCore_Index + _compute_slot_mapping_kernel（与 Cast 同起点，
  *  前处理耗时口径不变）。
  *  opts: { nLayers, noArg, ffn, tail, mtp, nPass, glueMtp, noIndex, faOp,
- *  passPhase, passScale, passShape, gdnOp, indexInLayer }——ffn: 'dense'（默认）|
+ *  passPhase, passScale, passShape, gdnOp, indexInLayer, splitSlot, slotSpan }——ffn: 'dense'（默认）|
  *  'moe' | 'moeOld'。tail: true → 末层后补 final norm + lm_head。
- *  mtp: n → 主 ArgMax 后 n 步投机。moe = FA+MoE（逐步 ArgMax）；dense = 27B
- *  FA+FFN（QuantMatmul/split_qkv_rmsnorm_mrope/FIA + QuantBatchMatmul/SwiGlu，
- *  无逐步 ArgMax）。nPass>1 时每个 chunk 48 层；glueMtp 让投机贴下一 chunk 的
+ *  mtp: n → 主 ArgMax 后 n 步投机。moe = FA+MoE（逐步 ArgMax）；mtpGdn = 27B
+ *  GDN+FFN（逐步 ArgMax）；dense 默认 = FA+FFN（QuantMatmul/split_qkv_rmsnorm_mrope/FIA
+ *  + QuantBatchMatmul/SwiGlu，无逐步 ArgMax）。nPass>1 时每个 chunk 48 层；glueMtp 让投机贴下一 chunk 的
  *  Index+slot_mapping（复现并入下一 chunk）。noIndex：仅 slot_mapping 切 chunk。
  *  faOp：GQA 算子名（默认 FIA）。passPhase/passScale：各 chunk 相位证据与时长缩放。
- *  passShape：各 chunk Input Shapes（首维判定 Decode）；gdnOp：覆盖默认 GDN 名。 */
+ *  passShape：各 chunk Input Shapes（首维判定 Decode）；gdnOp：覆盖默认 GDN 名。
+ *  splitSlot：同一切点发 n 段连续 `_compute_slot_mapping_kernel`（模拟算子断开）。
+ *  slotSpan：下一 chunk 首层 Gemma 后再发一段 slot（断开跨进首窗）。
+ *  mtpExtraGemma：每步投机在首个 Gemma 后再插 n 个 Gemma（一步内多 Gemma）。 */
 function qwenFileRows(opts) {
   opts = opts || {};
   var nLayers = opts.nLayers == null ? 48 : opts.nLayers;
@@ -1591,11 +1644,16 @@ function qwenFileRows(opts) {
   var nPass = opts.nPass == null ? 1 : opts.nPass;
   var nMtp = opts.mtp || 0;
   var glue = !!opts.glueMtp;
+  var nSlot = opts.splitSlot > 1 ? opts.splitSlot : 1;
+  function addSlotBurst(t0, d0) {
+    d0 = d0 == null ? 6 : d0;
+    for (var sk = 0; sk < nSlot; sk++) addKernel(rows, HEAD, Q_SLOT, t0 + sk * (d0 + 2), d0);
+  }
   var rows = [HEAD.slice()];
   rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
   rows.push(rowAt(HEAD, { 'Name': G_CAST, 'Start Time(us)': CAST_T, 'Duration(us)': 50 }));
   if (!opts.noIndex) addKernel(rows, HEAD, DS_IDX, CAST_T, 40);
-  addKernel(rows, HEAD, Q_SLOT, CAST_T + 50, 20);
+  addSlotBurst(CAST_T + 50, 20);
   var info = { cast: CAST_T, index: CAST_T, minStart: FILL_T, arg: [], mtp: [] };
   var opA = ffn === 'moe' ? Q_GATE : ffn === 'moeOld' ? Q_DISP2 : Q_SWI;
   var opB = ffn === 'moe' ? Q_UNPERM : ffn === 'moeOld' ? Q_COMB : Q_MAT;
@@ -1612,7 +1670,7 @@ function qwenFileRows(opts) {
       s0 = cursor + (glue ? 80 : BIG_GAP);
       if (!opts.noSlot) {
         if (!opts.noIndex) addKernel(rows, HEAD, DS_IDX, s0 - 60, 20);
-        addKernel(rows, HEAD, Q_SLOT, s0 - 30, 15);
+        addSlotBurst(s0 - 30, 15);
       }
     } else if (p > 0) {
       s0 = cursor + (glue ? 80 : BIG_GAP);
@@ -1625,6 +1683,7 @@ function qwenFileRows(opts) {
       var s = s0 + (i - 1) * step;
       if (i === 1) addKernel(rows, HEAD, Q_GEMMA, s, sc(8));
       else addKernel(rows, HEAD, Q_ANB, s, sc(10));
+      if (opts.slotSpan && p > 0 && i === 1) addKernel(rows, HEAD, Q_SLOT, s + sc(2), 6);
       if (opts.indexInLayer) addKernel(rows, HEAD, DS_IDX, s + sc(40), sc(8));
       if (i % 4 === 0 && !opts.noFa) { // FA 层：GQA（窗内含 FusedInferAttentionScore）
         addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', s + sc(100), sc(30));
@@ -1663,6 +1722,8 @@ function qwenFileRows(opts) {
         for (var si = 0; si < nMtp; si++) {
           var gS = cursor + 80;
           addKernel(rows, HEAD, Q_GEMMA, gS, 8);
+          var extraG = opts.mtpExtraGemma || 0;
+          for (var eg = 0; eg < extraG; eg++) addKernel(rows, HEAD, Q_GEMMA, gS + 10 + eg * 8, 6);
           addKernel(rows, HEAD, Q_FIA, gS + 40, 80);
           addKernel(rows, HEAD, Q_ANB, gS + 150, 10);
           addKernel(rows, HEAD, Q_GATE, gS + 180, 50);
@@ -1679,10 +1740,31 @@ function qwenFileRows(opts) {
           info.arg.push({ s: argS, d: 100, e: argS + argD });
         }
         if (p === 0) info.draftS = info.mtp[0].gemmaS;
+      } else if (opts.mtpGdn) {
+        // 27B 实测草稿：GDN+FFN，逐步 ArgMax（与 35B Gemma→ArgMax 同规则）
+        for (var sg = 0; sg < nMtp; sg++) {
+          var gS2 = cursor + 80;
+          addKernel(rows, HEAD, Q_GEMMA, gS2, 8);
+          var extraGg = opts.mtpExtraGemma || 0;
+          for (var egg = 0; egg < extraGg; egg++) addKernel(rows, HEAD, Q_GEMMA, gS2 + 10 + egg * 8, 6);
+          addKernel(rows, HEAD, Q_CONV, gS2 + 40, 20);
+          addKernel(rows, HEAD, Q_CHUNK, gS2 + 70, 40);
+          addKernel(rows, HEAD, Q_ANB, gS2 + 150, 10);
+          addKernel(rows, HEAD, Q_SWI, gS2 + 180, 40);
+          addKernel(rows, HEAD, Q_MAT, gS2 + 230, 50);
+          var argSg = gS2 + 320, argDg = 100;
+          addKernel(rows, HEAD, G_ARG, argSg, argDg);
+          info.mtp.push({ preS: cursor, gemmaS: gS2, argS: argSg, argE: argSg + argDg });
+          cursor = argSg + argDg;
+          info.arg.push({ s: argSg, d: 100, e: argSg + argDg });
+        }
+        if (p === 0) info.draftS = info.mtp[0].gemmaS;
       } else {
         for (var sj = 0; sj < nMtp; sj++) {
           var dS = cursor + 40;
           addKernel(rows, HEAD, Q_GEMMA, dS, 8);
+          var extraGd = opts.mtpExtraGemma || 0;
+          for (var egd = 0; egd < extraGd; egd++) addKernel(rows, HEAD, Q_GEMMA, dS + 10 + egd * 8, 6);
           addKernel(rows, HEAD, Q_QMM, dS + 20, 30);
           addKernel(rows, HEAD, Q_SPLIT, dS + 55, 15);
           addKernel(rows, HEAD, Q_FIA, dS + 80, 70);
@@ -1800,8 +1882,8 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   ok(seg.windows[96].brk, '投机链首窗 brk=true（ArgMax 断链）');
   close(seg.windows[96].s, f.info.draftS - FILL_T, '投机注意模块起 = 草模型 GemmaRmsNorm', 1e-6);
   ok(seg.windows[96].short && seg.windows[97].short, '草稿窗 short（不贡献层数）');
-  ok(!seg.windows[96].spec && !seg.windows[97].spec, 'GDN 草稿链不打 MTP spec');
-  ok(!seg.passes[0].mtp, 'GDN 草稿并入主 chunk，非整段 mtp');
+  ok(seg.windows[96].spec && seg.windows[97].spec, '主 ArgMax 后草稿标 spec');
+  ok(!seg.passes[0].mtp, '草稿并入主 chunk，非整段 mtp');
   // 整模型组装：48 层 exact Qwen3.5-27B + 主模型锚点语义
   var rec = D.buildWhole({ key: 'qwen', dir: 'qwendir', seg: seg }, MODELS, SEM);
   eq(rec.form, 'whole', 'form whole');
@@ -1813,7 +1895,7 @@ sec('Qwen3.5-27B: 模块链层窗（12 周期 LA×3+FA×1，注意+FFN 对窗）
   close(rec.summary.preUs, PRE0 - CAST_T, '前处理 = Index~GemmaRmsNorm', 1e-6);
   close(rec.summary.postUs, f.info.arg[0].e - f.info.lastE, '后处理 = 末模块→ArgMax', 1e-6);
   eq(rec.summary.specCount, 2, '投机推理 2 次（ArgMax#2/#3）');
-  eq(rec.summary.mtpN, 0, '无 FA+MoE MTP 步');
+  ok(rec.summary.mtpN >= 1, '主 ArgMax 后草稿标投机步 — ' + rec.summary.mtpN);
   eq(rec.summary.argMaxTotal, 3, 'ArgMax 总数 3');
   eq(rec.warnings.length, 0, '组装无警告');
   eq(rec.layerRefs.length, 48, 'layerRefs 48');
@@ -1906,6 +1988,66 @@ sec('Qwen3.5-27B: split_qkv_rmsnorm_mrope 不误入 MiniMax；Index+slot 在投�
     .map(function (p) { return p.layerUnits; });
   eq(ns[0], 48, 'chunk1 = 48');
   eq(ns[1], 48, 'chunk2 = 48');
+});
+
+sec('Qwen: 一步投机内多个 Gemma 不计层；前缀结构大胆标模型', function () {
+  var fG = qwenFileRows({ nPass: 2, mtp: 3, glueMtp: true, mtpExtraGemma: 2 });
+  var recG = D.buildWhole({ key: 'q27eg', dir: 'd', seg: parseQwen(fG) }, MODELS, SEM);
+  eq(recG.model && recG.model.id, 'Qwen3.5-27B', '步内多 Gemma 仍命中 27B');
+  eq(recG.layers, 48, '48 层（额外 Gemma 未计层）');
+  var nsG = recG.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsG[0], 48, 'chunk1 = 48（投机未并入层数）');
+  eq(nsG[1], 48, 'chunk2 = 48');
+
+  var f35 = qwenFileRows({ nLayers: 40, ffn: 'moe', nPass: 2, mtp: 2, glueMtp: true, mtpExtraGemma: 3 });
+  var rec35 = D.buildWhole({ key: 'q35eg', dir: 'd', seg: parseQwen(f35) }, MODELS, SEM);
+  eq(rec35.model && rec35.model.id, 'Qwen3.5-35B', '35B 步内多 Gemma 仍命中');
+  var ns35 = rec35.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(ns35[0], 40, '35B chunk1 = 40');
+  eq(ns35[1], 40, '35B chunk2 = 40（投机未进下一 chunk 层数）');
+});
+
+sec('投机规则覆盖所有模型：27B GDN+FFN / GLM5.1 A2 / MiniMax 主 ArgMax 后不计层', function () {
+  var fGdn = qwenFileRows({ nPass: 2, mtp: 3, mtpGdn: true, glueMtp: true, mtpExtraGemma: 2 });
+  var recGdn = D.buildWhole({ key: 'q27gdn', dir: 'd', seg: parseQwen(fGdn) }, MODELS, SEM);
+  eq(recGdn.model && recGdn.model.id, 'Qwen3.5-27B', '27B GDN 投机仍命中');
+  eq(recGdn.layers, 48, '48 层（GDN 投机不计层）');
+  var nsGdn = recGdn.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsGdn[0], 48, 'chunk1 = 48');
+  eq(nsGdn[1], 48, 'chunk2 = 48（GDN 投机未并入）');
+  ok(recGdn.summary.mtpN >= 3, '27B GDN mtpN≥3 — ' + recGdn.summary.mtpN);
+  var nSpecG = 0;
+  parseQwen(fGdn).windows.forEach(function (w) { if (w.spec) nSpecG++; });
+  ok(nSpecG >= 6, '27B GDN 投机窗 ≥6 — ' + nSpecG);
+
+  var f51 = glmFileRows({ mtp: 3 });
+  var seg51 = parseGlm(f51);
+  var rec51 = D.buildWhole({ key: 'g51mtp', dir: 'd', seg: seg51 }, MODELS, SEM);
+  eq(rec51.model && rec51.model.id, 'GLM5.1', 'GLM5.1 A2 投机仍命中');
+  eq(rec51.layers, 78, '78 层（A2 投机不计层）');
+  ok(rec51.summary.mtpN >= 3, 'GLM5.1 mtpN≥3 — ' + rec51.summary.mtpN);
+  var nSpec51 = 0;
+  seg51.windows.forEach(function (w) { if (w.spec) nSpec51++; });
+  ok(nSpec51 >= 6, 'GLM5.1 投机窗 ≥6 — ' + nSpec51);
+
+  function qwen35Units() {
+    return Array.from({ length: 40 }, function (_, i) {
+      var g = i + 1, fa = (g % 4) === 0;
+      return { kind: 'pair', w0: fa ? { fa: true } : {}, w1: { moe: true } };
+    });
+  }
+  var junk = { kind: 'pair', w0: { fa: true }, w1: { moe: true } };
+  var tail = qwen35Units().concat([junk, junk, junk]);
+  var mmT = D.matchModel(tail, MODELS, null, { scheme: 'qwen' });
+  eq(mmT.model && mmT.model.id, 'Qwen3.5-35B', '未标 spec 的尾部多余层仍按前 40 层标 35B');
+  eq(mmT.skipTail, 3, 'skipTail=3');
+  var head = [junk, junk].concat(qwen35Units());
+  var mmH = D.matchModel(head, MODELS, null, { scheme: 'qwen' });
+  eq(mmH.model && mmH.model.id, 'Qwen3.5-35B', '未标 spec 的头部多余层仍按后 40 层标 35B');
+  eq(mmH.skipHead, 2, 'skipHead=2');
 });
 
 sec('Qwen3.5-27B: 方案守卫（Hc 优先 / 链不齐退化 / GLM 共存 / ArgMax 缺失）', function () {
@@ -2263,10 +2405,28 @@ sec('Qwen3.5-35B: 10×(3×(GDN+MoE)+1×(GQA+MoE))、slot_mapping 切 Prefill/Dec
   eq(nsIdx[0], 40, '层内 Index 后 chunk1 仍 40 层（不断成 1 窗）');
   eq(nsIdx[1], 40, '层内 Index 后 chunk2 仍 40 层');
 
-  // Prefill（长）+ Decode（短，层窗同量级）：不得当采样；时长把短侧标 Decode
+  // 连续/断开的 slot_mapping 合成一次切点（工具链常把该算子拆成相邻多段）
+  var fSplit = qwenFileRows({ nLayers: 40, ffn: 'moe', nPass: 2, noArg: true, splitSlot: 3 });
+  var sSplit = parseQwen(fSplit);
+  var recSplit = D.buildWhole({ key: 'q35ss', dir: 'd', seg: sSplit }, MODELS, SEM);
+  eq(recSplit.model && recSplit.model.id, 'Qwen3.5-35B', '连续 slot 片段仍命中 35B');
+  var nsSplit = recSplit.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsSplit[0], 40, '连续 3 段 slot 后 chunk1 仍 40 层');
+  eq(nsSplit[1], 40, '连续 3 段 slot 后 chunk2 仍 40 层（不切成 3 chunk）');
+  var fSpan = qwenFileRows({ nLayers: 40, ffn: 'moe', nPass: 2, noArg: true, splitSlot: 3, slotSpan: true });
+  var recSpan = D.buildWhole({ key: 'q35sp', dir: 'd',
+    seg: parseQwen(fSpan) }, MODELS, SEM);
+  eq(recSpan.model && recSpan.model.id, 'Qwen3.5-35B', '断开跨进首层仍命中 35B');
+  var nsSpan = recSpan.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(nsSpan[0], 40, '断开跨进首层后 chunk1 仍 40');
+  eq(nsSpan[1], 40, '断开跨进首层后 chunk2 仍 40（首窗不被切走）');
+
+  // Prefill（长）+ Decode（短，层窗同量级）：不得当采样；Decode 用 Recurrent* 证据
   var fMix = qwenFileRows({
     nLayers: 40, ffn: 'moe', nPass: 2, noArg: true,
-    passPhase: ['prefill', 'prefill'], // 短侧故意带 Chunk* 名，靠时长改 Decode
+    passPhase: ['prefill', 'decode'],
     passScale: [1, 0.05]
   });
   var sMix = parseQwen(fMix);
@@ -2294,6 +2454,9 @@ sec('Qwen3.5-35B: 10×(3×(GDN+MoE)+1×(GQA+MoE))、slot_mapping 切 Prefill/Dec
   eq(S.firstShapeDim('2048,128,64'), 2048, '首维 2048');
   eq(S.firstShapeDim('(1, 4096)'), 1, '括号内首维 1');
   eq(S.firstShapeDim(''), null, '空形状');
+  eq(S.tokenShapeDim('1,128,64;2048,128'), 2048, '多操作数取各第一维的最大（序列维）');
+  eq(S.tokenShapeDim('2048,128,64'), 2048, '单操作数 = 首维');
+  eq(S.tokenShapeDim('1,128;1,64'), 1, '各操作数第一维都小 → Decode 量级');
   var fakeSh = [{ s: 0, e: 100, sampling: false }, { s: 200, e: 300, sampling: false },
                 { s: 400, e: 500, sampling: true }];
   S.refinePhaseByShape(fakeSh, [NaN, 10, 50, 210, 250, 410],
@@ -2310,6 +2473,21 @@ sec('Qwen3.5-35B: 10×(3×(GDN+MoE)+1×(GQA+MoE))、slot_mapping 切 Prefill/Dec
   eq(modelSh.length, 2, '形状判定仍是 2 个主模型 chunk');
   eq(modelSh[0].phase, 'prefill', '大 Input Shapes 首维 = Prefill');
   eq(modelSh[1].phase, 'decode', '小 Input Shapes 首维 = Decode');
+
+  // 全是 Prefill（大 shape），中间一个卡住特别长：不得把其余改成 Decode
+  var fSlow = qwenFileRows({
+    nLayers: 40, ffn: 'moe', nPass: 4, noArg: true,
+    gdnOp: 'fused_gdn_gating_kernel',
+    passShape: ['2048,128,64', '2048,128,64', '2048,128,64', '2048,128,64'],
+    passScale: [1, 1, 20, 1]
+  });
+  var sSlow = parseQwen(fSlow);
+  var phSlow = sSlow.passes.filter(function (p) { return !p.sampling && !p.mtp; })
+    .map(function (p) { return p.phase; });
+  eq(phSlow, ['prefill', 'prefill', 'prefill', 'prefill'],
+     '大 shape 全 Prefill：异常偏长的一块不能把其余改成 Decode — ' + phSlow.join(','));
+  var recSlow = D.buildWhole({ key: 'q35slow', dir: 'd', seg: sSlow }, MODELS, SEM);
+  eq(recSlow.model && recSlow.model.id, 'Qwen3.5-35B', '异常长 Prefill 仍命中 35B');
 });
 
 sec('seg: chunk 相位（Prefill/Decode）算子名证据判定与 phaseHints 配置', function () {
@@ -2817,6 +2995,7 @@ sec('MiniMax-M3: mm3 模块链层窗（3 FA 单窗 + 57 SA/MoE 对窗 + tail + M
   ok(!seg.windows[117].short && seg.windows[117].role === 'single',
      'tail 窗非短窗 role=single（不计层单位，耗时归后处理）');
   eq(seg.windows[118].short, true, '投机窗 short');
+  ok(seg.windows[118].spec && seg.windows[118].specStep === 1, '投机窗 spec/specStep（全局规则）');
   ok(seg.windows[118].brk, '投机窗 brk（ArgMax 断链标记，无 slot 不另切 chunk）');
   eq(seg.windows[118].role, 'single', '投机窗 role=single');
   eq(seg.warnings.length, 0, '无警告');
@@ -2831,6 +3010,7 @@ sec('MiniMax-M3: mm3 模块链层窗（3 FA 单窗 + 57 SA/MoE 对窗 + tail + M
   eq(rec.model && rec.model.id, 'MiniMax-M3', '命中 MiniMax-M3');
   eq(rec.layers, 60, '60 层');
   eq(rec.passes[0].layerUnits, 60, '主 chunk 60 层单位（3 FA 单 + 57 SA 对）');
+  ok(rec.summary.mtpN >= 3, 'MiniMax mtpN≥3（RmsNorm→ArgMax 投机步）');
   eq(rec.layerRefs.length, 60, 'layerRefs 60');
   eq(rec.layerRefs[0].j, 1, '层 1 = FA1');
   eq(rec.layerRefs[0].kind, 'single', '层 1 kind single');

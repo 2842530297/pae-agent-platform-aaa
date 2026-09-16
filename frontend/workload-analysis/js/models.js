@@ -1,7 +1,12 @@
 /* models.js — 模型结构库 PA_MODELS + 语义常量 PA_SEMANTICS（<script> 注入的全局常量）
  *
  * 注意：file:// 下浏览器禁止 fetch 本地 JSON，因此模型库以 JS 文件形式注入；
- * 新增模型 / 调整切分启发式 / 增删统计列，只需修改本文件。纯数据 + 少量展开函数。 */
+ * 新增模型 / 调整切分启发式 / 增删统计列，只需修改本文件。纯数据 + 少量展开函数。
+ *
+ * 全局不变量（现有模型与未来新增模型一律遵守，禁止按模型另写切分）：
+ *   chunk 只按 `_compute_slot_mapping_kernel`（markers.slotMap）切开；没有该算子
+ *   → 整段同一 chunk。PP 只看相邻两次之间层数是否为整模型的几分之一。
+ *   每份 Profiling 的主模型 chunk 必须落到 Prefill 或 Decode，界面画对应方块。 */
 (function (root) {
   'use strict';
 
@@ -248,9 +253,8 @@
       mainStart:  { kind: 'contains', value: 'GeScalar_CastAiCore_Cast' },
       mainEnd:    { kind: 'contains', value: 'ArgMaxV2AiCore_ArgMaxV2' },
       mainEndAlt: { kind: 'contains', value: 'ArgMax' }, // 旧工具链回退（命中时 warning）
-      /* 跨族 chunk 起点：aclnnIndex_IndexAiCore_Index 之后的
-       * _compute_slot_mapping_kernel（vLLM 各模型 decode 步共用）。seg 对随后
-       * 首个层窗打 brk，投机段不得并入下一 chunk。 */
+      /* 跨族、现有与未来模型共用的唯一 chunk 切分算子。seg 只按此切开
+       * Prefill/Decode；无该算子 → 同一 chunk。投机不得并入下一主 chunk。 */
       slotMap:    { kind: 'contains', value: '_compute_slot_mapping_kernel' },
       /* DeepSeek（hc 链）结构证据标记（markers.hc；Name 子串包含）：
        *   preStart = aclnnIndex_IndexAiCore_Index —— 前处理起始锚（IndexCheck
@@ -390,14 +394,12 @@
       }
     },
     splitProfile: {
+      /* chunkCut — 全局不变量（现有 + 未来新增模型，禁止按模型另开切分路径）：
+       *   只按 markers.slotMap（`_compute_slot_mapping_kernel`）切开；无该算子 →
+       *   同一 chunk。K1/K2 仅作窗间隙统计参考，不再切 chunk。 */
+      chunkCut: 'slotMap',
       /* 阶段0 探测校准（probe-report.md 结论段）定稿，勿随意改：
-       * K1/K2 — chunk(处理片)切分：层窗边界间隙(前一 HcPost 结束→后一 HcPre 起点)样本
-       *   T = max(p90×K1, p50+K2) µs；间隙 > T → chunk 边界。
-       *   实测 pp0-2: p50≈32/p90≈42 → T≈132；pp3: p50≈34/p90≈132 → T≈330，
-       *   每 stage 12 chunk、cv=0.000（pp3 切成 12×(20 层窗 + 6 采样窗)）。
-       *   混含 prefill/decode chunk 的文件窗间间隙双峰（decode chunk 内可达 prefill 的 5-7×，
-       *   GLM A3 双机实测 42µs vs 205-295µs），T 被占多数的 prefill 间隙标定过低时
-       *   decode chunk 会被切碎 —— 由 seg.js 的 Cast 锚定合并修正（非本配置项）。 */
+       * K1/K2 — 层窗边界间隙统计参考（不再用作 chunk 切分）。 */
       K1: 2.5,
       K2: 100,
       /* shortWindowFrac — 窗级短窗判定：窗耗时 < 文件众数窗耗时 × 此系数 → 「采样/投机解码窗」
@@ -429,15 +431,17 @@
       altClusterFactor: 2,
       exactTime: false
     },
-    /* chunk 相位（Prefill/Decode）判定：
+    /* chunk 相位（Prefill/Decode）判定（每份导入的主模型 chunk 必须落到其一）：
      *   1) 算子名证据（phaseHints）：prefill 命中 → 'prefill'（chunked prefill 可混
-     *      decode 算子，取 prefill 优先）；否则 decode 证据 → 'decode'；皆无暂不标。
+     *      decode 算子，取 prefill 优先）；否则 decode 证据 → 'decode'。
      *   2) `_compute_slot_mapping_kernel` = 下一 Prefill chunk 或 Decode 起点。
      *      Prefill/Decode 含主模型 + 投机推理，投机不单独成组。
      *   3) Input Shapes 第一维：Decode 通常很小（≤ decodeShapeDimMax）；同文件
      *      大/小维差明显时短侧 Decode（三族共用）。
      *   4) 时长兜底：Decode 前处理+主模型+投机明显短于 Prefill（最长/最短 ≥
      *      splitProfile.phaseDurRatio）→ 短侧 Decode，未标注长侧 Prefill。
+     *   5) 仍未标：相对时长（短侧 Decode）；其余默认 Prefill（单段压测 / 分块预填充）。
+     *      采样/MTP 不标。界面上方始终画 Prefill/Decode 方块。
      * Qwen3.5 实测（35B, 20260903）：prefill chunk = GDN 分块扫描 ChunkGatedDeltaRule+
      * ChunkFwdO（每 LA 层各 1，时长 300-850ms）；decode chunk = RecurrentGatedDeltaRule
      * （每 LA 层 1，11-45ms）；混合 chunk（chunked prefill 携带 decode token）两者并存。

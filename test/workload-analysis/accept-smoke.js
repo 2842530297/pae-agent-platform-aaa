@@ -135,6 +135,11 @@ const SCEN = String.raw`
    * 全 HEAD 构建（前 4 列对齐，多余字段被表头映射忽略）。 */
   var HEAD_NU = ['Name', 'Start Time(us)', 'Duration(us)', 'Input Shapes'];
   function csvOfNoUtil(rows) { return HEAD_NU.join(',') + '\n' + rows.map(function (r) { return r.join(','); }).join('\n'); }
+  function phaseTileLabels() {
+    return [].slice.call(document.querySelectorAll('#modbar .mb-ph .nm')).map(function (e) {
+      return e.textContent;
+    });
+  }
   function buildWhole(nHalf, nArgAfter) {
     var rows = [];
     addKernel(rows, 'RooflineFillOp', 100, 20);          // 首行 → minStart=100
@@ -166,7 +171,8 @@ const SCEN = String.raw`
         legend: (document.getElementById('legend') || {}).textContent || '',
         tabRows: document.querySelectorAll('#tabWrap tbody tr').length,
         foot: (function () { var f = document.querySelector('#tabWrap tfoot'); return f && f.textContent; })(),
-        scopeBtns: document.querySelectorAll('#scopeSeg button').length
+        scopeBtns: document.querySelectorAll('#scopeSeg button').length,
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -177,12 +183,14 @@ const SCEN = String.raw`
     var pre0 = 4000;
     for (var i = 0; i < 3; i++) {
       if (i === 0) addKernel(r0, 'RooflineFillOp', 100, 20);
+      else addKernel(r0, '_compute_slot_mapping_kernel', pre0 - 200, 20);
       pre0 = addWindowsRun(r0, 22, pre0, 4000) + 30000;
     }
     var r1 = [];
     var pre1 = 4000;
     for (var j = 0; j < 3; j++) {
       if (j === 0) addKernel(r1, 'RooflineFillOp', 100, 20);
+      else addKernel(r1, '_compute_slot_mapping_kernel', pre1 - 200, 20);
       pre1 = addWindowsRun(r1, 64, pre1, 4000) + 30000;
     }
     var s0 = rankSeg(csvOf(r0)), s1 = rankSeg(csvOf(r1));
@@ -208,7 +216,8 @@ const SCEN = String.raw`
         archNote: (document.getElementById('archNote') || {}).textContent || '',
         modChips: document.querySelectorAll('#modbar .mc').length,
         modTopHi: !!document.querySelector('#modbar .mc.hi .badge'),
-        modText: (document.getElementById('modbar') || {}).textContent || ''
+        modText: (document.getElementById('modbar') || {}).textContent || '',
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -281,7 +290,8 @@ const SCEN = String.raw`
         legend: (document.getElementById('legend') || {}).textContent || '',
         l1: r1 ? r1.querySelector('.lb').textContent : null, tag1: tagOfRow(r1), phase1: phaseText(r1),
         tag2: tagOfRow(r2),
-        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4)
+        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -385,7 +395,8 @@ const SCEN = String.raw`
         bandAfter: bandAfter,
         passLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
           return e.textContent;
-        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); })
+        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); }),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -427,7 +438,8 @@ const SCEN = String.raw`
         hasL21: !!rowOf(21),
         passLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
           return e.textContent;
-        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); })
+        }).filter(function (t) { return /^(chunk 序列|Prefill|Decode|Chunk|chunk )/.test(t); }),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -532,7 +544,8 @@ const SCEN = String.raw`
           return e.textContent;
         }),
         tag1: tagOfRow(r1), phase1: phaseText(r1),
-        tag4: tagOfRow(r4), phase4: phaseText(r4)
+        tag4: tagOfRow(r4), phase4: phaseText(r4),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -554,7 +567,8 @@ const SCEN = String.raw`
         archNa: document.querySelectorAll('#arch .arch-cell.na').length,
         archMeta: (document.getElementById('archMeta') || {}).textContent || '',
         archNote: (document.getElementById('archNote') || {}).textContent || '',
-        summText: (document.getElementById('summbar') || {}).textContent || ''
+        summText: (document.getElementById('summbar') || {}).textContent || '',
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -662,6 +676,8 @@ const SCEN = String.raw`
         archCells: arch.length,
         archMeta: (document.getElementById('archMeta') || {}).textContent || '',
         archNote: (document.getElementById('archNote') || {}).textContent || '',
+        archCls: (document.getElementById('arch') || {}).className,
+        archGrid: (document.getElementById('arch') || {}).style.gridTemplateColumns || '',
         archTitle1: arch[0] ? arch[0].title : null,
         archTitle4: arch[3] ? arch[3].title : null,
         modText: (document.getElementById('modbar') || {}).textContent || '',
@@ -670,7 +686,8 @@ const SCEN = String.raw`
         legend: (document.getElementById('legend') || {}).textContent || '',
         l1: r1 ? r1.querySelector('.lb').textContent : null, tag1: tagOfRow(r1), phase1: phaseText(r1),
         tag2: tagOfRow(rowOf(2)),
-        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4)
+        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -708,7 +725,10 @@ const SCEN = String.raw`
       addKernel(rows, MM2, lastE + 70, 200);              // lm_head
       addKernel(rows, COPY, lastE + 280, 40);
       addKernel(rows, 'ArgMaxV2AiCore_ArgMaxV2', lastE + 500, 100); // 主模型止 + 断链
-      base = lastE + 900;                                 // 下一 chunk（首窗 brk 硬断）
+      base = lastE + 900;                                 // 下一 chunk
+      if (p + 1 < phases.length) {
+        addKernel(rows, '_compute_slot_mapping_kernel', base - 30, 15);
+      }
     }
     var text = csvOf(rows);
     var ranks = [], segs = new Map();
@@ -764,8 +784,6 @@ const SCEN = String.raw`
         bandAfterCard: bandAfterCard,
         summText: (document.getElementById('summbar') || {}).textContent || '',
         chunkLabels: labels('#tree .t-row .lb').filter(function (t) { return /^(Prefill|Decode|Chunk|chunk)/.test(t); }),
-        chunkFold: (function () { var f = document.querySelector('#modbar .mb-fold'); return f ? f.textContent : ''; })(),
-        chunkChips: labels('#modbar .mb-chklist .ck'),
         phaseTiles: phaseTiles,
         treeSelAfterDecode: treeSelAfterDecode,
         archNote: (document.getElementById('archNote') || {}).textContent || '',
@@ -860,7 +878,7 @@ const SCEN = String.raw`
   }
   function mountMm3(id) {
     // MiniMax-M3 decode 整模型：60 层 = 3 FA 单窗 + 57 SA 对窗 + tail + 3 段 MTP →
-    // 主 chunk + 3 采样 chunk；首个 SA 稀疏注意类模型（60 格 2 行网格 + SA 图例/汇总/阶段名）。
+    // 无 slot 时 MTP 并入主 chunk；首个 SA 稀疏注意类模型（60 格 2 行网格 + SA 图例/汇总/阶段名）。
     var rows = mm3Rows({});
     var text = csvOf(rows);
     var full = PA.parse.parseFull(text, 'm0');
@@ -897,7 +915,8 @@ const SCEN = String.raw`
         bandStat: (document.getElementById('bandStat') || {}).textContent || '',
         legend: (document.getElementById('legend') || {}).textContent || '',
         l1: r1 ? r1.querySelector('.lb').textContent : null, tag1: tagOfRow(r1), phase1: phaseText(r1),
-        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4)
+        l4: r4 ? r4.querySelector('.lb').textContent : null, tag4: tagOfRow(r4), phase4: phaseText(r4),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -934,7 +953,8 @@ const SCEN = String.raw`
         archMeta: (document.getElementById('archMeta') || {}).textContent || '',
         summText: (document.getElementById('summbar') || {}).textContent || '',
         l29: (rowOf(29) || {}).textContent || '',
-        hasL28: !!rowOf(28)
+        hasL28: !!rowOf(28),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -1028,7 +1048,8 @@ const SCEN = String.raw`
         legend: (document.getElementById('legend') || {}).textContent || '',
         treeLabels: [].slice.call(document.querySelectorAll('#tree .t-row .lb')).map(function (e) {
           return e.textContent;
-        })
+        }),
+        phaseTiles: phaseTileLabels()
       }
     };
   }
@@ -1154,20 +1175,15 @@ const SCEN = String.raw`
     })();
     PA.ui.viewGallery();
     out.run = mountRun('smoke-run');
-    // ===== 优化 1：run 逐 chunk 模块耗时明细（整体条下方）→ 点行联动 =====
+    // ===== 点 Prefill/Decode 方块联动条带（已取消分 chunk 模块耗时方框）=====
     out.chk = (function () {
       var qa = function (s) { return [].slice.call(document.querySelectorAll(s)); };
       var q = function (s) { return document.querySelector(s); };
-      var crows = qa('#modbar .mb-crow');
-      var r2 = null;
-      crows.forEach(function (cr) {
-        var c = cr.querySelector('.ck');
-        if (c && c.textContent === 'chunk 2') r2 = cr;
-      });
-      var fold = q('#modbar .mb-fold');
-      var res = { rows: crows.length, mc2: qa('#modbar .mc2').length,
-        fold: fold ? fold.textContent : '', chips1Txt: crows.length ? (crows[0].textContent || '') : '' };
-      if (r2) { r2.click(); res.bandAfter = (q('#bandTitle') || {}).textContent || ''; }
+      var tiles = qa('#modbar .mb-ph');
+      var res = { rows: qa('#modbar .mb-crow').length, tiles: tiles.length,
+        fold: (q('#modbar .mb-fold') || {}).textContent || '',
+        modHasChunkBox: ((q('#modbar') || {}).textContent || '').indexOf('分 chunk') >= 0 };
+      if (tiles[1]) { tiles[1].click(); res.bandAfter = (q('#bandTitle') || {}).textContent || ''; }
       return res;
     })();
     // ===== 回归：旧缓存数据集 —— 记录内 rec.model 是导入时刻的结构化克隆快照；
@@ -1181,10 +1197,12 @@ const SCEN = String.raw`
       var pre0 = 4000, pre1 = 4000;
       for (var i = 0; i < 3; i++) {
         if (i === 0) addKernel(t0, 'RooflineFillOp', 100, 20);
+        else addKernel(t0, '_compute_slot_mapping_kernel', pre0 - 200, 20);
         pre0 = addWindowsRun(t0, 22, pre0, 4000) + 30000;
       }
       for (var j = 0; j < 3; j++) {
         if (j === 0) addKernel(t1, 'RooflineFillOp', 100, 20);
+        else addKernel(t1, '_compute_slot_mapping_kernel', pre1 - 200, 20);
         pre1 = addWindowsRun(t1, 64, pre1, 4000) + 30000;
       }
       var f0 = PA.parse.parseFull(csvOf(t0), 'r0'), f1 = PA.parse.parseFull(csvOf(t1), 'r1');
@@ -1259,6 +1277,7 @@ const SCEN = String.raw`
     // ===== DeepSeek-V4-Flash Dispatch+Combine 形态（两算子分立 = MC2 未启用）=====
     out.dsvPair = mountDsv('smoke-dsv-pair', { moe: 'dispatchpair' });
 
+    out.chunkCut = PA.models.SEMANTICS.splitProfile.chunkCut;
     PA.ui.viewGallery();
   } catch (e) {
     out.err = (e && e.stack) || String(e);
@@ -1289,7 +1308,15 @@ const SCEN_IMPORT = String.raw`
   }
   function addPass(rows, nWin, firstPre, d) { var pre = firstPre; for (var i = 0; i < nWin; i++) { pre = addWin(rows, pre, d, (i % 2) === 1) + 35; } return pre; }
   function csvOf(rows) { return HEAD.join(',') + '\n' + rows.map(function (r) { return r.join(','); }).join('\n'); }
-  function mkRankCsv(nPass, nWin) { var rows = [], pre = 4000; for (var p = 0; p < nPass; p++) { if (p === 0) rows.push(rowAt({ 'Name':'RooflineFillOp','Start Time(us)':100,'Duration(us)':20 })); pre = addPass(rows, nWin, pre, 4000) + 30000; } return csvOf(rows); }
+  function mkRankCsv(nPass, nWin) {
+    var rows = [], pre = 4000;
+    for (var p = 0; p < nPass; p++) {
+      if (p === 0) rows.push(rowAt({ 'Name':'RooflineFillOp','Start Time(us)':100,'Duration(us)':20 }));
+      else rows.push(rowAt({ 'Name':'_compute_slot_mapping_kernel','Start Time(us)':pre - 200,'Duration(us)':20 }));
+      pre = addPass(rows, nWin, pre, 4000) + 30000;
+    }
+    return csvOf(rows);
+  }
   function NotFound() { var e = new Error('a requested file or directory was not found'); e.name = 'NotFoundError'; return e; }
   function makeDir(name) {
     return { name: name, kind: 'directory', map: {},
@@ -1422,7 +1449,7 @@ async function main() {
     ok(R.rec.layers === 43 && R.rec.nStage === 2 && R.rec.chunkN === 3, 'run: 43 层 / 2 stage / 3 chunk', R.rec);
     ok(JSON.stringify(R.rec.ranges) === '[[1,11],[12,43]]', 'run: 连续层区间 [1,11]/[12,43]', R.rec.ranges);
     ok(R.dom.tRows >= 30, 'run 结构树行数（首 stage chunk 展开）', R.dom.tRows);
-    ok(R.dom.bandTitle.indexOf('chunk 1') >= 0, 'run 默认选中首 chunk', R.dom.bandTitle);
+    ok(R.dom.bandTitle.indexOf('Prefill 1') >= 0, 'run 默认选中首 chunk（Prefill 1）', R.dom.bandTitle);
     ok(R.dom.bandStat.indexOf('算子') >= 0, 'run 条带统计渲染', R.dom.bandStat);
     ok(R.dom.tabRows >= 1, 'run 统计表渲染', R.dom.tabRows);
     ok(R.dom.archCells === 43 && R.dom.archNote.indexOf('C4A×21') >= 0,
@@ -1432,11 +1459,12 @@ async function main() {
     ok(R.dom.legend.indexOf('SWA 注意层') >= 0 && R.dom.legend.indexOf('C128A 注意层') >= 0,
       'run 图例：Flash 层型条目齐全', R.dom.legend);
 
-    console.log('== 场景：分 chunk 汇总 + ratio 两族单色/加亮 ==');
+    console.log('== 场景：分 chunk 方框取消 + ratio 两族单色/加亮 ==');
     const C = w.chk;
-    ok(C && C.rows === 3 && C.mc2 >= 3 && C.fold.indexOf('分 chunk') >= 0,
-      '整体条下方分 chunk 明细 3 行 + 模块 chip', C);
-    ok(C && C.bandAfter.indexOf('chunk 2') >= 0, '点 chunk 2 汇总行 → 树/条带定位 chunk 2', C.bandAfter);
+    ok(C && C.rows === 0 && !C.fold && !C.modHasChunkBox,
+      '已取消「分 chunk模块耗时」方框', C);
+    ok(C && C.tiles >= 2 && C.bandAfter && C.bandAfter.indexOf('Prefill 2') >= 0,
+      '点第 2 个 Prefill/Decode 方块 → 条带定位 Prefill 2', C);
     const U = w.util;
     ok(U && U.warm >= 1 && U.cool >= 1,
       'ratio 列两族单色：aic 族暖橙格 ≥1 & aiv 族冷青格 ≥1（看 cube/vector 利用率）', U);
@@ -1608,14 +1636,18 @@ async function main() {
     const Q = w.qwen;
     ok(!!Q && Q.rec.model === 'Qwen3.5-27B' && Q.rec.conf === 'exact' && Q.rec.form === 'whole',
       'Qwen 装配完成：exact Qwen3.5-27B', Q && Q.rec);
-    ok(Q && Q.rec.layers === 48 && Q.rec.nWin === 98 && Q.rec.nPass === 2 && Q.rec.primaryIdx === 0,
-      'Qwen 结构：48 层 / 98 窗（全对窗）/ 主 chunk + 投机采样 chunk', Q && Q.rec);
+    ok(Q && Q.rec.layers === 48 && Q.rec.nWin === 98 && Q.rec.nPass === 1 && Q.rec.primaryIdx === 0,
+      'Qwen 结构：48 层 / 98 窗（全对窗）/ 1 chunk（草稿并入主模型）', Q && Q.rec);
     ok(Q && Q.rec.specCount === 2 && Q.rec.argMaxTotal === 3 && Q.rec.warns === 0,
       'Qwen 摘要：投机 2 次 / ArgMax 共 3 / 无警告', Q && Q.rec);
     ok(Q && Math.abs(Q.rec.postUs - 600) < 1e-6 && Math.abs(Q.rec.preUs - 2000) < 1e-6,
       'Qwen 摘要：前处理 2000µs（Index~Gemma）/ 后处理 600µs', Q && Q.rec);
     ok(Q && Q.dom.archCells === 48 && Q.dom.archMeta.indexOf('Qwen3.5-27B') >= 0,
       'Qwen 架构图：48 格 + 元信息含 Qwen3.5-27B', Q && Q.dom);
+    ok(Q && Q.dom.archCls && Q.dom.archCls.indexOf('multi') >= 0
+      && Q.dom.archGrid === 'repeat(24, 1fr)',
+      'Qwen 48 层架构图换行：2 行均分（与 GLM/MiniMax 同一溢出规则，不再单行撑出左列）',
+      { cls: Q && Q.dom.archCls, grid: Q && Q.dom.archGrid });
     ok(Q && Q.dom.archNote.indexOf('LA×36') >= 0 && Q.dom.archNote.indexOf('FA×12') >= 0
       && Q.dom.archNote.indexOf('注意+FFN 两阶段') >= 0,
       'Qwen 架构注记：LA×36 · FA×12 · 每层含注意+FFN 两阶段', Q && Q.dom.archNote);
@@ -1644,12 +1676,16 @@ async function main() {
     const QM = w.qwenMoe;
     ok(!!QM && QM.rec.model === 'Qwen3.5-122B' && QM.rec.conf === 'exact' && QM.rec.form === 'whole',
       'Qwen MoE 装配完成：exact Qwen3.5-122B（非同层数 27B，slim moe 证据端到端）', QM && QM.rec);
-    ok(QM && QM.rec.layers === 48 && QM.rec.nWin === 98 && QM.rec.nPass === 2,
-      'Qwen MoE 结构：48 层 / 98 窗 / 主 chunk + 投机采样 chunk', QM && QM.rec);
+    ok(QM && QM.rec.layers === 48 && QM.rec.nWin === 98 && QM.rec.nPass === 1,
+      'Qwen MoE 结构：48 层 / 98 窗 / 1 chunk（草稿并入主模型）', QM && QM.rec);
     ok(QM && QM.rec.specCount === 2 && QM.rec.argMaxTotal === 3 && QM.rec.warns === 0,
       'Qwen MoE 摘要：投机 2 次 / ArgMax 共 3 / 无警告', QM && QM.rec);
     ok(QM && QM.dom.archCells === 48 && QM.dom.archMeta.indexOf('Qwen3.5-122B') >= 0,
       'Qwen MoE 架构图：48 格 + 元信息含 Qwen3.5-122B', QM && QM.dom);
+    ok(QM && QM.dom.archCls && QM.dom.archCls.indexOf('multi') >= 0
+      && QM.dom.archGrid === 'repeat(24, 1fr)',
+      'Qwen 122B 48 层架构图同样换行（溢出规则不按模型名特判）',
+      { cls: QM && QM.dom.archCls, grid: QM && QM.dom.archGrid });
     ok(QM && QM.dom.archNote.indexOf('LA×36') >= 0 && QM.dom.archNote.indexOf('FA×12') >= 0
       && QM.dom.archNote.indexOf('注意+MoE 两阶段') >= 0 && QM.dom.archNote.indexOf('FFN') < 0,
       'Qwen MoE 架构注记：LA×36 · FA×12 · 每层含注意+MoE 两阶段（非 FFN）', QM && QM.dom.archNote);
@@ -1682,18 +1718,14 @@ async function main() {
       'Prefill（1 · 分块预填充）|Chunk 1/1|Decode（1 · 自回归解码）|Chunk 1/1',
       '结构树 chunk 相位分组：Prefill 组（Chunk 1/1）+ Decode 组（Chunk 1/1）',
       QR && QR.dom.chunkLabels);
-    ok(QR && QR.dom.chunkChips.length === 2 && QR.dom.chunkChips[0] === 'Prefill 1'
-      && QR.dom.chunkChips[1] === 'Decode 1',
-      '分 chunk 明细行 chip：Prefill 1 / Decode 1（替代 chunk 1/chunk 2）', QR && QR.dom.chunkChips);
     ok(QR && QR.dom.phaseTiles && QR.dom.phaseTiles[0] === 'Prefill 1'
       && QR.dom.phaseTiles[1] === 'Decode 1',
       '模块汇总上方 Prefill/Decode 方块：Prefill 1 / Decode 1', QR && QR.dom.phaseTiles);
     ok(QR && QR.dom.treeSelAfterDecode === 'Chunk 1/1',
       '点 Decode 1 方块 → 左树展开并选中该 Decode chunk', QR && QR.dom.treeSelAfterDecode);
-    ok(QR && QR.dom.modText.indexOf('口径介绍') < 0,
-      '模块汇总条已去掉右侧口径介绍', QR && QR.dom.modText.slice(0, 80));
-    ok(QR && QR.dom.chunkFold.indexOf('Prefill 1 · Decode 1') >= 0,
-      '分 chunk 折叠头含相位计数（Prefill 1 · Decode 1）', QR && QR.dom.chunkFold);
+    ok(QR && QR.dom.modText.indexOf('口径介绍') < 0
+      && QR.dom.modText.indexOf('分 chunk') < 0,
+      '模块汇总条已去掉右侧口径介绍和分 chunk 方框', QR && QR.dom.modText.slice(0, 80));
     ok(QR && QR.dom.archNote.indexOf('LA×30') >= 0 && QR.dom.archNote.indexOf('FA×10') >= 0,
       'Qwen run 架构注记：LA×30 · FA×10（35B 10 周期）', QR && QR.dom.archNote);
     ok(QR && QR.dom.stageLabel === '4 卡并行',
@@ -1724,12 +1756,12 @@ async function main() {
     const M = w.mm3;
     ok(!!M && M.rec.model === 'MiniMax-M3' && M.rec.conf === 'exact' && M.rec.form === 'whole',
        'MiniMax 装配完成：exact MiniMax-M3（mm3 链命中，非同 60 层同 MoE 的 Qwen3.5-397B）', M && M.rec);
-    ok(M && M.rec.layers === 60 && M.rec.nWin === 121 && M.rec.nPass === 4 && M.rec.warns === 0,
-       'MiniMax 结构：60 层 / 121 窗（3 FA 单 + 57×2 SA 对 + tail + 3 投机短窗）/ 4 chunk / 无警告',
+    ok(M && M.rec.layers === 60 && M.rec.nWin === 121 && M.rec.nPass === 1 && M.rec.warns === 0,
+       'MiniMax 结构：60 层 / 121 窗（3 FA 单 + 57×2 SA 对 + tail + 3 投机短窗）/ 1 chunk / 无警告',
        M && M.rec);
-    ok(M && M.rec.nModelPass === 1 && M.rec.nSamplingPass === 3
+    ok(M && M.rec.nModelPass === 1 && M.rec.nSamplingPass === 0
        && M.rec.specCount === 4 && M.rec.argMaxTotal === 5,
-       'MiniMax 摘要：主 chunk 1 + 采样 chunk 3 / 投机 4 次（ArgMax 口径：5−1 主采样）/ ArgMax 共 5',
+       'MiniMax 摘要：主 chunk 1（MTP 并入）/ 投机 4 次（ArgMax 口径：5−1 主采样）/ ArgMax 共 5',
        M && M.rec);
     ok(M && M.dom.archCells === 60 && M.dom.archCls.indexOf('multi') >= 0
        && M.dom.archGrid === 'repeat(30, 1fr)',
@@ -1842,6 +1874,29 @@ async function main() {
     ok(VP && VP.dom.summText.indexOf('Dispatch+Combine（MC2 未启用）') >= 0
        && VP.dom.archNote.indexOf('Dispatch+Combine（MC2 未启用）') >= 0,
        'DSV Dispatch+Combine：摘要条/架构注记标「MC2 未启用」', VP && VP.dom.summText);
+
+    console.log('== 场景：每份导入必识别 Prefill/Decode 并显示方块（现有模型全覆盖）==');
+    function tilesOk(name, tiles, exp) {
+      ok(!!tiles && tiles.join('|') === exp.join('|'),
+        name + ' Prefill/Decode 方块：' + exp.join(' / '), tiles);
+    }
+    tilesOk('Flash whole', W.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('Flash run（首 stage 3 chunk）', R.dom.phaseTiles, ['Prefill 1', 'Prefill 2', 'Prefill 3']);
+    tilesOk('GLM5.1', G.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('GLM5.1 A3', GA.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('GLM5.1 A3 PP 分片', GS.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('GLM5.2', G52.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('GLM5.2 PP 分片', G52S.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('Qwen3.5-27B', Q.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('Qwen3.5-122B', QM.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('Qwen3.5-35B run', QR.dom.phaseTiles, ['Prefill 1', 'Decode 1']);
+    tilesOk('MiniMax-M3', M.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('MiniMax-M3 PP 末段', MS.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('DeepSeek-V4-Flash', V.dom.phaseTiles, ['Prefill 1']);
+    tilesOk('DeepSeek Dispatch+Combine', VP.dom.phaseTiles, ['Prefill 1']);
+    ok(w.chunkCut === 'slotMap',
+      'chunkCut 全局不变量 = slotMap（未来新增模型共用，禁止按模型另开切分）',
+      w.chunkCut);
 
     console.log('== 场景：doImport 显式读取 + 失败回显（stub 目录选择器） ==');
     await evalJS(cdp, SCEN_IMPORT, true);

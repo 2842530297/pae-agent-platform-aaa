@@ -195,7 +195,7 @@ def _html_component(markup: str):
 
 def build_blocks(head: str) -> gr.Blocks:
     with gr.Blocks(
-        title="昇启AI agent平台",
+        title="AI可视化负载分析平台",
         css=GRADIO_CSS,
         head=head,
         fill_height=True,
@@ -231,7 +231,7 @@ def create_app() -> FastAPI:
         ]
     )
     app = FastAPI(
-        title="昇启AI agent平台",
+        title="AI可视化负载分析平台",
         docs_url=None,
         redoc_url=None,
         redirect_slashes=False,

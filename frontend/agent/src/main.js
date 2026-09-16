@@ -8,7 +8,7 @@ const SNAP_BYTES = 12 * 1024;
 const SKILL_BODY_CAP = 4000;
 
 const SYSTEM =
-  '你是昇启AI平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
+  '你是AI可视化负载分析平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
   'Skill 按三级加载：系统只给出目录中的名称与描述；任务匹配后先 activate_skill(id) 读 SKILL.md，再用该 Skill 声明的 tools。' +
   '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
   '当前数据组写在提示开头。只引用当前组已挂载的源，不要跨组借数，不要根据文件名推断两份上传是一组。' +

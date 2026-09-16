@@ -331,7 +331,7 @@ def _dashboard_html(data: dict) -> str:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>昇启 · 访问量</title>
+<title>AI可视化负载分析平台 · 访问量</title>
 <style>
   :root {{
     --bg:#f6f7f9; --card:#fff; --fg:#0f172a; --muted:#64748b;
@@ -375,7 +375,7 @@ def _dashboard_html(data: dict) -> str:
 </head>
 <body>
 <main>
-  <h1>昇启访问量</h1>
+  <h1>AI可视化负载分析平台 · 访问量</h1>
   <p class="sub">访客按浏览器会话去重（同会话刷新不加访客）。打开次数每次刷新都会加。北京时间日历日 · 更新于 {escape(str(data.get("updated_at") or "—"))}</p>
   <div class="cards">
     <div class="card"><div class="label">累计访客</div><div class="value">{int(data.get("uv") or 0):,}</div><div class="hint">去重</div></div>

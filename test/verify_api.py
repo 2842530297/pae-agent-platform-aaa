@@ -56,7 +56,7 @@ def main():
         dash = client.get("/api/v1/stats")
         assert dash.status_code == 200, dash.text
         assert "text/html" in (dash.headers.get("content-type") or "")
-        assert "昇启访问量" in dash.text
+        assert "AI可视化负载分析平台 · 访问量" in dash.text
         assert "累计访客" in dash.text
         assert "AI负载分析" in dash.text
 

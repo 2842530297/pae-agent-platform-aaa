@@ -99,9 +99,9 @@ html.nav-collapsed #pae-nav {
 .nav-logo-mark {
   width:36px; height:36px; border-radius:12px; flex:none;
   display:flex; align-items:center; justify-content:center;
-  background:linear-gradient(135deg,#0e5fb8,#16c7a6); color:#fff; font-weight:800; font-size:18px;
+  background:linear-gradient(135deg,#0e5fb8,#16c7a6); color:#fff; font-weight:800; font-size:13px; letter-spacing:-0.02em;
 }
-.nav-logo-title { font-size:20px; font-weight:800; color:var(--nav-logo); }
+.nav-logo-title { font-size:15px; font-weight:800; color:var(--nav-logo); line-height:1.25; }
 .nav-logo-sub { font-size:12px; color:var(--nav-sub); margin-top:2px; }
 .nav-section { height:1px; margin:10px 6px 12px; background:rgba(148,163,184,.14); }
 #pae-nav a.nav-btn {
@@ -144,7 +144,7 @@ html.nav-collapsed #pae-nav {
   width:22px; height:22px; border-radius:6px;
   background:linear-gradient(135deg,#0e5fb8,#16c7a6);
   display:inline-flex; align-items:center; justify-content:center;
-  color:#fff; font-size:12px; font-weight:700;
+  color:#fff; font-size:10px; font-weight:700; letter-spacing:-0.03em;
 }
 .tb-right { margin-left:auto; display:flex; align-items:center; gap:8px; }
 #btnNavToggle, #btnChatHide, #btnThemeToggle {

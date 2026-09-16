@@ -1809,15 +1809,15 @@ sec('dataset: PP 前缀分片 — Qwen/DeepSeek 分片 + MoE 证据表决 + 末�
   eq(recQ.confidence, 'exact', 'Qwen 分片 exact');
   eq(recQ.model && recQ.model.id, 'Qwen3.5-35B', '命中 35B（前 1/2）');
   eq(recQ.ppPrefix, { stage: 2, layers: 20, total: 40, tail: false }, 'ppPrefix stage=2 首 stage');
-  // 同为 20 层但 Dense FFN（SwiGLU，无 MoE 证据算子）→ 35B moeFFN 声明拒绝，
-  // 27B/122B（48 层）与 397B（60 层）的级数区间均不含 20 → unknown
-  // （前缀路径同样执行后半模块形态表决）
-  var fQd = qwenFileRows({ nLayers: 20, ffn: 'dense' });
+  // 同为 20 层但 Dense FFN（SwiGLU，无 MoE 证据算子）→ 35B moeFFN 声明拒绝；
+  // 3.6-27B 64 层 PP3（64/3≈21.3，slack 含 20）命中 Dense 前缀。
+  var fQd = qwenFileRows({ nLayers: 20, ffn: 'dense', noArg: true });
   var segQd = parseQwen(fQd);
   var recQd = D.buildWhole({ key: 'qq2', dir: 'd', seg: segQd }, MODELS, SEM);
-  eq(recQd.confidence, 'unknown', 'Dense 20 层 → 无命中（MoE 证据表决拒绝 35B）');
-  eq(recQd.model, null, 'model null');
-  eq(recQd.layers, 20, '实测 20 层');
+  eq(recQd.confidence, 'exact', 'Dense 20 层 → Qwen3.6-27B PP3（拒 35B MoE）');
+  eq(recQd.model && recQd.model.id, 'Qwen3.6-27B', '命中 3.6-27B');
+  eq(recQd.ppPrefix, { stage: 3, layers: 20, total: 64, tail: false }, '20/64 → PP3');
+  eq(recQd.layers, 64, '命中后 layers=整模型 64');
   // DeepSeek Hc 11 层分片 = Flash 前 1/4（cc192 pp0 实测口径）；无 ArgMax → 首 stage
   var fH = wholeFileRows(11, false, true, 0);
   var segH = S.parse(fH.rows, C.buildHeaderMap(fH.rows[0], ST.headerWanted(SEM)), SEM, {});
@@ -2174,6 +2174,52 @@ sec('Qwen3.5-27B: matchModel 全对窗形态校验与模型库展开', function 
   eq(out.seg.windows[0].role, 'attn', 'slim 保留 role（attn）');
   eq(out.seg.windows[1].role, 'moe', 'slim 保留 role（moe）');
   ok(out.seg.passes.length === 1 && !out.seg.passes[0].sampling, 'slim 1 chunk（草稿并入主模型）');
+});
+
+sec('Qwen3.6-27B: 16 周期 LA×3+FA×1（64 层 Dense，与 3.5-27B 同结构）', function () {
+  var m36 = null;
+  MODELS.forEach(function (m) { if (m.id === 'Qwen3.6-27B') m36 = m; });
+  ok(!!m36, '模型库含 Qwen3.6-27B');
+  eq(m36.layers, 64, '64 层');
+  eq(m36.chain, 'qwen', 'qwen 链');
+  eq(m36.blockBoundaries, [0, 64], '块边界');
+  eq(m36.unitForm, 'pair', 'unitForm=pair');
+  ok(m36.denseFFN && !m36.moeFFN, 'denseFFN（与 3.5-27B 同）');
+  ok(m36.preIndex, 'preIndex');
+  var exp36 = models.expandModel(m36);
+  eq(exp36.layers, 64, '展开 64');
+  eq([exp36[1].type, exp36[2].type, exp36[3].type, exp36[4].type], ['LA', 'LA', 'LA', 'FA'],
+     '周期首 3LA+1FA');
+  eq(exp36[64].type, 'FA', '层 64 FA（16 周期收尾）');
+  var la36 = 0, fa36 = 0;
+  for (var i36 = 1; i36 <= 64; i36++) exp36[i36].type === 'LA' ? la36++ : fa36++;
+  eq([la36, fa36], [48, 16], 'LA×48 + FA×16');
+  ok(m36._unitKinds.length === 64 && m36._unitKinds.every(function (k) { return k === 'pair'; }),
+     '_unitKinds 64 全 pair');
+
+  function mkPairs(n) {
+    return Array.from({ length: n }, function () { return { kind: 'pair' }; });
+  }
+  eq(D.matchModel(mkPairs(64), MODELS).model.id, 'Qwen3.6-27B', '64 全对窗 = Qwen3.6-27B');
+  eq(D.matchModel(mkPairs(48), MODELS).model.id, 'Qwen3.5-27B', '48 全对窗仍 = 3.5-27B');
+  eq(D.matchModel(64, MODELS).model.id, 'Qwen3.6-27B', '计数 64 → Qwen3.6-27B');
+  eq(D.matchModel(64, MODELS, 'dense').model.id, 'Qwen3.6-27B', '计数 64 + dense → 3.6-27B');
+
+  var f64 = qwenFileRows({ nLayers: 64, ffn: 'dense' });
+  var rec64 = D.buildWhole({ key: 'q36', dir: 'd', seg: parseQwen(f64) }, MODELS, SEM);
+  eq(rec64.confidence, 'exact', '64 层 Dense exact');
+  eq(rec64.model && rec64.model.id, 'Qwen3.6-27B', '命中 Qwen3.6-27B');
+  eq(rec64.layers, 64, '整模型 64 层');
+  eq(rec64.ppPrefix, null, '整模型不标 PP');
+  eq(rec64.layerRefs.length, 64, 'layerRefs 64');
+  eq(rec64.layerRefs[0].kind, 'pair', '层1 对窗');
+  eq(rec64.layerRefs[3].j, 4, '层4');
+
+  var f32 = qwenFileRows({ nLayers: 32, ffn: 'dense', noArg: true });
+  var rec32 = D.buildWhole({ key: 'q36pp2', dir: 'd', seg: parseQwen(f32) }, MODELS, SEM);
+  eq(rec32.model && rec32.model.id, 'Qwen3.6-27B', '32 层 Dense 前缀命中 3.6（PP2）');
+  eq(rec32.ppPrefix, { stage: 2, layers: 32, total: 64, tail: false }, '32/64 → PP2');
+  eq(rec32.layers, 64, '命中后 layers=整模型 64');
 });
 
 sec('Qwen3.5 MoE 系列（35B/122B/397B）: MoE 证据切窗（moe 标记）与整模型判别', function () {

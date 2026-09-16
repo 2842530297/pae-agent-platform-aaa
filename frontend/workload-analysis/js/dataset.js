@@ -89,8 +89,9 @@ function () {
    *  24 = Prefill/Decode：Input Shapes 序列维大则锁 Prefill，时长不得因某一个
    *      异常偏长的 Prefill 把其余大 shape chunk 改成 Decode。
    *  25 = 投机规则覆盖所有模型（Qwen GDN+FFN / GLM A2 / MiniMax 与 35B/A3/hc
-   *      同一口径：主 ArgMax 后至下一步 ArgMax 为一步，不得并入前后 chunk 层数）。 */
-  var ENGINE_VER = 25;
+   *      同一口径：主 ArgMax 后至下一步 ArgMax 为一步，不得并入前后 chunk 层数）。
+   *  26 = 模型库加入 Qwen3.6-27B（16×(LA×3+FA×1)=64 层 Dense，与 3.5-27B 同结构）。 */
+  var ENGINE_VER = 26;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {

@@ -130,13 +130,35 @@
      *     FusedInferAttention）+ FFN（ANB / QuantBatchMatmul / SwiGlu / allreduce），
      *     重复 n 次 = n 步；不得并入下一 chunk（Index+slot_mapping 硬断）。
      * 切窗见 SEMANTICS.markers.qwen；unitForm:'pair' + denseFFN（后半无 MoE 证据）
-     * + 层序 LA/FA 周期校验。35B/122B/397B 为同链 MoE 变体，见下方。 */
+     * + 层序 LA/FA 周期校验。Qwen3.6-27B 为同结构 16 周期（64 层）；35B/122B/397B
+     * 为同链 MoE 变体，见下方。 */
     {
       id: 'Qwen3.5-27B',
       chain: 'qwen',
       layers: 48,
       blocks: [
         { repeat: 12, parts: [['LA', 3], ['FA', 1]] }
+      ],
+      unitForm: 'pair',
+      denseFFN: true,
+      preIndex: true,
+      typeHints: {
+        LA: ['GemmaRmsNorm', 'ChunkGatedDelta', 'ChunkGateDelta', 'CausalConv1D', 'Conv1D',
+             'GDN', 'Gdn', 'DeltaNet', 'DeltaRule', 'GatedDelta', 'LinearAttention'],
+        FA: ['FusedInferAttentionScore'],
+        FFN: ['FFN', 'SwiGLU', 'Swiglu', 'MatMul', 'Matmul'],
+        MoE: []
+      }
+    },
+    /* Qwen3.6-27B：与 3.5-27B 同一套 GemmaRmsNorm/AddRmsNormBias 模块链、同一周期
+     * [LA×3 + FA×1]、同一 Dense FFN；仅周期数 12→16（多 16 层）= 64 层
+     * （LA×48 + FA×16）。库序在 3.5-27B 之后，48 层 Dense 仍命中 3.5。 */
+    {
+      id: 'Qwen3.6-27B',
+      chain: 'qwen',
+      layers: 64,
+      blocks: [
+        { repeat: 16, parts: [['LA', 3], ['FA', 1]] }
       ],
       unitForm: 'pair',
       denseFFN: true,

@@ -10,6 +10,7 @@
     if (!args || typeof args !== "object") return input;
     var serving = Object.assign({}, input.serving || {});
     if (args.tp) serving.tp = Math.trunc(args.tp);
+    if (args.dp) serving.dp = Math.trunc(args.dp);
     if (args.max_model_len) serving.max_model_len = Math.trunc(args.max_model_len);
     if (args.max_num_seqs) serving.max_num_seqs = Math.trunc(args.max_num_seqs);
     if (args.max_num_batched_tokens) serving.max_num_batched_tokens = Math.trunc(args.max_num_batched_tokens);
@@ -17,7 +18,19 @@
     if (args.num_speculative_tokens != null) serving.num_speculative_tokens = Math.trunc(args.num_speculative_tokens);
     if (args.pp || args.pipeline_parallel_size) serving.pipeline_parallel_size = Math.trunc(args.pp || args.pipeline_parallel_size);
     if (args.pp_layer_partition) serving.pp_layer_partition = args.pp_layer_partition;
-    if (args.tp || args.max_model_len || args.max_num_seqs || args.max_num_batched_tokens
+    // EP 覆盖与表单同口径:0=无专家并行(按 TP 切分);正数原样(引擎校验整除 DP×TP)
+    if (args.ep != null && args.ep !== "" && isFinite(Number(args.ep))) {
+      var epA = Math.trunc(Number(args.ep));
+      if (epA === 0) {
+        serving.enable_expert_parallel = false;
+        serving.ep = Math.trunc(serving.tp || 1);
+      } else if (epA > 0) {
+        serving.enable_expert_parallel = true;
+        serving.ep = epA;
+      }
+    }
+    if (args.tp || args.dp || args.pp || args.pipeline_parallel_size || args.ep != null
+        || args.max_model_len || args.max_num_seqs || args.max_num_batched_tokens
         || args.gpu_memory_utilization || args.num_speculative_tokens != null) {
       input.serving = serving;
     }
@@ -114,7 +127,7 @@
       },
       /* 读取相关数据并传输给计算器:kvcache 分析在页面上真实执行(表单预填 + 重算),
        * 同时同步计算一份结果返回。数据来源:
-       *   - args 显式字段(modelId/model、dp+tp、num_npus、quantization、device_type、
+       *   - args 显式字段(modelId/model、dp、tp、pp、ep、num_npus、quantization、device_type、
        *     input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
        *     gpu_memory_utilization、num_speculative_tokens)
        *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,

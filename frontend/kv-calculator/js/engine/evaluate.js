@@ -943,6 +943,19 @@
     } else {
       dp = Math.floor(worldSize / tp);
     }
+    // serving.dp 显式指定时须与卡数一致(world = dp×tp×pp),否则报错提醒。
+    // Python 引擎不读 serving.dp(恒按 world÷TP÷PP 推导),此校验为表单独立
+    // 扩展口径,与下方 serving.ep 校验同构;golden 输入的 dp 均与推导一致。
+    const dpCfg = dget(serving, "dp", null);
+    if (dpCfg) {
+      const dpUser = Math.trunc(dpCfg);
+      if (dpUser * tp * pp !== worldSize) {
+        throw new Error(
+          `DP=${dpUser} 与卡数不匹配: DP×TP×PP=${dpUser * tp * pp} ≠ world_size=${worldSize} `
+          + `(tp=${tp}, pp=${pp}, num_npus=${numNpus}, device=${deviceType});`
+          + `应为 DP=${dp} 或留空(=world÷TP÷PP)`);
+      }
+    }
     const isMoe = Boolean(profile.is_moe);
     let ep = null;
     if (isMoe) {

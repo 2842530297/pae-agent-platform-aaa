@@ -1,9 +1,10 @@
-/* ep_sync_sim.mjs — applyData/buildEffInput EP 口径仿真(一次性验证脚本,不入测试套件)
-   复现用户路径:MoE 模型(默认 TP=8/EP=8)+ 导入 pp4dp1tp2 profiling
-   → 修复前 EP 停留 8,引擎抛 "EP=8 必须整除 DP×TP=2 (world_size=8)";
-   → 修复后 EP=2,引擎正常计算。
-   EP 缺省口径(2026-09-14 起):空 = TP×DP(专家跨 TP×DP 组并行;表单不发 ep 键,
-   走引擎缺省 dp×tp);0 = 无专家并行(按 TP 切分);显式值原样(须整除 DP×TP)。 */
+/* ep_sync_sim.mjs — 并行字段口径仿真(一次性验证脚本,不入测试套件)
+   2026-09-16 起口径:TP/DP/EP/PP 相互独立,删除一切自动调整(联动反推/EP 跟随/
+   导入纠错);表单值与卡数/彼此不自洽时由引擎校验报错提醒:
+     TP 整除 world_size、PP 整除 world÷TP、DP×TP×PP = world、EP 整除 DP×TP。
+   空值走引擎缺省:TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP。
+   EP 语义不变:0=无专家并行(发 ep=TP、不发 --enable-expert-parallel);
+   正数原样(须整除 DP×TP);空=缺省 dp×tp(不发 ep 键)。 */
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,9 +67,7 @@ function check(got, want, msg) {
   if (!ok) { failed++; console.error(`  FAIL ${msg}: got ${got}, want ${want}`); }
   else console.log(`  ok   ${msg}: ${got}`);
 }
-
-function evalCurrent(desc) {
-  // 走与 recompute() 相同的入口:buildEffInput → evaluateFromConfig(views 未加载,跳过)
+function evalOk(desc) {
   const input = app.buildEffInput();
   try {
     const r = KVC.evaluate.evaluateFromConfig(input, {});
@@ -80,88 +79,124 @@ function evalCurrent(desc) {
     return null;
   }
 }
+function evalError(desc, wantIncludes) {
+  const input = app.buildEffInput();
+  try {
+    KVC.evaluate.evaluateFromConfig(input, {});
+    failed++; console.error(`  FAIL ${desc}: 预期报错但未抛出`);
+  } catch (e) {
+    if (String(e.message).includes(wantIncludes)) {
+      console.log(`  ok   ${desc}: 报错提醒 → ${e.message}`);
+    } else {
+      failed++; console.error(`  FAIL ${desc}: 文案不符: ${e.message}`);
+    }
+  }
+}
 
-// ---- 场景 1:MoE 模型(默认 TP8/EP8)+ 导入 P-3.5K profiling(无 modelId,复现用户路径) ----
-console.log("场景 1:397B(MoE,TP8/EP8)+ pae-memory-init(dp1/tp2/pp4/ep2)");
+// ---- 场景 1:导入全四元组 → 原样回填,引擎通过 ----
+console.log("场景 1:397B(MoE)+ 导入 dp1/tp2/pp4/ep2(8 卡)");
 app.selectByName("Qwen3.5-397B-A17B");
-fakeEl("f-tp").value = "8"; fakeEl("f-ep").value = "8"; // 确保陈旧态(真实 DOM 会 string 化)
-console.log(`  前置: TP=${fakeEl("f-tp").value} EP=${fakeEl("f-ep").value}`);
 app.applyData({ dp: 1, tp: 2, pp: 4, ep: 2, source: "profiling" });
-check(fakeEl("f-tp").value, 2, "导入后 TP");
-check(fakeEl("f-ep").value, 2, "导入后 EP(携带 ep=2)");
-check(fakeEl("f-dp").value, 1, "导入后 DP");
-check(fakeEl("f-pipeline_parallel_size").value, 4, "导入后 PP");
-const c1 = evalCurrent("导入后引擎计算(修复前此处抛 EP=8 必须整除 DP×TP=2)");
+check(fakeEl("f-tp").value, 2, "导入后 TP(原样)");
+check(fakeEl("f-dp").value, 1, "导入后 DP(原样)");
+check(fakeEl("f-ep").value, 2, "导入后 EP(原样)");
+check(fakeEl("f-pipeline_parallel_size").value, 4, "导入后 PP(原样)");
+check(fakeEl("f-num_npus").value, 8, "导入后卡数(=dp×tp×pp)");
+const c1 = evalOk("导入后引擎计算");
 check(c1 && c1.ep, 2, "引擎 combo.ep");
 check(c1 && c1.label.includes("DP1TP2PP4EP2"), true, "引擎 label");
 
-// ---- 场景 2:无 ep 字段 → 跟随 TP×DP(dp=1 时与旧口径 TP 同值) ----
-console.log("场景 2:导入无 ep 字段的数据(apply API 显式参数)");
-fakeEl("f-tp").value = "8"; fakeEl("f-ep").value = "8"; // 重新构造陈旧态
-app.applyData({ dp: 1, tp: 2, pp: 4 });
-check(fakeEl("f-ep").value, 2, "导入后 EP(无 ep → 跟随 TP×DP,dp1 时=TP)");
-check(app.state.epCustomized, false, "epCustomized(无显式 ep)");
-evalCurrent("场景 2 引擎计算");
-
-// ---- 场景 2b:dp>1 时新口径生效(旧口径给 TP=2,新口径 TP×DP=4) ----
-console.log("场景 2b:导入 dp2/tp2/pp4(16 卡)无 ep → EP=TP×DP=4");
+// ---- 场景 2:模型默认(EP/DP/PP 空)+ 导入 dp/tp/pp 无 ep → 缺省 EP=TP×DP ----
+console.log("场景 2:重新选模型(EP 空)+ 导入 dp2/tp2/pp4(16 卡)无 ep");
+app.selectByName("Qwen3.5-397B-A17B");
+check(fakeEl("f-ep").value, "", "模型默认后 EP 为空(不预填派生值)");
+check(fakeEl("f-dp").value, "", "模型默认后 DP 为空");
+check(fakeEl("f-pipeline_parallel_size").value, "", "模型默认后 PP 为空");
 app.applyData({ dp: 2, tp: 2, pp: 4 });
-check(fakeEl("f-ep").value, 4, "导入后 EP(无 ep → 跟随 TP×DP)");
-const c2b = evalCurrent("场景 2b 引擎计算");
-check(c2b && c2b.ep, 4, "引擎 combo.ep");
-check(c2b && c2b.label.includes("DP2TP2PP4EP4"), true, "引擎 label");
+check(fakeEl("f-ep").value, "", "导入无 ep → EP 保持空(不派生)");
+const eff2 = app.buildEffInput();
+check(eff2.serving.ep, undefined, "buildEffInput 不发 serving.ep(空=缺省)");
+const c2 = evalOk("场景 2 引擎计算(缺省 ep=dp×tp=4)");
+check(c2 && c2.ep, 4, "引擎缺省 combo.ep = dp×tp");
+check(c2 && c2.label.includes("DP2TP2PP4EP4"), true, "引擎 label");
 
-// ---- 场景 2c:清空 EP → buildEffInput 不发 ep 键 → 引擎缺省 dp×tp ----
-console.log("场景 2c:手动清空 EP → 引擎缺省口径 dp×tp");
-fakeEl("f-ep").value = "";
-const eff = app.buildEffInput();
-check(eff.serving.ep, undefined, "buildEffInput 不发 serving.ep(空=缺省)");
-check(eff.serving.enable_expert_parallel, true, "enable_expert_parallel 仍为 true");
-const c2c = evalCurrent("场景 2c 引擎计算");
-check(c2c && c2c.ep, 4, "引擎缺省 combo.ep = dp×tp");
-
-// ---- 场景 3:脏 ep(ep=8 不整除 dp×tp=4)→ 回退 TP×DP,不进引擎 ----
-console.log("场景 3:导入携带脏 ep=8(dp2/tp2)→ 回退 TP×DP=4");
+// ---- 场景 3:导入脏 ep(不整除 dp×tp)→ 原样保留,引擎报错提醒(不静默回退) ----
+console.log("场景 3:导入携带脏 ep=8(dp2/tp2,dp×tp=4)→ 原样保留交引擎报错");
 app.applyData({ dp: 2, tp: 2, pp: 4, ep: 8 });
-check(fakeEl("f-ep").value, 4, "导入后 EP(脏 ep → 回退 TP×DP)");
-evalCurrent("场景 3 引擎计算");
+check(fakeEl("f-ep").value, 8, "导入后 EP(原样,不纠错)");
+evalError("脏 ep 引擎计算", "EP=8 必须整除 DP×TP=4");
 
-// ---- 场景 4:单独显式 ep(无 dp/tp 佐证)→ 尊重显式值 ----
-console.log("场景 4:单独显式 ep=2(不带 tp)→ 尊重显式值");
-app.applyData({ ep: 2 });
-check(fakeEl("f-ep").value, 2, "导入后 EP(单独显式 ep)");
-check(app.state.epCustomized, true, "epCustomized(单独显式 ep)");
-
-// ---- 场景 5:EP=0 → 无专家并行(按 TP 切分,发 ep=TP) ----
-console.log("场景 5:EP=0 → 无专家并行(权重口径 routed÷TP)");
-fakeEl("f-ep").value = "0";
-const eff5 = app.buildEffInput();
-check(eff5.serving.ep, Number(fakeEl("f-tp").value), "EP=0 时 serving.ep=TP(按 TP 切分)");
-check(eff5.serving.enable_expert_parallel, false, "enable_expert_parallel=false(不发旗标)");
-
-// ---- 场景 6:输入联动(fake DOM 下 DOMContentLoaded 不触发,手动 init 绑定 buildForm 监听) ----
-console.log("场景 6:改 TP/DP/卡数/PP/设备 的 EP 联动");
-app.init();
-app.applyData({ dp: 1, tp: 2, pp: 4 }); // 8卡 TP2 PP4 → DP1 EP2
+// ---- 场景 4:无联动(核心行为)——改 TP/DP/PP/卡数/设备,其它字段不动 ----
+console.log("场景 4:改 TP/DP/PP/卡数/设备 → 无任何联动");
+app.init();   // 绑定 buildForm 监听(验证新代码只挂重算 handler,不挂联动)
+app.selectByName("Qwen3.5-397B-A17B");   // init 会回到家族首模型,重新锚定 397B
+app.applyData({ dp: 1, tp: 2, pp: 4 });
 check(fakeEl("f-num_npus").value, 8, "挂载后卡数");
-check(fakeEl("f-ep").value, 2, "挂载后 EP=TP×DP=2");
-// 改 TP→1:DP 反推 2;EP = world÷PP 恒定不变(正确行为,非漏改)
+// 改 TP→1:DP/EP 保持不动
 fakeEl("f-tp").value = "1"; fakeEl("f-tp").dispatch("input");
-check(fakeEl("f-dp").value, 2, "TP→1 后 DP 反推 2");
-check(fakeEl("f-ep").value, 2, "EP 不变(TP×DP = world÷PP 恒定)");
-// 改卡数→16:DP 4,EP 跟随 4(修复点:此前 npus 监听不重推 EP)
+check(fakeEl("f-dp").value, 1, "TP→1 后 DP 不动(不反推)");
+check(fakeEl("f-ep").value, "", "TP→1 后 EP 不动(仍为空)");
+fakeEl("f-tp").value = "2"; fakeEl("f-tp").dispatch("input");
+// 改卡数→16:DP/EP/TP 保持不动
 fakeEl("f-num_npus").value = "16"; fakeEl("f-num_npus").dispatch("input");
-check(fakeEl("f-dp").value, 4, "卡数→16 后 DP 反推 4");
-check(fakeEl("f-ep").value, 4, "卡数→16 后 EP 跟随 TP×DP=4(修复点)");
-// 改设备→A3(die×2):world=32 → DP 8、EP 8(修复点:dev 监听)
+check(fakeEl("f-tp").value, 2, "卡数→16 后 TP 不动");
+check(fakeEl("f-dp").value, 1, "卡数→16 后 DP 不动(不反推)");
+check(fakeEl("f-ep").value, "", "卡数→16 后 EP 不动");
+// 改设备→A3(world×2):全部保持不动
 fakeEl("f-device_type").value = "A3"; fakeEl("f-device_type").dispatch("change");
-check(fakeEl("f-dp").value, 8, "设备→A3 后 DP 反推 8");
-check(fakeEl("f-ep").value, 8, "设备→A3 后 EP 跟随 8(修复点)");
-// 手动定制 EP 后不再联动(epCustomized 守卫)
-fakeEl("f-ep").value = "4"; fakeEl("f-ep").dispatch("input");
-check(app.state.epCustomized, true, "手动改 EP → epCustomized=true");
+check(fakeEl("f-tp").value, 2, "设备→A3 后 TP 不动");
+check(fakeEl("f-dp").value, 1, "设备→A3 后 DP 不动");
+// 恢复 8 卡/a2,DP=1 与 world=8÷2÷4=1 一致 → 引擎通过
 fakeEl("f-num_npus").value = "8"; fakeEl("f-num_npus").dispatch("input");
-check(fakeEl("f-ep").value, 4, "定制后改卡数 EP 不动(守卫生效)");
+fakeEl("f-device_type").value = "A2"; fakeEl("f-device_type").dispatch("change");
+evalOk("场景 4 收尾(DP1×TP2×PP4=8=world)");
+
+// ---- 场景 5:DP 显式且与卡数一致 → serving.dp 透传,引擎通过 ----
+console.log("场景 5:DP 显式=world÷TP÷PP → 透传通过");
+const eff5 = app.buildEffInput();
+check(eff5.serving.dp, 1, "buildEffInput 发 serving.dp=1");
+evalOk("DP 一致时引擎计算");
+
+// ---- 场景 6:DP 显式但不一致 → 引擎报错提醒 ----
+console.log("场景 6:8 卡 TP8 PP1 下设 DP=2(应 1)→ 报错提醒");
+fakeEl("f-num_npus").value = "8"; fakeEl("f-num_npus").dispatch("input");
+fakeEl("f-tp").value = "8"; fakeEl("f-tp").dispatch("input");
+fakeEl("f-pipeline_parallel_size").value = "1"; fakeEl("f-pipeline_parallel_size").dispatch("input");
+fakeEl("f-dp").value = "2"; fakeEl("f-dp").dispatch("input");
+evalError("DP 不一致引擎计算", "DP=2 与卡数不匹配");
+// 清空 DP → 回缺省推导,通过
+fakeEl("f-dp").value = ""; fakeEl("f-dp").dispatch("input");
+const eff6 = app.buildEffInput();
+check(eff6.serving.dp, undefined, "清空 DP → 不发 serving.dp");
+evalOk("清空 DP 后引擎计算(缺省 dp=world÷TP=1)");
+
+// ---- 场景 7:TP 不整除 world → 报错(原有校验,回归确认) ----
+console.log("场景 7:8 卡设 TP=3 → 报错(原有校验)");
+fakeEl("f-tp").value = "3"; fakeEl("f-tp").dispatch("input");
+evalError("TP 不整除引擎计算", "TP=3 does not divide world_size=8");
+fakeEl("f-tp").value = "8"; fakeEl("f-tp").dispatch("input");
+
+// ---- 场景 8:EP=0 → 无专家并行(按 TP 切分,发 ep=TP) ----
+console.log("场景 8:EP=0 → 无专家并行");
+fakeEl("f-ep").value = "0"; fakeEl("f-ep").dispatch("input");
+const eff8 = app.buildEffInput();
+check(eff8.serving.ep, 8, "EP=0 时 serving.ep=TP(按 TP 切分)");
+check(eff8.serving.enable_expert_parallel, false, "enable_expert_parallel=false(不发旗标)");
+evalOk("EP=0 引擎计算");
+
+// ---- 场景 9:导入显式 pp=1 → PP 字段写入 1(清残留),引擎通过 ----
+console.log("场景 9:残留 PP=4 后导入 pp:1 → PP 字段清为 1");
+fakeEl("f-pipeline_parallel_size").value = "4";
+app.applyData({ dp: 1, tp: 8, pp: 1, num_npus: 8 });
+check(fakeEl("f-pipeline_parallel_size").value, 1, "导入 pp:1 后 PP=1(原样回填)");
+evalOk("场景 9 引擎计算");
+
+// ---- 场景 10:仅导入 num_npus → 不反推 DP(字段保持) ----
+console.log("场景 10:仅导入 num_npus=8 → DP/TP 保持不动");
+const tpBefore = fakeEl("f-tp").value, dpBefore = fakeEl("f-dp").value;
+app.applyData({ num_npus: 8 });
+check(fakeEl("f-tp").value, tpBefore, "仅改卡数 → TP 不动");
+check(fakeEl("f-dp").value, dpBefore, "仅改卡数 → DP 不动(不反推)");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

@@ -14,7 +14,6 @@
     result: null,
     error: null,
     profiling: null,      // 壳转发的 Profiling 摘要(不含 CSV)
-    epCustomized: false,  // EP 是否被用户手动改过(未改则跟随 TP)
   };
 
   // ---------- 表单字段定义 ----------
@@ -28,7 +27,7 @@
   const SERVING_FIELDS = [
     { key: "tp", label: "TP", type: "number", min: 1, step: 1, derived: "derivedWorld" },
     { key: "ep", label: "EP", type: "number", min: 0, step: 1, optional: "空=TP×DP;0=无专家并行" },
-    { key: "dp", label: "DP", type: "number", min: 1, step: 1, optional: "× TP × PP = world" },
+    { key: "dp", label: "DP", type: "number", min: 1, step: 1, optional: "空=world÷TP÷PP;×TP×PP=world" },
     { key: "pipeline_parallel_size", label: "PP", type: "number", min: 1, step: 1, optional: "空=1" },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1, optional: "空=按 config/seq 回退" },
     { key: "max_num_seqs", label: "max_num_seqs", type: "number", step: 1, optional: "空=defaults(128)" },
@@ -94,39 +93,9 @@
       node.addEventListener("change", handler);
       if (f.type === "text" || f.type === "number") node.addEventListener("input", handler);
     }
-    // 并行字段联动:world(卡数×die)为锚——改 TP/PP → 反推 DP;改 DP → 反推 TP;卡数不变
-    const tpN = el("f-tp"), epN = el("f-ep"), dpN = el("f-dp"), ppN = el("f-pipeline_parallel_size"),
-          npusN = el("f-num_npus"), devN = el("f-device_type");
-    const num = (n) => { const v = Number(n.value); return Number.isFinite(v) && v > 0 ? Math.trunc(v) : null; };
-    const dies = () => (devN.value === "A3" ? 2 : 1);
-    const world = () => { const np = num(npusN); return np ? np * dies() : null; };
-    // world ÷ divisor:整除给精确值,否则置空
-    const div = (w, d) => (w && d && w % d === 0) ? String(w / d) : "";
-    // EP 跟随 TP×DP(空=引擎缺省口径,专家跨 TP×DP 组并行;world 不整除时留空交引擎 floor 推导)
-    const syncEp = () => {
-      if (state.epCustomized) return;
-      const w = world(), tp = num(tpN), pp = num(ppN) || 1;
-      const dp = (w && tp && w % (tp * pp) === 0) ? w / (tp * pp) : null;
-      epN.value = (tp && dp) ? String(tp * dp) : "";
-    };
-    // TP/PP/卡数/设备 变更 → DP 反推(world 不变)
-    const syncDpFromTp = () => {
-      const w = world(), tp = num(tpN), pp = num(ppN) || 1;
-      dpN.value = div(w, tp ? tp * pp : null);
-    };
-    // DP 变更 → TP 反推(world 不变)
-    const syncTpFromDp = () => {
-      const w = world(), dp = num(dpN), pp = num(ppN) || 1;
-      tpN.value = div(w, dp ? dp * pp : null);
-      syncEp();
-    };
-    epN.addEventListener("input", () => { state.epCustomized = true; });
-    tpN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
-    dpN.addEventListener("input", syncTpFromDp);
-    ppN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
-    // 卡数/设备变更会改 world → DP 与 EP(TP×DP) 都要重推(仅改 TP/DP 时 EP=world÷PP 恒定)
-    npusN.addEventListener("input", () => { syncEp(); syncDpFromTp(); });
-    devN.addEventListener("change", () => { syncEp(); syncDpFromTp(); });
+    // 并行字段(TP/DP/EP/PP)相互独立、不做自动调整:改任何字段只触发重算;
+    // 与卡数/彼此不自洽时由引擎校验报错(错误条提醒)。空值走引擎缺省:
+    // TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP。
   }
 
   // ---------- 模型家族 → 模型 级联 ----------
@@ -198,23 +167,8 @@
       const v = serving[f.key];
       node.value = (v !== undefined && v !== null) ? v : "";
     }
-    // 并行字段初值:PP 默认 1、DP 按卡数反推、EP 跟随 TP×DP
-    state.epCustomized = false;
-    if (!el("f-pipeline_parallel_size").value) el("f-pipeline_parallel_size").value = "1";
-    {
-      const npus = Number(el("f-num_npus").value);
-      const tp = Number(el("f-tp").value);
-      const pp = Number(el("f-pipeline_parallel_size").value) || 1;
-      const dies = el("f-device_type").value === "A3" ? 2 : 1;
-      if (npus > 0 && tp > 0) {
-        const world = npus * dies;
-        el("f-dp").value = (world % (tp * pp) === 0) ? String(world / (tp * pp)) : "";
-      } else {
-        el("f-dp").value = "";
-      }
-      const dp = Number(el("f-dp").value);
-      el("f-ep").value = (dp > 0 && tp > 0) ? String(tp * dp) : "";
-    }
+    // 并行字段只填模型参考默认(models.js 的 serving 不含 dp/ep/pp);三者留空 =
+    // 引擎缺省(DP=world÷TP÷PP、EP=TP×DP、PP=1),不预填派生值
     for (const f of ADV_FIELDS) el("f-" + f.key).value = "";
   }
 
@@ -230,8 +184,8 @@
     const base = (m && m.defaults) || {};
     const baseServing = base.serving || {};
     const serving = Object.assign({}, baseServing);
-    // 数值字段:非空覆盖,空=删键(走引擎回退链)
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "pipeline_parallel_size"]) {
+    // 数值字段:非空覆盖,空=删键(走引擎回退链);dp 空时引擎按 world÷TP÷PP 推导
+    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "pipeline_parallel_size", "dp"]) {
       const v = numFromForm(k);
       if (v !== null) serving[k] = v;
       else delete serving[k];
@@ -429,23 +383,13 @@
     return false;
   }
 
-  // 当前设备 die 数(A3=2)与从卡数反推 DP(applyData 用)
+  // 当前设备 die 数(A3=2),applyData 由 dp×tp×pp 反推卡数时用
   function diesNow() { return el("f-device_type").value === "A3" ? 2 : 1; }
-  function syncDpFromCards() {
-    const npus = Number(el("f-num_npus").value);
-    const tp = Number(el("f-tp").value);
-    const pp = Number(el("f-pipeline_parallel_size").value) || 1;
-    if (npus > 0 && tp > 0) {
-      const world = npus * diesNow();
-      el("f-dp").value = (world % (tp * pp) === 0) ? String(world / (tp * pp)) : "";
-    } else {
-      el("f-dp").value = "";
-    }
-  }
 
   /** 外部数据预填(壳 postMessage 与查询层 apply 共用):
    *  按 Profiling 摘要 + 显式参数填充表单并重算。返回模型是否命中内置库。
-   *  支持:modelId/model、dp+tp(卡数=dp×tp)、num_npus、quantization、device_type、
+   *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
+   *  支持:modelId/model、dp+tp(卡数=dp×tp×pp)、num_npus、pp、ep、quantization、device_type、
    *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
    *  gpu_memory_utilization、num_speculative_tokens。 */
   function applyData(data) {
@@ -468,17 +412,19 @@
     if (state.profiling.modelId) modelHit = selectByName(state.profiling.modelId);
     const tp = Number(data.tp);
     const dp = Number(data.dp);
-    const ppSz = Number(data.pipeline_parallel_size || data.pp) > 1
-      ? Math.trunc(Number(data.pipeline_parallel_size || data.pp)) : 1;
+    const ppRaw = data.pipeline_parallel_size != null ? data.pipeline_parallel_size : data.pp;
+    const ppSz = Number(ppRaw) > 1 ? Math.trunc(Number(ppRaw)) : 1;
     if (tp > 0) el("f-tp").value = String(Math.trunc(tp));
-    if (ppSz > 1) el("f-pipeline_parallel_size").value = String(ppSz);
+    // PP 原样回填(显式 1 也写入,清掉残留的非 1 值);未携带则保持现状
+    if (ppRaw != null && Number(ppRaw) >= 1) {
+      el("f-pipeline_parallel_size").value = String(Math.trunc(Number(ppRaw)));
+    }
     if (dp > 0 && tp > 0) {
       // 外部 dp/tp/pp 三元组:卡数 = dp×tp×pp ÷ die(唯一改卡数的入口)
       el("f-num_npus").value = String(Math.trunc(dp) * Math.trunc(tp) * ppSz / diesNow());
       el("f-dp").value = String(Math.trunc(dp));
     } else if (Number(data.num_npus) > 0) {
       el("f-num_npus").value = String(Math.trunc(Number(data.num_npus)));
-      syncDpFromCards();
     }
     if (data.quantization && QUANT_OPTIONS.includes(String(data.quantization))) {
       el("f-quantization").value = String(data.quantization);
@@ -500,21 +446,11 @@
     if (Array.isArray(data.pp_layer_partition) && data.pp_layer_partition.length) {
       el("f-pp_layer_partition").value = data.pp_layer_partition.join(",");
     }
-    // EP 重算:外部数据加载复位跟随状态(程序化设值不触发 input 联动,须手动同步)。
-    // 导入数据须自洽:ep 不整除 dp×tp 时(违反 vLLM EP≤TP 语义)回退跟随 TP,
-    // 避免脏 ep 直接打进引擎触发 "EP=x 必须整除 DP×TP" 报错。
-    state.epCustomized = false;
-    const epData = Number(data.ep);
-    const dpTp = (dp > 0 && tp > 0) ? Math.trunc(dp) * Math.trunc(tp) : null;
-    const epValid = Number.isFinite(epData) && epData > 0
-      && (dpTp === null || dpTp % Math.trunc(epData) === 0);
-    if (epValid) {
-      el("f-ep").value = String(Math.trunc(epData));
-      state.epCustomized = true;
-    } else {
-      // 无有效 ep:跟随 TP×DP(与表单缺省口径一致)
-      const tpE = Number(el("f-tp").value), dpE = Number(el("f-dp").value);
-      el("f-ep").value = (tpE > 0 && dpE > 0) ? String(Math.trunc(tpE) * Math.trunc(dpE)) : "";
+    // EP 原样回填:携带 ep(含 0=无专家并行)即写入,不派生、不静默纠错;
+    // 与 DP×TP 不自洽时由引擎报 "EP=x 必须整除 DP×TP" 提醒(与表单口径一致)
+    if (data.ep !== undefined && data.ep !== null && data.ep !== ""
+        && Number.isFinite(Number(data.ep)) && Number(data.ep) >= 0) {
+      el("f-ep").value = String(Math.trunc(Number(data.ep)));
     }
     updateDerived();
     scheduleRecompute();

@@ -26,6 +26,7 @@
   - config 均为官方 ModelScope 拉取并离线内置(`tools/model_configs/`);Kimi 系列的 mla override 与 Qwen3.8/MiniMax 参数量由工具级扩展补齐(结构可推导,见 build_presets.py 注释);kvcache.ai 有但引擎不兼容的架构(Kimi-K3/GLM-5.3 KDA、MiniMax-M3 MSA、Gemma/Cohere-A/MiMo 混合 SWA 等)未收录
 - **量化格式**:下拉选择 bf16 / w8a8 / w4a8 / fp8,与模型解耦
 - 选完模型自动填入参考部署默认(设备/卡数/长度/TP/launch 参数/MTP/c8 开关),**改任意参数即重算**
+- **并行字段(TP/DP/EP/PP)相互独立、无自动联动**:改任何一个(含卡数/设备)都不反推其它字段;值与卡数或彼此不自洽时计算报错提醒——TP 须整除 world_size、PP 须整除 world÷TP、DP×TP×PP 须等于 world_size、EP 须整除 DP×TP。空值走引擎缺省:TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP;EP=0 表示无专家并行(专家按 TP 切分)。导入数据(Profiling/查询层)同样原样回填、不派生不纠错
 - **自定义模型**:展开「自定义模型 config.json」,粘贴或上传任意 HF config.json(覆盖所选模型结构)
 - **并行组合对比**:勾选 TP 候选(自动取 world_size 因子,A3 双 die 自动 ×2),逐组合全链路评估
 - 主题:嵌入平台时跟随壳的深浅切换(iframe `?theme=` + `pae-theme` 消息),独立打开跟随系统(`data-theme="auto"`),页内不提供切换

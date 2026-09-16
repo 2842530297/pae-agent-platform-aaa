@@ -26,9 +26,10 @@
   function buildMd(input) {
     const s = input.serving || {};
     const tp = Math.trunc(s.tp || 1);
-    let dp = null;
+    // 表单显式 DP 优先(引擎已校验与卡数一致);空则按 world÷TP÷PP 推导
+    let dp = Math.trunc(s.dp || 0) > 0 ? Math.trunc(s.dp) : null;
     const ppPre = Math.trunc(s.pipeline_parallel_size || 1);
-    try {
+    if (dp === null) try {
       const world = KVC.device.resolveWorldSize(Math.trunc(input.num_npus || 0), input.device_type).world_size;
       if (world % (tp * ppPre) === 0) dp = Math.floor(world / (tp * ppPre));
     } catch (e) { /* num_npus 无效时省略 DP */ }

@@ -90,8 +90,12 @@ function () {
    *      异常偏长的 Prefill 把其余大 shape chunk 改成 Decode。
    *  25 = 投机规则覆盖所有模型（Qwen GDN+FFN / GLM A2 / MiniMax 与 35B/A3/hc
    *      同一口径：主 ArgMax 后至下一步 ArgMax 为一步，不得并入前后 chunk 层数）。
-   *  26 = 模型库加入 Qwen3.6-27B（16×(LA×3+FA×1)=64 层 Dense，与 3.5-27B 同结构）。 */
-  var ENGINE_VER = 26;
+   *  26 = 模型库加入 Qwen3.6-27B（16×(LA×3+FA×1)=64 层 Dense，与 3.5-27B 同结构）。
+   *  27 = Qwen3.6-27B 与 3.5 同一套投机规则；chunk 前/后缀符合结构即可大胆标模型
+   *      （对窗残层最多剥 16，不再卡在 6 层导致 64+MTP 未识别）。
+   *  28 = 主链完整 FFN 后再见 GemmaRmsNorm（ArgMax 尚未到）视为投机起；连续 Gemma
+   *      并入同一注意窗（单独 Gemma 窗 + Gemma+MatMulV3 窗不再拆成层）。 */
+  var ENGINE_VER = 28;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -251,11 +255,19 @@ function () {
     // 未打 spec 时：Qwen GQA/GDN 对窗、DeepSeek SWA、GLM DSA 草稿
     if (u.w0 && u.w0.fa && u.w1 && (u.w1.moe || u.w1.ffn || u.kind === 'pair')) return true;
     if (u.w0 && u.w0.la && u.w1) return true;
+    if (u.kind === 'single' && u.w0 && u.w0.role === 'attn') return true;
     return !!(u.w0 && (u.w0.sa || u.w0.dsa) && u.w1);
+  }
+  function leftoverOk(xs, extra, maxBold, maxExtra, bold) {
+    if (!xs.length) return true;
+    if (xs.every(looksLikeSpecExtra)) return true;
+    if (bold && extra <= maxBold) return true; // 无形态时最多剥 6 层（防 47 对+1 单误贴 35B）
+    // 有结构的模型：残层仍是对窗（投机未打 spec 时常如此）→ 前/后缀吻合即可大胆标
+    return !!(bold && extra <= maxExtra && xs.every(function (u) { return u && u.kind === 'pair'; }));
   }
   function matchMtpStrip(units, models, ffnForm, opts) {
     var maxExtra = 16;
-    var maxBold = 6; // 无投机形态时最多按前缀剥这么多层
+    var maxBold = 6; // 无投机形态、且残层不是整齐对窗时最多按前缀剥这么多层
     var best = null;
     for (var i = 0; i < models.length; i++) {
       var m = models[i];
@@ -267,16 +279,20 @@ function () {
       var bold = hasStructGate(m);
       var head = units.slice(0, m.layers);
       var suf = units.slice(m.layers);
-      if (formMatches(m, head) && (suf.every(looksLikeSpecExtra) || (bold && extra <= maxBold))) {
+      if (formMatches(m, head) && leftoverOk(suf, extra, maxBold, maxExtra, bold)) {
         var recT = { model: m, layers: m.layers, skipTail: extra };
-        if (!best || extra < best.extra) best = { extra: extra, rec: recT };
+        if (!best || extra < best.extra || (extra === best.extra && m.layers > best.rec.layers)) {
+          best = { extra: extra, rec: recT };
+        }
         continue;
       }
       var pre = units.slice(0, extra);
       var rest = units.slice(extra);
-      if (formMatches(m, rest) && (pre.every(looksLikeSpecExtra) || (bold && extra <= maxBold))) {
+      if (formMatches(m, rest) && leftoverOk(pre, extra, maxBold, maxExtra, bold)) {
         var recH = { model: m, layers: m.layers, skipHead: extra };
-        if (!best || extra < best.extra) best = { extra: extra, rec: recH };
+        if (!best || extra < best.extra || (extra === best.extra && m.layers > best.rec.layers)) {
+          best = { extra: extra, rec: recH };
+        }
       }
     }
     return best ? best.rec : null;

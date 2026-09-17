@@ -184,7 +184,7 @@
      * Prefill / Decode：算子名证据（ChunkGatedDeltaRule vs RecurrentGatedDeltaRule）
      *   优先；Decode 的前处理+主模型+后处理耗时明显小于 Prefill → 时长兜底。
      * GQA 证据（Prefill/Decode 相同）：注意模块内 FusedInferAttentionScore。
-     * Qwen 投机推理（MTP，27B/35B/122B/397B 同一规则）：主模型 ArgMax 之后 n 步。
+     * Qwen 投机推理（MTP，3.5-27B/3.6-27B/35B/122B/397B 同一规则）：主模型 ArgMax 之后 n 步。
      * 一步 = GemmaRmsNorm 起 → ArgMaxV2 止（步内可有多个 Gemma）；35B 草稿常见
      * GQA+MoE，27B 草稿常见 GDN+FFN。seg 打 spec/specStep，不计主模型层数。 */
     {

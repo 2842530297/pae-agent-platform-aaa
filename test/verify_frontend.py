@@ -148,6 +148,7 @@ def main() -> None:
         assert "dropLog" in standalone.text
         assert "dropPlot" in standalone.text
         assert "dropStats" in standalone.text
+        assert "simPrecision" in standalone.text
         assert "PD混部" in standalone.text
         assert "PD分离" in standalone.text
         assert "p_p_dp" in standalone.text
@@ -165,6 +166,7 @@ def main() -> None:
             "kv-calculator",
             "vllm-scheduler",
             "profiling",
+            "devicePhases",
             "请先新建并选择数据组",
             "意见收集是运维数据",
         )
@@ -173,7 +175,9 @@ def main() -> None:
         _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "vllm-scheduler", "#workload-analysis")
         _ok(client.get("/skills/profiling-query/SKILL.md"), "/skills/profiling-query/SKILL.md", "get_hot_ops")
         _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory")
-        _ok(client.get("/skills/vllm-scheduler/SKILL.md"), "/skills/vllm-scheduler/SKILL.md", "simulate_scheduler")
+        _ok(client.get("/skills/vllm-scheduler/SKILL.md"), "/skills/vllm-scheduler/SKILL.md", "simulate_scheduler", "pd_mixed.md", "pd_disagg.md")
+        _ok(client.get("/skills/vllm-scheduler/references/pd_mixed.md"), "/skills/vllm-scheduler/references/pd_mixed.md", "max-num-seqs", "leftover")
+        _ok(client.get("/skills/vllm-scheduler/references/pd_disagg.md"), "/skills/vllm-scheduler/references/pd_disagg.md", "kv_producer", "kv_consumer")
 
         old = client.get("/profiling-ai/?embed=1&theme=light", follow_redirects=False)
         assert old.status_code == 307, f"/profiling-ai/ -> {old.status_code} {old.text[:200]}"

@@ -20,3 +20,5 @@ description: "查询浏览器本地已导入的昇腾 Profiling：热算子、�
 ## 其它 Skill
 
 用户若问显存 / KV Cache：`activate_skill` id = `kv-calculator`，再用 `estimate_memory`。不要编造显存数字。
+
+用户若问改 mnbt / mns 之后的 TTFT / TPOT：`activate_skill` id = `vllm-scheduler`，时延只引用 `simulate_scheduler`。本组同时挂了 Profiling 时，用本 Skill 解释算子，不要用算子表代替调度 metrics。

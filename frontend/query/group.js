@@ -300,12 +300,22 @@ function (root) {
       var name = sch[slot];
       if (name) members[slot] = name;
     });
+    var pdMode = sch.pdMode === 'disagg' ? 'disagg' : 'colocated';
+    var hasProfiling = !!rec.members.profiling;
+    var hasPlot = !!sch.plot;
     return {
       group_id: rec.id,
       group_name: rec.name,
       ready: true,
       members: members,
-      missing: missing
+      missing: missing,
+      precision: {
+        tier: hasPlot && hasProfiling ? 'hybrid' : (hasPlot ? 'scheduler' : 'none'),
+        pdMode: pdMode,
+        hasProfiling: hasProfiling,
+        hasPlot: hasPlot,
+        deviceTable: false
+      }
     };
   }
 

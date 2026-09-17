@@ -44,6 +44,8 @@ group.create('组A').then(function (a) {
         ok(snapA.members.plot === 'a.html', 'A snapshot has A plot name');
         ok(snapA.members.plot !== 'b.html', 'A snapshot does not include B plot');
         ok(snapA.members.profiling === 'ds-a', 'A profiling pointer');
+        ok(snapA.precision && snapA.precision.tier === 'hybrid', 'A hybrid when plot+profiling');
+        ok(snapA.precision.deviceTable === false, 'device table not yet wired');
         return store.kvGet(group.schedKey(group.activeId(), 'plot'));
       })
       .then(function (plot) {

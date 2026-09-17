@@ -2944,6 +2944,23 @@ sec('query: overview / hot_ops / compare_chunks', function () {
   eq(ov.form, 'run', 'overview form');
   eq(ov.model, 'DeepSeek-V4-Flash', 'overview model');
   eq(ov.chunks, 3, 'overview chunks');
+  ok(ov.phases && ov.phases.nPrefill === 0 && ov.phases.nDecode === 0, 'fixture chunks 无相位 → phases 计数 0');
+  var timed = query.get_phase_timings({}, {
+    rec: {
+      form: 'whole', name: 'ph',
+      passes: [
+        { k: 1, sampling: false, phase: 'prefill', d: 20000 },
+        { k: 2, sampling: false, phase: 'decode', d: 4000 },
+        { k: 3, sampling: false, phase: 'decode', d: 6000 },
+        { k: 4, sampling: true, phase: 'decode', d: 1000 }
+      ]
+    }
+  });
+  eq(timed.nPrefill, 1, 'phase timings prefill count');
+  eq(timed.nDecode, 2, 'phase timings decode count ignores sampling');
+  eq(timed.prefill.meanUs, 20000, 'prefill mean');
+  eq(timed.decode.meanUs, 5000, 'decode mean of 4k+6k');
+  ok(timed.mixedPrefillMayIncludeDecode, 'prefill may include mixed decode');
   ok(globalThis.PA && globalThis.PA.profiling === query, 'PA.profiling 别名');
   ok(!!ov.currentScope, 'overview scope label');
   var none = query.get_overview({}, {});

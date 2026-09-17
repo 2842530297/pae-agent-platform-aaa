@@ -83,6 +83,7 @@
     document.querySelectorAll('input[name="pdMode"]').forEach(r => { r.checked = r.value === next; });
     if (!disagg) copyParPtoD();
     if (changed && !(opts && opts.silent)) scheduleSim(0);
+    renderPrecision();
   }
 
   // =====================================================================
@@ -524,6 +525,7 @@
 
   function renderAll() {
     if (!S.sim) return;
+    renderPrecision();
     renderCards();
     renderBanner();
     renderGantt();
@@ -531,6 +533,80 @@
     renderTokens();
     renderKv();
     renderHists();
+  }
+
+  function groupMeta() {
+    try {
+      var g = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.group;
+      if (g && typeof g.snapshotMeta === 'function') return g.snapshotMeta();
+    } catch (e) { /* 独立打开 */ }
+    return null;
+  }
+  function devicePhases() {
+    try {
+      var bus = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.query;
+      var api = bus && typeof bus.get === 'function' ? bus.get('profiling') : null;
+      if (api && typeof api.get_phase_timings === 'function') {
+        var ph = api.get_phase_timings();
+        if (ph && !ph.error) return ph;
+      }
+    } catch (e) { /* 独立打开或尚未挂 Profiling */ }
+    return null;
+  }
+  function simPrecision() {
+    var meta = groupMeta();
+    var hasProfiling = !!(meta && meta.members && meta.members.profiling);
+    var hasPlot = !!S.ds;
+    var pdMode = S.pdMode === 'disagg' ? 'disagg' : 'colocated';
+    var tier = hasPlot && hasProfiling ? 'hybrid' : (hasPlot ? 'scheduler' : 'none');
+    var phases = hasProfiling ? devicePhases() : null;
+    return {
+      tier: tier,
+      pdMode: pdMode,
+      hasProfiling: hasProfiling,
+      hasPlot: hasPlot,
+      deviceTable: false,
+      devicePhases: phases
+    };
+  }
+  function fmtPhaseMs(p) {
+    if (!p || p.meanUs == null) return '—';
+    if (p.meanUs >= 1e6) return (p.meanUs / 1e6).toFixed(2) + 's';
+    if (p.meanUs >= 1e3) return (p.meanUs / 1e3).toFixed(1) + 'ms';
+    return Math.round(p.meanUs) + 'µs';
+  }
+  function renderPrecision() {
+    var el = $('simPrecision');
+    if (!el) return;
+    var p = simPrecision();
+    var pd = p.pdMode === 'disagg' ? 'PD分离' : 'PD混部';
+    el.className = p.tier === 'hybrid' ? 'hy' : '';
+    var ph = p.devicePhases;
+    var phLine = '';
+    if (ph && (ph.nPrefill || ph.nDecode)) {
+      phLine = ' 负载分析：Prefill ×' + ph.nPrefill + ' 均 ' + fmtPhaseMs(ph.prefill)
+        + ' · Decode ×' + ph.nDecode + ' 均 ' + fmtPhaseMs(ph.decode)
+        + (ph.mixedPrefillMayIncludeDecode ? '（Prefill 标签可能含混跑 decode）' : '') + '。';
+    }
+    if (p.tier === 'none') {
+      el.innerHTML = '<b>' + pd + '</b> · 未挂载请求分布图，无法仿真 TTFT/TPOT。请在工作台挂 aisbench 分布图。';
+      return;
+    }
+    if (p.pdMode === 'disagg') {
+      el.innerHTML = '<b>' + pd + '</b> · 引擎仍按混部统一调度计算 TTFT/TPOT，分离两侧不抢同一份 mnbt。'
+        + (p.hasProfiling
+          ? ' 已挂 Profiling：右侧助手可结合算子分析 P/D，但不要把混部 leftover 套到 decode 节点。' + phLine
+          : ' 未挂 Profiling：助手按分离策略讲方向，数字不是分侧压测绝对值。');
+      return;
+    }
+    if (p.tier === 'hybrid') {
+      el.innerHTML = '<b>' + pd + '</b> · 调度仿真 + 本组 Profiling。指标卡随 mnbt/mns 变化。'
+        + phLine
+        + ' 逐步 <code>T(n_pre, n_dec)</code> 尚未接入，TTFT/TPOT 仍是调度模型，不是 NPU 逐步锚。';
+      return;
+    }
+    el.innerHTML = '<b>' + pd + '</b> · 调度仿真（无 Profiling）。改 mnbt/mns 看排队与 TTFT/TPOT 方向；'
+      + '要结合 Prefill/Decode 算子耗时，请在工作台同组挂载 Profiling。';
   }
 
   // =====================================================================
@@ -1428,6 +1504,7 @@
     if (charts) charts.classList.toggle('is-waiting', !!on);
     const empty = $('schedEmpty');
     if (empty) empty.hidden = !on;
+    renderPrecision();
   }
 
   function slotKey(slot) {
@@ -1672,6 +1749,7 @@
       hasLog: !!(S.logFound.mixed || S.logFound.P || S.logFound.D || S.logBase),
       hasObsStats: !!S.obsStats,
       pdMode: S.pdMode,
+      precision: simPrecision(),
       mounted: {
         log: !!S.logFound.mixed,
         logP: !!S.logFound.P,
@@ -1688,7 +1766,7 @@
   function applyParams(over) {
     over = over || {};
     if (!S.ds) {
-      return { error: "当前数据组未挂载请求分布图", ready: false, mounted: { log: !!S.logBase, plot: false, stats: !!S.obsStats } };
+      return { error: "当前数据组未挂载请求分布图", ready: false, precision: simPrecision(), mounted: { log: !!S.logBase, plot: false, stats: !!S.obsStats } };
     }
     if (over.mnbt != null || over.max_num_batched_tokens != null) {
       setPair('p_mnbt', 'p_mnbt_r', over.mnbt != null ? over.mnbt : over.max_num_batched_tokens);

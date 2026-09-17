@@ -16,7 +16,7 @@ const SYSTEM =
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
-  '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。' +
+  '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。';
 
@@ -162,6 +162,7 @@ function slimOv(ov) {
     currentScope: ov.currentScope, selection: ov.selection,
     warnings: (ov.warnings || []).slice(0, 4),
     rangeN: Array.isArray(ranges) ? ranges.length : 0,
+    phases: ov.phases || null,
   };
 }
 
@@ -183,11 +184,24 @@ function buildSnapshot() {
     group_name: meta.group_name,
     members: meta.members || {},
     missing: meta.missing || [],
+    precision: meta.precision || null,
   };
   const api = queryApi();
   if (api && meta.members && meta.members.profiling) {
     const ov = slimOv(api.get_overview({}));
     snap.overview = ov;
+    if (typeof api.get_phase_timings === 'function') {
+      const ph = api.get_phase_timings({});
+      if (ph && !ph.error) {
+        snap.devicePhases = {
+          nPrefill: ph.nPrefill, nDecode: ph.nDecode,
+          prefillMean: ph.prefill && ph.prefill.mean,
+          decodeMean: ph.decode && ph.decode.mean,
+          mixedPrefillMayIncludeDecode: !!ph.mixedPrefillMayIncludeDecode,
+          note: ph.note
+        };
+      }
+    }
     snap.modules = slimMod(api.get_module_breakdown({}));
     snap.hotOps = slimHot(api.get_hot_ops({ topN: SNAP_HOT }));
     snap.hotOpsFile = slimHot(api.get_hot_ops({ topN: SNAP_HOT, scope: 'file' }));
@@ -290,7 +304,7 @@ function systemWithSnap(snap) {
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
-  if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。';
+  if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，按 precision.pdMode 读 pd_mixed.md 或 pd_disagg.md，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。hybrid 时可再激活 profiling-query。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
   if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍三项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
@@ -435,7 +449,7 @@ function makeTools() {
   const sched = [
     tool({
       name: 'get_scheduler_context',
-      description: '读取调度仿真页当前状态：数据集、服务化参数、最近一次仿真指标。不算新的 what-if。',
+      description: '读取调度仿真页当前状态：数据集、pdMode、precision、服务化参数、最近一次仿真指标。不算新的 what-if。',
       parameters: z.object({}),
       execute: async () => {
         const miss = groupGuard();
@@ -448,7 +462,7 @@ function makeTools() {
     }),
     tool({
       name: 'simulate_scheduler',
-      description: '用页面同一套本地引擎做调度 what-if。可覆盖 mnbt / mns / KV / 到达模式。失败则返回 error，不要编造 TTFT/TPOT。',
+      description: '用页面同一套本地引擎做调度 what-if。可覆盖 mnbt / mns / KV / 到达模式。返回含 precision。失败则返回 error，不要编造 TTFT/TPOT。',
       parameters: z.object({
         mnbt: z.number().int().positive().optional().nullable(),
         max_num_batched_tokens: z.number().int().positive().optional().nullable(),

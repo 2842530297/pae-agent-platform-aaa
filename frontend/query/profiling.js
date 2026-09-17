@@ -113,12 +113,89 @@ function () {
     return { totalUs: total, total: us(total), items: out };
   }
 
+  function meanOf(a) {
+    if (!a.length) return null;
+    var s = 0;
+    for (var i = 0; i < a.length; i++) s += a[i];
+    return s / a.length;
+  }
+  function medianOf(a) {
+    if (!a.length) return null;
+    var b = a.slice().sort(function (x, y) { return x - y; });
+    var m = Math.floor(b.length / 2);
+    return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2;
+  }
+  function aggPhase(usList) {
+    var total = 0;
+    for (var i = 0; i < usList.length; i++) total += usList[i];
+    return {
+      n: usList.length,
+      totalUs: usList.length ? Math.round(total) : 0,
+      meanUs: usList.length ? Math.round(meanOf(usList)) : null,
+      medianUs: usList.length ? Math.round(medianOf(usList)) : null,
+      mean: usList.length ? us(meanOf(usList)) : null,
+      median: usList.length ? us(medianOf(usList)) : null
+    };
+  }
+
+  /** Prefill/Decode chunk 耗时（负载分析相位）。混部 Prefill 标签可能含 decode 算子。 */
+  function get_phase_timings(args, stIn) {
+    var st = stateOf(stIn);
+    var miss = needRec(st);
+    if (miss) return miss;
+    var rec = st.rec;
+    var items = [];
+    if (rec.passes && rec.passes.length) {
+      rec.passes.forEach(function (p) {
+        if (p.sampling) return;
+        items.push({ k: p.k, phase: p.phase || null, us: p.d > 0 ? p.d : null });
+      });
+    } else if (st.profile && st.profile.chunks && st.profile.chunks.length) {
+      st.profile.chunks.forEach(function (ck) {
+        var tot = 0, has = false;
+        Object.keys(ck.modUs || {}).forEach(function (k) {
+          if (ck.modUs[k] > 0) { tot += ck.modUs[k]; has = true; }
+        });
+        items.push({ k: ck.k, phase: ck.phase || null, us: has ? tot : null });
+      });
+    } else if (rec.form === 'run' && rec.stages && rec.stages[0] && rec.stages[0].passPhases) {
+      rec.stages[0].passPhases.forEach(function (ph, i) {
+        items.push({ k: i + 1, phase: ph || null, us: null });
+      });
+    }
+    var pre = [], dec = [], nUnlabeled = 0, nNoDur = 0;
+    items.forEach(function (it) {
+      if (it.phase !== 'prefill' && it.phase !== 'decode') { nUnlabeled++; return; }
+      if (!(it.us > 0)) { nNoDur++; return; }
+      if (it.phase === 'prefill') pre.push(it.us);
+      else dec.push(it.us);
+    });
+    var nPrefill = 0, nDecode = 0;
+    items.forEach(function (it) {
+      if (it.phase === 'prefill') nPrefill++;
+      else if (it.phase === 'decode') nDecode++;
+    });
+    return {
+      nPrefill: nPrefill,
+      nDecode: nDecode,
+      nUnlabeled: nUnlabeled,
+      nNoDuration: nNoDur,
+      prefill: aggPhase(pre),
+      decode: aggPhase(dec),
+      mixedPrefillMayIncludeDecode: nPrefill > 0,
+      note: nPrefill
+        ? 'Prefill 相位在混部可能含同行 decode（负载分析 Prefill 优先），不要当成纯 prefill 步时。'
+        : (nDecode ? '仅识别到 Decode 相位。' : '未识别 Prefill/Decode 相位。')
+    };
+  }
+
   function get_overview(args, stIn) {
     var st = stateOf(stIn);
     var miss = needRec(st);
     if (miss) return miss;
     var rec = st.rec;
     var s = rec.summary || {};
+    var phases = get_phase_timings(args, st);
     return clip({
       name: rec.name || null,
       form: rec.form,
@@ -127,6 +204,13 @@ function () {
       layers: rec.layers || 0,
       stages: s.nStage || (rec.stages ? rec.stages.length : 0),
       chunks: s.chunkN || 0,
+      phases: phases && !phases.error ? {
+        nPrefill: phases.nPrefill,
+        nDecode: phases.nDecode,
+        prefillMean: phases.prefill && phases.prefill.mean,
+        decodeMean: phases.decode && phases.decode.mean,
+        mixedPrefillMayIncludeDecode: !!phases.mixedPrefillMayIncludeDecode
+      } : null,
       ranges: rec.ranges || [],
       warnings: (rec.warnings || []).slice(0, 8),
       currentScope: st.label || '',
@@ -342,6 +426,7 @@ function () {
   function withState(st) {
     return {
       get_overview: function (a) { return get_overview(a, st); },
+      get_phase_timings: function (a) { return get_phase_timings(a, st); },
       get_module_breakdown: function (a) { return get_module_breakdown(a, st); },
       get_hot_ops: function (a) { return get_hot_ops(a, st); },
       search_ops: function (a) { return search_ops(a, st); },
@@ -353,6 +438,7 @@ function () {
     bind: bind,
     withState: withState,
     get_overview: get_overview,
+    get_phase_timings: get_phase_timings,
     get_module_breakdown: get_module_breakdown,
     get_hot_ops: get_hot_ops,
     search_ops: search_ops,

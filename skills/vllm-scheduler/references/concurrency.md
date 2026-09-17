@@ -101,8 +101,7 @@ WAITING——mns 的真实作用是排队/时延/吞吐，而不是让客户端�
 
 ## 局限（平台简化项）
 
-- **P/D 分离部署**（真实 glm5.1 环境：prefill 实例 TP8×PP4×2 节点 + decode 实例
-  dp8×tp4，各自有独立的 max_num_seqs）未建模——平台是单一统一调度引擎视角，
-  mns 映射到"该引擎"的 RUNNING 上限；PD 场景下应分别对 prefill/decode 实例解读。
+- **P/D 分离部署**未按两套引擎建模——`simulate_scheduler` 仍是混部统一调度。
+  策略与降级口径见 `references/pd_disagg.md`；混部 leftover 语义见 `references/pd_mixed.md`。
 - **rate 模式**为纯开环速率驱动，不叠加 batch_size 在途上限（aisbench 允许
   request_rate + batch_size 同时生效）；需要模拟该组合时用 closed 模式。

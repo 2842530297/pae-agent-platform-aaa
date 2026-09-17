@@ -72,7 +72,7 @@ body {
   font:13px/1.5 var(--sans);
 }
 #pae-shell {
-  display:flex; gap:18px;
+  display:flex; gap:28px;
   padding:18px 20px;
   height:100%;
   min-height:100vh;
@@ -90,7 +90,7 @@ body {
   overflow-x:hidden; overflow-y:auto;
   transition: width .22s ease, flex-basis .22s ease, padding .22s ease, opacity .18s ease, border-width .22s ease, margin .22s ease;
 }
-html.nav-collapsed #pae-shell { gap:10px; }
+html.nav-collapsed #pae-shell { gap:16px; }
 html.nav-collapsed #pae-nav {
   flex-basis:0; width:0; padding:0; margin:0; border-width:0;
   opacity:0; overflow:hidden; pointer-events:none;
@@ -461,9 +461,11 @@ html.pae-theme-dark .home-card {
 #view-home.is-on:not(:has(.home-mounts)) {
   display:flex; flex-direction:column; align-content:start; padding:0;
 }
-#view-home.is-on:not(:has(.home-mounts)) .home-hero,
+#view-home.is-on:not(:has(.home-mounts)) .home-hero {
+  padding-left:36px; padding-right:36px;
+}
 #view-home.is-on:not(:has(.home-mounts)) .home-grid {
-  padding-left:0; padding-right:0;
+  padding-left:36px; padding-right:36px;
 }
 #view-home.is-on:not(:has(.home-mounts)) .home-groups,
 #view-home.is-on:not(:has(.home-mounts)) .home-group-hint,
@@ -723,6 +725,26 @@ html.gradio-container-loaded,
 .gradio-container footer,
 .gradio-container .footer,
 .built-with { display:none !important; }
+
+/* Gradio 会把 #pae-html > * 的 padding 清零；壳必须自己保留外边距与栏间距 */
+.gradio-container .prose #pae-html > #pae-shell,
+#pae-html > #pae-shell {
+  padding:18px 24px !important;
+  gap:28px !important;
+  margin:0 !important;
+  width:100% !important;
+  height:100% !important;
+  max-width:none !important;
+  box-sizing:border-box !important;
+  overflow:hidden !important;
+  background:transparent !important;
+  border:none !important;
+  box-shadow:none !important;
+}
+html.nav-collapsed .gradio-container .prose #pae-html > #pae-shell,
+html.nav-collapsed #pae-html > #pae-shell {
+  gap:16px !important;
+}
 
 /* Gradio .prose 会把 #pae-html 内所有文字设成灰色 body-text-color，这里强制跟随主题变量 */
 .gradio-container .prose #pae-html,

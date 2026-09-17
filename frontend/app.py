@@ -159,6 +159,11 @@ footer, .footer, .built-with { display: none !important; }
   background: transparent !important;
   overflow: hidden !important;
 }
+#pae-html > #pae-shell {
+  padding: 18px 24px !important;
+  gap: 28px !important;
+  box-sizing: border-box !important;
+}
 """
 
 

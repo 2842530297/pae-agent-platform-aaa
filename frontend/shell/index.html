@@ -81,14 +81,39 @@
         <div class="home-mount-head">
           <h2>调度数据</h2>
         </div>
-        <div class="home-dz-row">
-          <div class="home-dz" id="dropSchedLog">
-            <button type="button" class="dzClear" id="clearSchedLog" hidden title="清除已挂载的服务化日志">✕ 清除</button>
-            <b>服务化日志</b>
-            <div class="hint">拖放或点击 · 服务化启动日志（.log / .txt）</div>
-            <div class="dzFile" id="dzFileSchedLog" hidden></div>
+        <div class="pdModeRow">
+          <span class="pdModeLabel">部署形态</span>
+          <div class="pdSeg" role="group" aria-label="部署形态">
+            <label><input type="radio" name="schedPdMode" value="colocated" checked><span>PD混部</span></label>
+            <label><input type="radio" name="schedPdMode" value="disagg"><span>PD分离</span></label>
           </div>
-          <input type="file" id="fileSchedLog" hidden>
+        </div>
+        <div class="home-dz-row">
+          <div id="schedLogColocated">
+            <div class="home-dz" id="dropSchedLog">
+              <button type="button" class="dzClear" id="clearSchedLog" hidden title="清除已挂载的服务化日志">✕ 清除</button>
+              <b>服务化日志</b>
+              <div class="hint">拖放或点击 · PD混部启动日志（.log / .txt）</div>
+              <div class="dzFile" id="dzFileSchedLog" hidden></div>
+            </div>
+            <input type="file" id="fileSchedLog" hidden>
+          </div>
+          <div id="schedLogDisagg" hidden>
+            <div class="home-dz" id="dropSchedLogP">
+              <button type="button" class="dzClear" id="clearSchedLogP" hidden title="清除已挂载的 P 节点日志">✕ 清除</button>
+              <b>P 节点日志</b>
+              <div class="hint">拖放或点击 · Prefill 节点启动日志</div>
+              <div class="dzFile" id="dzFileSchedLogP" hidden></div>
+            </div>
+            <input type="file" id="fileSchedLogP" hidden>
+            <div class="home-dz" id="dropSchedLogD">
+              <button type="button" class="dzClear" id="clearSchedLogD" hidden title="清除已挂载的 D 节点日志">✕ 清除</button>
+              <b>D 节点日志</b>
+              <div class="hint">拖放或点击 · Decode 节点启动日志</div>
+              <div class="dzFile" id="dzFileSchedLogD" hidden></div>
+            </div>
+            <input type="file" id="fileSchedLogD" hidden>
+          </div>
           <div class="home-dz" id="dropSchedPlot">
             <button type="button" class="dzClear" id="clearSchedPlot" hidden title="清除已挂载的请求分布图">✕ 清除</button>
             <b>请求分布图</b>

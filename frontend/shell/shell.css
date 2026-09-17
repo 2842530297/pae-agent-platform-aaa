@@ -252,6 +252,16 @@ html.pae-theme-dark .home-mount-row.is-on { background:rgba(77,163,255,.08); }
   border-radius:8px; padding:4px 10px; cursor:pointer; font-size:12px;
 }
 .home-dz-row { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
+.pdModeRow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; font-size:12px; }
+.pdModeLabel { font-weight:600; color:var(--heading); }
+.pdSeg { display:inline-flex; border:1px solid var(--bd2); border-radius:8px; overflow:hidden; background:var(--bg0); }
+.pdSeg label { margin:0; cursor:pointer; }
+.pdSeg input { position:absolute; opacity:0; pointer-events:none; }
+.pdSeg span { display:block; padding:4px 12px; color:var(--fg3); }
+.pdSeg label + label span { border-left:1px solid var(--bd2); }
+.pdSeg input:checked + span { background:var(--acc); color:#fff; }
+#schedLogColocated[hidden], #schedLogDisagg[hidden] { display:none !important; }
+#schedLogDisagg { display:flex; flex-direction:column; gap:8px; }
 .home-dz {
   flex:none; min-width:0; position:relative;
   border:1px dashed var(--bd2); border-radius:12px;

@@ -26,6 +26,7 @@ ok(r1.found.chunked === true, `chunked = ${r1.found.chunked}`);
 ok(r1.found.kvTokens === 28835840, `kvTokens（含千分位逗号）= ${r1.found.kvTokens}`);
 ok(r1.found.maxConc === 159.32, `maxConc = ${r1.found.maxConc}`);
 ok(r1.found.gpuMemUtil === 0.9, `gpuMemUtil = ${r1.found.gpuMemUtil}`);
+ok(r1.found.pdHint === 'colocated', `无 KV transfer 时 pdHint = ${r1.found.pdHint}`);
 ok(r1.stats.maxRunning === 960 && r1.stats.maxWaiting === 5100, `统计 Running/Waiting max = ${r1.stats.maxRunning}/${r1.stats.maxWaiting}`);
 
 // model= 无引号（部分日志格式）→ 不应误提取 max_model_len
@@ -44,6 +45,18 @@ ok(r2b.found.mml === 202752, `dict: max_model_len = ${r2b.found.mml}`);
 ok(r2b.found.blockSize === 128, `dict: block_size = ${r2b.found.blockSize}`);
 ok(r2b.found.prefixCaching === true, `dict: enable_prefix_caching = ${r2b.found.prefixCaching}`);
 ok(r2b.found.tp === 8 && r2b.found.pp === 4 && r2b.found.nnodes === 2, `dict: 部署 TP×PP×节点 = ${r2b.found.tp}×${r2b.found.pp}×${r2b.found.nnodes}`);
+ok(r2b.found.enableEP === true, `dict: enable_expert_parallel = ${r2b.found.enableEP}`);
+ok(r2b.found.pdHint === 'disagg', `dict: pdHint = ${r2b.found.pdHint}`);
+ok(r2b.found.kvRole === 'producer', `dict: kvRole = ${r2b.found.kvRole}`);
+ok(r2b.found.ep === 8, `dict: EP = DP×TP = ${r2b.found.ep}（顶层缺 DP 时按 1×TP）`);
+ok(r2b.found.pParallel && r2b.found.pParallel.dp === 1 && r2b.found.pParallel.tp === 8 && r2b.found.pParallel.pp === 4 && r2b.found.pParallel.ep === 8,
+  `dict: P 并行 DP×TP×PP×EP = ${JSON.stringify(r2b.found.pParallel)}`);
+ok(r2b.found.dParallel && r2b.found.dParallel.dp === 8 && r2b.found.dParallel.tp === 4 && r2b.found.dParallel.ep === 32,
+  `dict: D 并行 DP×TP×EP = ${JSON.stringify(r2b.found.dParallel)}`);
+const rEp = VPP.parseServiceLog("non-default args: {'data_parallel_size': 2, 'tensor_parallel_size': 4, 'enable_expert_parallel': True}");
+ok(rEp.found.ep === 8 && rEp.found.pParallel.ep === 8, `enable_expert_parallel=True → EP=DP×TP = ${rEp.found.ep}`);
+const rEpOff = VPP.parseServiceLog("non-default args: {'data_parallel_size': 2, 'tensor_parallel_size': 4, 'enable_expert_parallel': False}");
+ok(rEpOff.found.ep == null && rEpOff.found.enableEP === false, `enable_expert_parallel=False 不推导 EP（${rEpOff.found.ep}）`);
 ok(r2b.found.quantization === 'ascend', `dict: quantization = ${r2b.found.quantization}`);
 ok(r2b.found.model === '/a3_inference/itask/workdir/models/glm5.1-w8a8-v2', `dict: model = ${r2b.found.model}`);
 ok(r2b.found.kvTokens === 1234567890, `dict 行混排: KV cache 逐行仍提取 = ${r2b.found.kvTokens}`);

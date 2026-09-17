@@ -20,11 +20,70 @@
     obsTriple: null,     // 观测 [[arrival, first, end]...]
     impDs: {},           // 导入的数据集
     dataVer: 0,          // 数据版本（Gantt carpet 缓存键）
-    logBase: null,       // 服务化日志导入的基准参数 {mnbt, mns, mml}
+    logBase: null,       // 服务化日志导入的基准参数 {mnbt, mns, mml, p, d}
     obsStats: null,      // 文本导入的 aisbench 实测统计 {data, name}
+    pdMode: 'colocated', // colocated=PD混部 · disagg=PD分离
+    logFound: { mixed: null, P: null, D: null },
   };
   const IS_EMBED = document.documentElement.classList.contains('pae-embed');
-  const hostApplied = { log: null, plot: null, stats: null };
+  const hostApplied = { log: null, logP: null, logD: null, plot: null, stats: null, pdMode: null };
+  const PAR_KEYS = ['dp', 'tp', 'pp', 'ep'];
+
+  function parVal(prefix, key, def) {
+    return Math.max(1, Math.round(num('p_' + prefix + '_' + key, def == null ? 1 : def)));
+  }
+  function readPar(prefix) {
+    const o = {};
+    PAR_KEYS.forEach(k => { o[k] = parVal(prefix, k, 1); });
+    return o;
+  }
+  function setParFields(prefix, par) {
+    if (!par) return;
+    PAR_KEYS.forEach(k => {
+      const el = $('p_' + prefix + '_' + k);
+      if (el && par[k] != null && isFinite(par[k])) el.value = String(Math.max(1, Math.round(par[k])));
+    });
+  }
+  function copyParPtoD() {
+    setParFields('d', readPar('p'));
+  }
+  function defaultPar() { return { dp: 1, tp: 1, pp: 1, ep: 1 }; }
+  function parFromFound(found, side) {
+    if (!found) return defaultPar();
+    if (side === 'D' && found.d && (found.d.dp != null || found.d.tp != null))
+      return Object.assign(defaultPar(), found.d);
+    if (side !== 'D' && found.p && (found.p.dp != null || found.p.tp != null))
+      return Object.assign(defaultPar(), found.p);
+    const nested = side === 'D' ? found.dParallel : found.pParallel;
+    const out = defaultPar();
+    PAR_KEYS.forEach(k => {
+      if (nested && nested[k] != null) out[k] = nested[k];
+      else if (found[k] != null) out[k] = found[k];
+    });
+    return out;
+  }
+  function setPdMode(mode, opts) {
+    const next = mode === 'disagg' ? 'disagg' : 'colocated';
+    const changed = S.pdMode !== next;
+    S.pdMode = next;
+    const disagg = next === 'disagg';
+    const col = $('logDropColocated'), dis = $('logDropDisagg');
+    if (col) col.hidden = disagg;
+    if (dis) dis.hidden = !disagg;
+    const rowD = $('parBlockD');
+    if (rowD) rowD.hidden = !disagg;
+    const head = $('parHeadP');
+    if (head) head.textContent = disagg ? 'P 节点并行策略' : '并行策略';
+    const tag = $('parModeTag');
+    if (tag) tag.textContent = disagg ? 'PD分离 · P/D 分别配置' : 'PD混部 · P/D 相同';
+    const hint = $('pdModeHint');
+    if (hint) hint.textContent = disagg
+      ? '分离：分别导入 P 节点与 D 节点启动日志'
+      : '混部：一份服务化日志 · P/D 并行策略相同';
+    document.querySelectorAll('input[name="pdMode"]').forEach(r => { r.checked = r.value === next; });
+    if (!disagg) copyParPtoD();
+    if (changed && !(opts && opts.silent)) scheduleSim(0);
+  }
 
   // =====================================================================
   // 数据集加载 / 标定
@@ -286,6 +345,9 @@
     setPair('p_mnbt', 'p_mnbt_r', lb && lb.mnbt != null ? lb.mnbt : sg.mnbt);
     setPair('p_mns', 'p_mns_r', lb && lb.mns != null ? lb.mns : S.cal.C0);
     setPair('p_mml', 'p_mml_r', lb && lb.mml != null ? lb.mml : sg.mml);
+    setParFields('p', (lb && lb.p) || defaultPar());
+    setParFields('d', (lb && lb.d) || ((lb && lb.p) || defaultPar()));
+    if (S.pdMode !== 'disagg') copyParPtoD();
   }
 
   function resetAdvancedParams() {
@@ -357,6 +419,9 @@
       rate: Math.max(0.01, num('p_rate', S.cal ? S.cal.lam : 1)),   // rate 模式：到达速率
       clientC: Math.max(1, Math.round(num('p_clientC', S.cal ? S.cal.C0 : 256))),
       reqNum: Math.max(0, Math.round(num('p_reqnum', 0))),          // 仿真请求总数；0 = 数据集全部
+      pdMode: S.pdMode,
+      pParallel: readPar('p'),
+      dParallel: S.pdMode === 'disagg' ? readPar('d') : readPar('p'),
     };
   }
 
@@ -388,6 +453,13 @@
     badge('b_mnbt', lb && lb.mnbt != null ? lb.mnbt : null, p.mnbt, fmtInt);
     badge('b_mns', lb && lb.mns != null ? lb.mns : null, p.mns, fmtInt);
     badge('b_mml', lb && lb.mml != null ? lb.mml : null, p.mml, fmtInt);
+    const pp = p.pParallel || defaultPar();
+    const dd = p.dParallel || pp;
+    const bp = lb && lb.p, bd = lb && lb.d;
+    PAR_KEYS.forEach(k => {
+      badge('b_p_' + k, bp && bp[k] != null ? bp[k] : null, pp[k], fmtInt);
+      badge('b_d_' + k, bd && bd[k] != null ? bd[k] : null, dd[k], fmtInt);
+    });
     badge('b_kv', lb && lb.kvTokens != null ? lb.kvTokens : null, p.kvTokens, fmtInt);
     badge('b_bs', lb && lb.blockSize != null ? lb.blockSize : null, p.blockSize, fmtInt);
     if (S.cal) {
@@ -974,7 +1046,7 @@
     $(numId).value = v;
     $(rngId).value = v;
   }
-  function applyLogParams(f) {
+  function applyLogParams(f, role) {
     if (f.mnbt != null) setPair('p_mnbt', 'p_mnbt_r', f.mnbt);
     if (f.mns != null) setPair('p_mns', 'p_mns_r', f.mns);
     if (f.mml != null) setPair('p_mml', 'p_mml_r', f.mml);
@@ -983,11 +1055,42 @@
     if (f.longTh != null) $('p_longTh').value = f.longTh;
     if (f.chunked != null) $('p_chunked').checked = f.chunked;
     if (f.prefixCaching != null) $('p_prefix').checked = f.prefixCaching;
-    // 记录基准（参数徽标数据源；本次未识别的字段保留已有基准）
+    const pPar = parFromFound(f, 'P');
+    const dPar = parFromFound(f, 'D');
+    if (S.pdMode !== 'disagg') {
+      setParFields('p', pPar);
+      setParFields('d', pPar);
+    } else if (role === 'P') {
+      setParFields('p', pPar);
+      if (f.dParallel && !S.logFound.D) setParFields('d', dPar);
+    } else if (role === 'D') {
+      setParFields('d', dPar);
+      if (f.pParallel && !S.logFound.P) setParFields('p', pPar);
+    } else {
+      setParFields('p', pPar);
+      setParFields('d', dPar);
+    }
     const hasAny = f.mnbt != null || f.mns != null || f.mml != null || f.kvTokens != null ||
-      f.blockSize != null || f.prefixCaching != null;
+      f.blockSize != null || f.prefixCaching != null ||
+      f.dp != null || f.tp != null || f.pp != null || f.ep != null ||
+      (f.pParallel && Object.keys(f.pParallel).length) ||
+      (f.dParallel && Object.keys(f.dParallel).length) ||
+      (f.p && (f.p.dp != null || f.p.tp != null)) ||
+      (f.d && (f.d.dp != null || f.d.tp != null));
     if (hasAny) {
       const prev = S.logBase || {};
+      let nextP = prev.p, nextD = prev.d;
+      if (S.pdMode !== 'disagg') {
+        nextP = pPar; nextD = pPar;
+      } else if (role === 'P') {
+        nextP = pPar;
+        if (f.dParallel && !S.logFound.D) nextD = dPar;
+      } else if (role === 'D') {
+        nextD = dPar;
+        if (f.pParallel && !S.logFound.P) nextP = pPar;
+      } else {
+        nextP = pPar; nextD = dPar;
+      }
       S.logBase = {
         mnbt: f.mnbt != null ? f.mnbt : prev.mnbt,
         mns: f.mns != null ? f.mns : prev.mns,
@@ -995,16 +1098,34 @@
         kvTokens: f.kvTokens != null ? f.kvTokens : prev.kvTokens,
         blockSize: f.blockSize != null ? f.blockSize : prev.blockSize,
         prefixCaching: f.prefixCaching != null ? f.prefixCaching : prev.prefixCaching,
+        p: nextP,
+        d: nextD,
       };
     }
   }
 
-  function summarizeLog(found, stats, fname) {
-    const keys = Object.keys(found);
+  function fmtPar(par) {
+    if (!par) return '';
+    return 'DP' + (par.dp || 1) + ' · TP' + (par.tp || 1) + ' · PP' + (par.pp || 1) + ' · EP' + (par.ep || 1);
+  }
+
+  function summarizeLog(found, stats, fname, role) {
+    const keys = Object.keys(found || {});
     const rows = [];
+    const roleLb = role === 'P' ? 'P 节点' : (role === 'D' ? 'D 节点' : 'PD混部');
+    rows.push(['部署形态', roleLb + (found.pdHint === 'disagg' && role !== 'P' && role !== 'D' ? '（日志含 PD 分离线索）' : '')]);
     if (found.model) rows.push(['模型', found.model]);
-    if (found.tp || found.pp || found.nnodes)
-      rows.push(['部署', `${found.tp || 1}×${found.pp || 1} TP×PP` + (found.nnodes ? ` · ${found.nnodes} 节点` : '') + (found.quantization ? ` · ${found.quantization}` : '')]);
+    if (found.kvRole) rows.push(['KV 角色', found.kvRole === 'producer' ? 'kv_producer（P）' : 'kv_consumer（D）']);
+    const pPar = parFromFound(found, 'P');
+    const dPar = parFromFound(found, 'D');
+    if (S.pdMode === 'disagg') {
+      rows.push(['P 并行', fmtPar(pPar)]);
+      rows.push(['D 并行', fmtPar(dPar)]);
+    } else {
+      rows.push(['并行策略', fmtPar(pPar)]);
+    }
+    if (found.nnodes) rows.push(['节点数', String(found.nnodes)]);
+    if (found.quantization) rows.push(['量化', found.quantization]);
     const defs = [
       ['mnbt', 'max-num-batched-tokens'], ['mns', 'max-num-seqs'], ['mml', 'max-model-len'],
       ['kvTokens', 'KV cache (tokens)'], ['blockSize', 'block-size'],
@@ -1019,19 +1140,22 @@
       rows.push([lb, v]);
     }
     if (stats) rows.push(['日志峰值 Running / Waiting', stats.maxRunning + ' / ' + stats.maxWaiting]);
-    markImported('Log', fname);
+    const zone = role === 'P' ? 'LogP' : (role === 'D' ? 'LogD' : 'Log');
+    markImported(zone, fname);
     const sum = $('logSummary');
     if (sum) {
-      sum.innerHTML = '<b>' + escapeHtml(fname) + '</b>：识别 ' + keys.length + ' 项参数，已填入左侧面板<br>' +
+      sum.innerHTML = '<b>' + escapeHtml(fname) + '</b>：' + roleLb + '识别 ' + keys.length + ' 项参数，已填入左侧面板<br>' +
         rows.map(r => `<span class="lg"><i>${r[0]}</i>${escapeHtml(String(r[1]))}</span>`).join('');
     }
   }
 
-  function ingestParsedLog(found, stats, fname) {
+  function ingestParsedLog(found, stats, fname, role) {
     const keys = Object.keys(found || {});
     if (!keys.length) return false;
-    applyLogParams(found);
-    summarizeLog(found, stats, fname);
+    const slot = role === 'P' || role === 'D' ? role : 'mixed';
+    applyLogParams(found, slot === 'mixed' ? 'mixed' : slot);
+    S.logFound[slot] = { found: found, stats: stats, name: fname };
+    summarizeLog(found, stats, fname, slot === 'mixed' ? 'mixed' : slot);
     scheduleSim(0);
     return true;
   }
@@ -1057,14 +1181,14 @@
     setSchedWaiting(false);
   }
 
-  function bindImport() {
-    if (!$('dropLog')) return;
-    setupDrop($('dropLog'), $('fileLog'), f => {
+  function bindLogFile(dropId, fileId, role) {
+    if (!$(dropId) || !$(fileId)) return;
+    setupDrop($(dropId), $(fileId), f => {
       const rd = new FileReader();
       rd.onload = () => {
         try {
           const { found, stats } = VPP.parseServiceLog(rd.result);
-          if (!ingestParsedLog(found, stats, f.name)) {
+          if (!ingestParsedLog(found, stats, f.name, role)) {
             $('logSummary').innerHTML = '<span class="err">未识别到服务化参数（需要包含 max_num_batched_tokens 等行的 vllm / vllm-ascend 启动日志）</span>';
           }
         } catch (err) {
@@ -1073,6 +1197,13 @@
       };
       rd.readAsText(f);
     });
+  }
+
+  function bindImport() {
+    if (!$('dropLog')) return;
+    bindLogFile('dropLog', 'fileLog', 'mixed');
+    bindLogFile('dropLogP', 'fileLogP', 'P');
+    bindLogFile('dropLogD', 'fileLogD', 'D');
 
     setupDrop($('dropPlot'), $('filePlot'), f => {
       if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(f.name) || /^image\//.test(f.type)) {
@@ -1115,14 +1246,49 @@
     });
   }
 
-  function clearLogState() {
-    if (!S.logBase) { unmarkImported('Log'); return; }
+  function rebuildLogBaseFromFound() {
     S.logBase = null;
-    resetServiceParams();
-    resetAdvancedParams();
-    unmarkImported('Log');
-    const sum = $('logSummary');
-    if (sum) sum.innerHTML = '已清除服务化日志导入 —— 参数基准失效，服务化参数回到建议值';
+    if (S.pdMode === 'disagg') {
+      if (S.logFound.P) applyLogParams(S.logFound.P.found, 'P');
+      if (S.logFound.D) applyLogParams(S.logFound.D.found, 'D');
+    } else if (S.logFound.mixed) {
+      applyLogParams(S.logFound.mixed.found, 'mixed');
+    }
+    if (!S.logFound.mixed && !S.logFound.P && !S.logFound.D) {
+      resetServiceParams();
+      resetAdvancedParams();
+    }
+  }
+
+  function clearLogState(role) {
+    if (!role || role === 'mixed') {
+      if (!S.logBase && !S.logFound.mixed && !S.logFound.P && !S.logFound.D) {
+        unmarkImported('Log'); unmarkImported('LogP'); unmarkImported('LogD');
+        return;
+      }
+      S.logFound = { mixed: null, P: null, D: null };
+      S.logBase = null;
+      resetServiceParams();
+      resetAdvancedParams();
+      unmarkImported('Log'); unmarkImported('LogP'); unmarkImported('LogD');
+      const sum = $('logSummary');
+      if (sum) sum.innerHTML = '已清除服务化日志导入 —— 参数基准失效，服务化参数回到建议值';
+      scheduleSim(0);
+      return;
+    }
+    S.logFound[role] = null;
+    unmarkImported(role === 'P' ? 'LogP' : 'LogD');
+    if (!S.logFound.P && !S.logFound.D && !S.logFound.mixed) {
+      S.logBase = null;
+      resetServiceParams();
+      resetAdvancedParams();
+      const sum = $('logSummary');
+      if (sum) sum.innerHTML = '已清除 P/D 节点日志 —— 参数基准失效，服务化参数回到建议值';
+    } else {
+      rebuildLogBaseFromFound();
+      const sum = $('logSummary');
+      if (sum) sum.innerHTML = '已清除 ' + (role === 'P' ? 'P 节点' : 'D 节点') + '日志';
+    }
     scheduleSim(0);
   }
 
@@ -1179,7 +1345,11 @@
 
   function bindImportClear() {
     const cl = $('clearLog');
-    if (cl) cl.addEventListener('click', e => { e.stopPropagation(); clearLogState(); });
+    if (cl) cl.addEventListener('click', e => { e.stopPropagation(); clearLogState('mixed'); });
+    const clp = $('clearLogP');
+    if (clp) clp.addEventListener('click', e => { e.stopPropagation(); clearLogState('P'); });
+    const cld = $('clearLogD');
+    if (cld) cld.addEventListener('click', e => { e.stopPropagation(); clearLogState('D'); });
     const cp = $('clearPlot');
     if (cp) cp.addEventListener('click', e => { e.stopPropagation(); clearPlotState(false); });
     const cs = $('clearStats');
@@ -1274,6 +1444,8 @@
         ingestParsedPlot(d.plot, d.plot.name || '请求分布图');
         hostApplied.plot = k;
         hostApplied.log = null;
+        hostApplied.logP = null;
+        hostApplied.logD = null;
         hostApplied.stats = null;
       } else {
         setSchedWaiting(false);
@@ -1284,15 +1456,56 @@
     } else if (IS_EMBED) {
       setSchedWaiting(true);
     }
-    if (d.log && d.log.found) {
+    if (d.pdMode && hostApplied.pdMode !== d.pdMode) {
+      setPdMode(d.pdMode, { silent: true });
+      hostApplied.pdMode = d.pdMode;
+    }
+    const wantMixed = d.log && d.log.found && (!d.pdMode || d.pdMode === 'colocated');
+    const wantP = d.logP && d.logP.found;
+    const wantD = d.logD && d.logD.found;
+    if (wantMixed) {
       const k = slotKey(d.log);
       if (hostApplied.log !== k) {
-        ingestParsedLog(d.log.found, d.log.stats, d.log.name || '服务化日志');
+        ingestParsedLog(d.log.found, d.log.stats, d.log.name || '服务化日志', 'mixed');
         hostApplied.log = k;
+        hostApplied.logP = null;
+        hostApplied.logD = null;
+        S.logFound.P = null;
+        S.logFound.D = null;
+        unmarkImported('LogP');
+        unmarkImported('LogD');
       }
-    } else if (hostApplied.log || S.logBase) {
-      clearLogState();
-      hostApplied.log = null;
+    } else {
+      if (hostApplied.log || S.logFound.mixed) {
+        S.logFound.mixed = null;
+        unmarkImported('Log');
+        hostApplied.log = null;
+        if (!wantP && !wantD) {
+          S.logBase = null;
+          resetServiceParams();
+          resetAdvancedParams();
+        }
+      }
+      if (wantP) {
+        const k = slotKey(d.logP);
+        if (hostApplied.logP !== k) {
+          ingestParsedLog(d.logP.found, d.logP.stats, d.logP.name || 'P 节点日志', 'P');
+          hostApplied.logP = k;
+        }
+      } else if (hostApplied.logP || S.logFound.P) {
+        clearLogState('P');
+        hostApplied.logP = null;
+      }
+      if (wantD) {
+        const k = slotKey(d.logD);
+        if (hostApplied.logD !== k) {
+          ingestParsedLog(d.logD.found, d.logD.stats, d.logD.name || 'D 节点日志', 'D');
+          hostApplied.logD = k;
+        }
+      } else if (hostApplied.logD || S.logFound.D) {
+        clearLogState('D');
+        hostApplied.logD = null;
+      }
     }
     if (d.stats && d.stats.data) {
       const k = slotKey(d.stats);
@@ -1344,8 +1557,17 @@
     bindPair('p_mns', 'p_mns_r');
     bindPair('p_mml', 'p_mml_r');
     bindPair('p_rate', 'p_rate_r');
-    ['p_kv', 'p_longTh', 'p_srfTh', 'p_longWait', 'p_prefixHit', 'p_reqnum'].forEach(id =>
-      $(id).addEventListener('input', scheduleSim));
+    ['p_kv', 'p_longTh', 'p_srfTh', 'p_longWait', 'p_prefixHit', 'p_reqnum',
+     'p_p_dp', 'p_p_tp', 'p_p_pp', 'p_p_ep', 'p_d_dp', 'p_d_tp', 'p_d_pp', 'p_d_ep'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('input', () => {
+        if (S.pdMode !== 'disagg' && id.indexOf('p_p_') === 0) copyParPtoD();
+        scheduleSim();
+      });
+    });
+    document.querySelectorAll('input[name="pdMode"]').forEach(r => {
+      r.addEventListener('change', () => { if (r.checked) setPdMode(r.value); });
+    });
     // Request Rate：编辑即切到速率驱动（用户意图 = 按 rate 注入）
     $('p_rate').addEventListener('input', () => {
       if ($('p_mode').value !== 'rate') { $('p_mode').value = 'rate'; syncRowVisibility(); }
@@ -1412,6 +1634,7 @@
     }
     bindGantt();
     bindDatasetSelect();
+    setPdMode(S.pdMode, { silent: true });
     let rz = null;
     window.addEventListener('resize', () => {
       clearTimeout(rz);
@@ -1446,9 +1669,17 @@
       C0: S.cal && S.cal.C0,
       lam: S.cal && S.cal.lam,
       isl: S.cal && S.cal.isl,
-      hasLog: !!S.logBase,
+      hasLog: !!(S.logFound.mixed || S.logFound.P || S.logFound.D || S.logBase),
       hasObsStats: !!S.obsStats,
-      mounted: { log: !!S.logBase, plot: !!S.ds, stats: !!S.obsStats },
+      pdMode: S.pdMode,
+      mounted: {
+        log: !!S.logFound.mixed,
+        logP: !!S.logFound.P,
+        logD: !!S.logFound.D,
+        plot: !!S.ds,
+        stats: !!S.obsStats,
+        pdMode: S.pdMode
+      },
       params: S.params,
       metrics: slimMetrics(m),
       error: (m && m.breakReason && m.breakReason !== 'all_done') ? m.breakReason : null
@@ -1479,6 +1710,9 @@
       $('p_clientC').value = over.clientC != null ? over.clientC : over.max_concurrency;
     }
     if (over.reqNum != null) $('p_reqnum').value = over.reqNum;
+    if (over.pdMode) setPdMode(over.pdMode, { silent: true });
+    if (over.pParallel) setParFields('p', over.pParallel);
+    if (over.dParallel) setParFields('d', over.dParallel);
     if (over.isl != null) { $('p_isl').value = over.isl; recalibrate(); }
     if (over.osl != null) { $('p_osl').value = over.osl; recalibrate(); }
     runSim();

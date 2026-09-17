@@ -27,7 +27,6 @@
   body { margin: 0; font: 13px/1.5 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; color: #3c4043; background: #f5f6f8; }
   header { display: flex; align-items: center; gap: 16px; background: #fff; border-bottom: 1px solid #e3e5e9; padding: 10px 16px; flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0; color: #1f2328; white-space: nowrap; }
-  header h1 .sub { font-size: 11px; color: #9aa0a6; font-weight: 400; margin-left: 8px; }
   select, input[type=number], input[type=text] { font: inherit; padding: 4px 8px; border: 1px solid #c5cad2; border-radius: 6px; background: #fff; color: #3c4043; }
   select:focus, input:focus { outline: 2px solid #bcd3f5; border-color: #4e79a7; }
   button { font: inherit; padding: 5px 14px; border: 1px solid #c5cad2; border-radius: 6px; background: #fff; cursor: pointer; color: #3c4043; }
@@ -46,6 +45,26 @@
   .dropzone .dzFile { margin-top: 6px; font-size: 12px; font-weight: 600; color: #15803d; }
   .dropzone .dzClear { position: absolute; top: 6px; right: 8px; border: 1px solid #d0d5db; background: #fff; color: #6b7075; border-radius: 4px; font-size: 11px; line-height: 1; padding: 4px 8px; cursor: pointer; }
   .dropzone .dzClear:hover { border-color: #c2410c; color: #c2410c; background: #fff7ed; }
+  .pdModeRow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12px; color: #3c4043; }
+  .pdModeLabel { font-weight: 600; color: #1f2328; }
+  .pdSeg { display: inline-flex; border: 1px solid #c5cad2; border-radius: 8px; overflow: hidden; background: #fff; }
+  .pdSeg label { margin: 0; cursor: pointer; }
+  .pdSeg input { position: absolute; opacity: 0; pointer-events: none; }
+  .pdSeg span { display: block; padding: 5px 14px; color: #6b7075; }
+  .pdSeg label + label span { border-left: 1px solid #c5cad2; }
+  .pdSeg input:checked + span { background: #4e79a7; color: #fff; }
+  .pdModeHint { font-size: 11px; color: #9aa0a6; }
+  #logDropColocated { flex: 1; min-width: 240px; display: flex; }
+  #logDropColocated .dropzone { flex: 1; }
+  #logDropDisagg { flex: 2; min-width: 480px; display: flex; gap: 12px; }
+  #logDropDisagg[hidden], #logDropColocated[hidden] { display: none !important; }
+  #logDropDisagg .dropzone { flex: 1; min-width: 200px; }
+  .parBlock { margin: 4px 0 12px; padding: 8px 0 2px; border-top: 1px solid #e8eaed; }
+  .panel-title + .parBlock { border-top: none; padding-top: 0; }
+  .parHead { font-size: 12px; font-weight: 600; color: #4e6a8f; margin: 2px 0 6px; }
+  .parGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .parGrid .field { margin: 6px 0; }
+  .parGrid input[type=number] { width: 100%; }
   #logSummary { margin-top: 8px; font-size: 12px; color: #6b7075; line-height: 1.9; }
   #logSummary .err { color: #c62828; }
   #logSummary .lg { display: inline-flex; margin-right: 16px; white-space: nowrap; }
@@ -170,6 +189,11 @@
     background:#141c26; border-color:#2d4054; color:#d7e2ec;
   }
   html.pae-theme-dark button.primary { background:#2563eb; border-color:#2563eb; color:#fff; }
+  html.pae-theme-dark .pdSeg { background:#141c26; border-color:#2d4054; }
+  html.pae-theme-dark .pdSeg label + label span { border-left-color:#2d4054; }
+  html.pae-theme-dark .pdSeg span { color:#9fb2c3; }
+  html.pae-theme-dark .pdSeg input:checked + span { background:#2563eb; color:#fff; }
+  html.pae-theme-dark .parHead { color:#7cc4ff; }
   html.pae-embed body { background: transparent; }
   html.pae-embed #importBar { display: none !important; }
   #schedEmpty {
@@ -187,7 +211,7 @@
 <body>
 
 <header>
-  <h1>vllm-ascend 请求调度可视化平台<span class="sub">服务化参数 what-if 仿真 · V1 统一调度语义</span></h1>
+  <h1>vllm-ascend 请求调度可视化平台</h1>
   <select id="dsSelect" title="选择数据集"></select>
   <span id="dsInfo" style="font-size:12px;color:#6b7075"></span>
   <button id="btnResetAll" style="margin-left:auto" title="全部参数 / 工作负载假设 / 基线恢复到初始状态（当前数据集与导入的服务化日志保留）">↺ 恢复初始状态</button>
@@ -195,14 +219,40 @@
 
 <!-- 数据导入：服务化日志 / aisbench 请求分布图 / aisbench 实测结果 -->
 <div id="importBar">
-  <div class="dzRow">
-    <div class="dropzone" id="dropLog">
-      <button type="button" class="dzClear" id="clearLog" hidden title="清除已导入的服务化日志：参数基准失效，服务化参数回到建议值">✕ 清除</button>
-      <b>导入服务化日志</b>（拖放或点击 · .log / .txt 等任意文本）
-      <div class="hint">vllm / vllm-ascend 启动日志 · 解析 non-default args 参数字典与逐行 key=value · 识别 max-num-batched-tokens、max-num-seqs、max-model-len、block-size、KV cache 等</div>
-      <div class="dzFile" id="dzFileLog" hidden></div>
+  <div class="pdModeRow">
+    <span class="pdModeLabel">部署形态</span>
+    <div class="pdSeg" role="group" aria-label="部署形态">
+      <label><input type="radio" name="pdMode" value="colocated" checked><span>PD混部</span></label>
+      <label><input type="radio" name="pdMode" value="disagg"><span>PD分离</span></label>
     </div>
-    <input type="file" id="fileLog" hidden>
+    <span class="pdModeHint" id="pdModeHint">混部：一份服务化日志 · P/D 并行策略相同</span>
+  </div>
+  <div class="dzRow">
+    <div id="logDropColocated">
+      <div class="dropzone" id="dropLog">
+        <button type="button" class="dzClear" id="clearLog" hidden title="清除已导入的服务化日志：参数基准失效，服务化参数回到建议值">✕ 清除</button>
+        <b>导入服务化日志</b>（拖放或点击 · .log / .txt 等任意文本）
+        <div class="hint">PD混部 · vllm / vllm-ascend 启动日志 · 识别调度参数与 DP/TP/PP/EP</div>
+        <div class="dzFile" id="dzFileLog" hidden></div>
+      </div>
+      <input type="file" id="fileLog" hidden>
+    </div>
+    <div id="logDropDisagg" hidden>
+      <div class="dropzone" id="dropLogP">
+        <button type="button" class="dzClear" id="clearLogP" hidden title="清除已导入的 P 节点日志">✕ 清除</button>
+        <b>导入 P 节点日志</b>（拖放或点击 · Prefill）
+        <div class="hint">PD分离 · Prefill 节点启动日志 · 填入 P 并行策略</div>
+        <div class="dzFile" id="dzFileLogP" hidden></div>
+      </div>
+      <input type="file" id="fileLogP" hidden>
+      <div class="dropzone" id="dropLogD">
+        <button type="button" class="dzClear" id="clearLogD" hidden title="清除已导入的 D 节点日志">✕ 清除</button>
+        <b>导入 D 节点日志</b>（拖放或点击 · Decode）
+        <div class="hint">PD分离 · Decode 节点启动日志 · 填入 D 并行策略</div>
+        <div class="dzFile" id="dzFileLogD" hidden></div>
+      </div>
+      <input type="file" id="fileLogD" hidden>
+    </div>
     <div class="dropzone" id="dropPlot">
       <button type="button" class="dzClear" id="clearPlot" hidden title="清除导入的请求分布图数据集：从下拉中移除，回到内置示例">✕ 清除</button>
       <b>导入 aisbench 请求分布图</b>（拖放或点击 · .html）
@@ -222,8 +272,81 @@
 </div>
 
 <main>
-  <!-- 左侧：测试参数配置 + vllm-ascend 服务化参数 -->
+  <!-- 左侧：vllm-ascend 服务化参数 + 测试参数配置 -->
   <aside>
+    <div class="panel">
+    <div class="panel-title">vllm-ascend 服务化参数<span class="tag" id="parModeTag">PD混部 · P/D 相同</span><button class="resetBtn" id="btnResetSvc" title="恢复：已导入日志时回日志基准值，否则回建议参数">↺ 初始</button></div>
+
+    <div class="parBlock" id="parBlockP">
+      <div class="parHead" id="parHeadP">并行策略</div>
+      <div class="parGrid">
+        <div class="field">
+          <div class="fl"><code class="pname">DP</code><span class="pbase" id="b_p_dp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_p_dp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">TP</code><span class="pbase" id="b_p_tp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_p_tp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">PP</code><span class="pbase" id="b_p_pp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_p_pp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">EP</code><span class="pbase" id="b_p_ep">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_p_ep" min="1" step="1" value="1"></div>
+        </div>
+      </div>
+      <div class="fh" style="margin-bottom:8px">数据 / 张量 / 流水线 / 专家并行 · 导入日志后自动填入 · EP 在 enable_expert_parallel=True 时为 DP×TP</div>
+    </div>
+    <div class="parBlock" id="parBlockD" hidden>
+      <div class="parHead">D 节点并行策略</div>
+      <div class="parGrid">
+        <div class="field">
+          <div class="fl"><code class="pname">DP</code><span class="pbase" id="b_d_dp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_d_dp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">TP</code><span class="pbase" id="b_d_tp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_d_tp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">PP</code><span class="pbase" id="b_d_pp">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_d_pp" min="1" step="1" value="1"></div>
+        </div>
+        <div class="field">
+          <div class="fl"><code class="pname">EP</code><span class="pbase" id="b_d_ep">基准 未导入</span></div>
+          <div class="fr"><input type="number" id="p_d_ep" min="1" step="1" value="1"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <div class="fl"><code class="pname">max-num-batched-tokens</code><span class="pbase" id="b_mnbt">基准 未导入</span></div>
+      <div class="fr">
+        <input type="number" id="p_mnbt" min="256" step="256">
+        <input type="range" id="p_mnbt_r" min="1024" max="65536" step="256">
+      </div>
+      <div class="fh">每步 token 预算（prefill + decode 共享）· 基准需导入服务化启动日志</div>
+    </div>
+    <div class="field">
+      <div class="fl"><code class="pname">max-num-seqs</code><span class="pbase" id="b_mns">基准 未导入</span></div>
+      <div class="fr">
+        <input type="number" id="p_mns" min="1" step="1">
+        <input type="range" id="p_mns_r" min="8" max="2048" step="8">
+      </div>
+      <div class="fh">RUNNING 队列上限 · 压低 → TTFT 恶化 / TPOT 改善</div>
+    </div>
+    <div class="field">
+      <div class="fl"><code class="pname">max-model-len</code><span class="pbase" id="b_mml">基准 未导入</span></div>
+      <div class="fr">
+        <input type="number" id="p_mml" min="512" step="256">
+        <input type="range" id="p_mml_r" min="1024" max="16384" step="256">
+      </div>
+      <div class="fh">ISL + OSL 上限 · 超出部分被截断</div>
+    </div>
+    </div>
+
     <div class="panel">
     <div class="panel-title">测试参数配置<span class="tag">客户端压测侧 · 基准为实测值（只读）</span><button class="resetBtn" id="btnResetTest" title="恢复：rate=实测λ · 并发=实测C0 · 闭环模式 · ISL=3500 · OSL 自动推导">↺ 初始</button></div>
 
@@ -265,35 +388,6 @@
         </select>
       </div>
       <div class="fh">闭环 = 到达由完成驱动（复现基准压测）· 开环 = 按时间轴独立注入</div>
-    </div>
-    </div>
-
-    <div class="panel">
-    <div class="panel-title">vllm-ascend 服务化参数<span class="tag">基准由服务化日志导入 · 修改后自动重仿真</span><button class="resetBtn" id="btnResetSvc" title="恢复：已导入日志时回日志基准值，否则回建议参数">↺ 初始</button></div>
-
-    <div class="field">
-      <div class="fl"><code class="pname">max-num-batched-tokens</code><span class="pbase" id="b_mnbt">基准 未导入</span></div>
-      <div class="fr">
-        <input type="number" id="p_mnbt" min="256" step="256">
-        <input type="range" id="p_mnbt_r" min="1024" max="65536" step="256">
-      </div>
-      <div class="fh">每步 token 预算（prefill + decode 共享）· 基准需导入服务化启动日志</div>
-    </div>
-    <div class="field">
-      <div class="fl"><code class="pname">max-num-seqs</code><span class="pbase" id="b_mns">基准 未导入</span></div>
-      <div class="fr">
-        <input type="number" id="p_mns" min="1" step="1">
-        <input type="range" id="p_mns_r" min="8" max="2048" step="8">
-      </div>
-      <div class="fh">RUNNING 队列上限 · 压低 → TTFT 恶化 / TPOT 改善</div>
-    </div>
-    <div class="field">
-      <div class="fl"><code class="pname">max-model-len</code><span class="pbase" id="b_mml">基准 未导入</span></div>
-      <div class="fr">
-        <input type="number" id="p_mml" min="512" step="256">
-        <input type="range" id="p_mml_r" min="1024" max="16384" step="256">
-      </div>
-      <div class="fh">ISL + OSL 上限 · 超出部分被截断</div>
     </div>
     </div>
 

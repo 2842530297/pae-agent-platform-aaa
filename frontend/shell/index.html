@@ -203,7 +203,14 @@
 
 <aside id="chat">
   <div id="chatResize" role="separator" aria-orientation="vertical" aria-label="拖动调整对话宽度" title="拖动调整宽度"></div>
-  <div class="chat-head">分析助手 <span id="chatScope" class="chat-scope"></span>
+  <div class="chat-head">
+    <div class="chat-head-brand">
+      <span class="chat-head-mark" aria-hidden="true"></span>
+      <div class="chat-head-titles">
+        <strong class="chat-head-title">分析助手</strong>
+        <span id="chatScope" class="chat-scope"></span>
+      </div>
+    </div>
     <button type="button" id="btnChatHide" title="隐藏分析助手" aria-label="隐藏分析助手">✕</button>
   </div>
   <div id="chatMount"></div>

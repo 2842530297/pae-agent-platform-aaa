@@ -106,6 +106,7 @@ footer, .footer, .built-with { display: none !important; }
 }
 .gradio-container .prose #pae-html #pae-shell #topTitle,
 .gradio-container .prose #pae-html #pae-shell .chat-head,
+.gradio-container .prose #pae-html #pae-shell .chat-head-title,
 .gradio-container .prose #pae-html #pae-shell .home-hero h1,
 .gradio-container .prose #pae-html #pae-shell .home-group-card h2,
 .gradio-container .prose #pae-html #pae-shell .home-modal-box h3,

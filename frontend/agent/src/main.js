@@ -569,7 +569,7 @@ function mount() {
   host.setAttribute('data-pae-chat', '1');
 
   const wrap = el('div', 'pae-chat');
-  const hint = el('div', 'pae-chat-hint', '可问负载分析或显存计算。Profiling 数据留在本机，模型只看到聚合结果。');
+  const hint = el('div', 'pae-chat-hint', '可问负载分析、显存或调度。数据留在本机，模型只看到聚合结果。');
   const log = el('div', 'pae-chat-log');
   const form = el('div', 'pae-chat-form');
   const box = document.createElement('textarea');

@@ -1707,6 +1707,20 @@ function qwenFileRows(opts) {
       addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', lastE + 280, 40);
       if (p === 0) info.tailEnd = lastE + 320;
     }
+    // 3.6 实测草稿：ArgMax 尚未到时先出现「单独 Gemma」再「Gemma+MatMulV3+其余算子」
+    if (opts.specLoneGemma) {
+      var gLone = lastE + 80;
+      addKernel(rows, HEAD, Q_GEMMA, gLone, 8);
+      addKernel(rows, HEAD, Q_GEMMA, gLone + 20, 8);
+      addKernel(rows, HEAD, 'aclnnMatmul_MatMulV3Common_MatMulV3', gLone + 40, 30);
+      addKernel(rows, HEAD, 'aclnnCopy_CopyAiCore_Copy', gLone + 80, 4);
+      addKernel(rows, HEAD, 'aclnnAdd_AddAiCore_Add', gLone + 90, 4);
+      addKernel(rows, HEAD, G_CAST, gLone + 100, 4);
+      addKernel(rows, HEAD, 'aclnnMul_MulAiCore_Mul', gLone + 110, 4);
+      addKernel(rows, HEAD, Q_MAT, gLone + 120, 20);
+      addKernel(rows, HEAD, Q_SWI, gLone + 150, 20);
+      lastE = gLone + 170;
+    }
     var a1 = { s: lastE + 500, d: 100, e: lastE + 600 };
     if (!opts.noArg) addKernel(rows, HEAD, G_ARG, a1.s, a1.d);
     if (p === 0) info.arg = opts.noArg ? [] : [a1];
@@ -2265,6 +2279,26 @@ sec('Qwen3.6-27B: 与 3.5 同一套 ArgMax 后 Gemma→ArgMax 投机，不并入
   eq(nsG[0], 64, 'GDN chunk1 = 64');
   eq(nsG[1], 64, 'GDN chunk2 = 64');
   ok(recGdn.summary.mtpN >= 3, '3.6 GDN mtpN≥3 — ' + recGdn.summary.mtpN);
+});
+
+sec('Qwen3.6-27B: ArgMax 前的单独 Gemma 窗 + Gemma+MatMulV3 是投机，不计层', function () {
+  var f = qwenFileRows({ nLayers: 64, ffn: 'dense', specLoneGemma: true });
+  var seg = parseQwen(f);
+  var rec = D.buildWhole({ key: 'q36lone', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'Qwen3.6-27B', '单独 Gemma + Gemma/MatMulV3 草稿仍命中 3.6');
+  eq(rec.layers, 64, '64 层（两段 Gemma 草稿不计层）');
+  eq(rec.confidence, 'exact', 'exact');
+  var ns = rec.passes.filter(function (p) { return !p.sampling; })
+    .map(function (p) { return p.layerUnits; });
+  eq(ns[0], 64, '主 chunk 仍 64 层');
+  var nSpec = 0;
+  seg.windows.forEach(function (w) { if (w.spec || w.short || w.tail) nSpec++; });
+  ok(nSpec >= 1, '草稿窗已标 spec/short/tail — ' + nSpec);
+  var modelWins = 0;
+  seg.windows.forEach(function (w) {
+    if (w && !w.short && !w.tail && !w.spec) modelWins++;
+  });
+  eq(modelWins, 128, '模型窗 128 = 64 对（无单独 Gemma 层窗）');
 });
 
 sec('Qwen3.5 MoE 系列（35B/122B/397B）: MoE 证据切窗（moe 标记）与整模型判别', function () {

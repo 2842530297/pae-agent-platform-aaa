@@ -831,8 +831,9 @@ function () {
    *     fused_gdn_gating / recompute_w_u_fwd（la 标记）；
    *   FFN = 窗内 SwiGLU/QuantMatmul/MatMul（ffn 标记）；MoE 证据算子 → moe 标记；
    *   后处理 = 链末奇数模块 AddRmsNormBias ~ ArgMaxV2（tail，不计层）；
-   *   ArgMaxV2 断链；投机：主模型 ArgMax 之后 GemmaRmsNorm→ArgMaxV2 为一步，
-   *     一步内可有多个 GemmaRmsNorm（不当新层/新步）；不得并入下一主 chunk 层数。
+   *   ArgMaxV2 断链；投机：主模型完整 FFN 对之后的 GemmaRmsNorm 起（ArgMax 可在草稿后），
+   *     一步 = GemmaRmsNorm → ArgMaxV2；一步内多个 GemmaRmsNorm 并入同一注意窗
+   *     （单独 Gemma 窗不得另计层）；不得并入下一主 chunk 层数。
    *     无逐步 ArgMax 的短草稿同样标 spec。slot_mapping 只切下一主 chunk，不结束投机区。 */
   function qwenChainWindows(rowN, rowS, rowD, sem, warnings) {
     var wins = [];
@@ -959,12 +960,20 @@ function () {
       }
       prevSlot = false;
       if (isQwenGemmaName(nm, sem)) {          // 链起点（容错：层内出现亦按模块界处理）
-        // 一步投机内可有多个 Gemma：仍在注意模块里则吸收，不当新层
-        if (afterMain && chain && cur && cur.role === 'attn') {
+        // 连续 Gemma：仍在注意模块则吸收（单独 Gemma 窗 + Gemma+matmul 不当两层）
+        if (chain && cur && cur.role === 'attn') {
           if (e > cur.maxE) cur.maxE = e;
           continue;
         }
+        var closedMoe = !!(cur && cur.role === 'moe');
         if (cur) closeAt(s, ri);
+        // 主模型已走完整 FFN 对后又见 Gemma、且无 slot 硬断 → 投机起
+        // （3.6 草稿常在 ArgMax 之前：Gemma 独窗 + Gemma+MatMulV3）
+        if (chain && closedMoe && (wins.length - chainWin0) >= 4) {
+          finishQwenChain(null, null);
+          chain = false;
+          if (sawMain && !pendingBrk) afterMain = true;
+        }
         // 投机步已闭合（对窗/短 FA 链）后再来 Gemma = 下一步投机或下一主链
         if (afterMain && chain) {
           var hiG = wins.length - 1;

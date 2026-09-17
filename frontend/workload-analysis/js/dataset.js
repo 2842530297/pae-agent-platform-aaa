@@ -92,8 +92,10 @@ function () {
    *      同一口径：主 ArgMax 后至下一步 ArgMax 为一步，不得并入前后 chunk 层数）。
    *  26 = 模型库加入 Qwen3.6-27B（16×(LA×3+FA×1)=64 层 Dense，与 3.5-27B 同结构）。
    *  27 = Qwen3.6-27B 与 3.5 同一套投机规则；chunk 前/后缀符合结构即可大胆标模型
-   *      （对窗残层最多剥 16，不再卡在 6 层导致 64+MTP 未识别）。 */
-  var ENGINE_VER = 27;
+   *      （对窗残层最多剥 16，不再卡在 6 层导致 64+MTP 未识别）。
+   *  28 = 主链完整 FFN 后再见 GemmaRmsNorm（ArgMax 尚未到）视为投机起；连续 Gemma
+   *      并入同一注意窗（单独 Gemma 窗 + Gemma+MatMulV3 窗不再拆成层）。 */
+  var ENGINE_VER = 28;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -253,6 +255,7 @@ function () {
     // 未打 spec 时：Qwen GQA/GDN 对窗、DeepSeek SWA、GLM DSA 草稿
     if (u.w0 && u.w0.fa && u.w1 && (u.w1.moe || u.w1.ffn || u.kind === 'pair')) return true;
     if (u.w0 && u.w0.la && u.w1) return true;
+    if (u.kind === 'single' && u.w0 && u.w0.role === 'attn') return true;
     return !!(u.w0 && (u.w0.sa || u.w0.dsa) && u.w1);
   }
   function leftoverOk(xs, extra, maxBold, maxExtra, bold) {

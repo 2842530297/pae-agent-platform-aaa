@@ -289,9 +289,11 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
 .home-groups.is-busy .home-group-add,
 .home-groups.is-busy .home-group-add-src > button { cursor:wait; }
 .home-group-hint {
-  margin:10px 36px 0; font-size:13px; color:var(--fg2); line-height:1.55; max-width:640px;
+  flex:0 1 280px; align-self:center;
+  margin:0 0 0 4px; padding:0;
+  font-size:13px; color:var(--fg2); line-height:1.55; max-width:320px;
 }
-.home-group-hint[hidden] { display:none; }
+.home-group-hint[hidden] { display:none !important; }
 .home-modal[hidden] { display:none !important; }
 .home-modal {
   position:fixed; inset:0; z-index:80;

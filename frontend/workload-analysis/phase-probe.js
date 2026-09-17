@@ -1,10 +1,10 @@
-/* phase-probe.js — 遍相位（Prefill/Decode）算子证据侦查（Node 专用，零依赖，只读不改库）
+/* phase-probe.js — chunk 相位（Prefill/Decode）算子证据侦查（Node 专用，零依赖，只读不改库）
  *
  * 用法：node phase-probe.js <rank 目录或根目录> [更多…]
  * 输出（每 rank 一段）：
- *   1) 逐遍摘要：时长 / 窗数 / 采样标记 / 当前 phase / 算子数
- *   2) 每遍 Top 算子（按时长降序，前 10）：算子名简化 · 次数 · 总时长
- *   3) 跨遍对比建议：只在某组遍出现的算子（区分 prefill/decode 的候选证据）
+ *   1) 逐 chunk 摘要：时长 / 窗数 / 采样标记 / 当前 phase / 算子数
+ *   2) 每个 chunk Top 算子（按时长降序，前 10）：算子名简化 · 次数 · 总时长
+ *   3) 跨 chunk 对比建议：只在某组 chunk 出现的算子（区分 prefill/decode 的候选证据）
  * 目的：为 models.js phaseHints 补充 GLM（A3）/ DeepSeek（cc192）的实测算子名。 */
 'use strict';
 const fs = require('fs');
@@ -70,9 +70,9 @@ function probeRank(dir) {
   const r = pw.parseText(text, path.basename(dir));
   const seg = r.seg;
   if (!seg) { console.log('  解析失败：' + r.err); return; }
-  console.log('\n---- ' + path.basename(dir) + '：' + seg.passes.length + ' 遍 · 方案=' + (seg.scheme || '无') +
+  console.log('\n---- ' + path.basename(dir) + '：' + seg.passes.length + ' chunk · 方案=' + (seg.scheme || '无') +
     ' · mode=' + seg.mode);
-  // 逐遍算子直方图（时间域归属，同 phaseOfPass 口径）
+  // 逐 chunk 算子直方图（时间域归属，同 phaseOfPass 口径）
   const perPassHist = [];
   seg.passes.forEach(function (p, pi) {
     const hist = {};
@@ -90,13 +90,13 @@ function probeRank(dir) {
     const top = Object.keys(hist).map(function (k) { return hist[k]; })
       .sort(function (a, b) { return b.us - a.us; }).slice(0, 10);
     perPassHist.push({ p: p, top: top, nOps: Object.keys(hist).length });
-    console.log('  遍 ' + (pi + 1) + (p.sampling ? '(采样)' : '') + ' [' + (p.phase || '?') + ']' +
+    console.log('  chunk ' + (pi + 1) + (p.sampling ? '(采样)' : '') + ' [' + (p.phase || '?') + ']' +
       ' ' + (p.e - p.s) + 'µs · 窗' + p.nWin + ' · 算子' + Object.keys(hist).length);
     console.log('    ' + top.map(function (t) {
       return t.full.replace(/^aclnn/, '').slice(0, 44) + '×' + t.n + '(' + Math.round(t.us / 1000) + 'ms)';
     }).join('\n    '));
   });
-  // 跨遍对比：把遍按时长中位数粗分两组（长=疑似 prefill、短=疑似 decode/采样），
+  // 跨 chunk 对比：把 chunk 按时长中位数粗分两组（长=疑似 prefill、短=疑似 decode/采样），
   // 找只在一组出现的算子（按时长占比排序）
   const durs = seg.passes.map(function (p) { return p.e - p.s; }).sort(function (a, b) { return a - b; });
   const med = durs.length ? durs[Math.floor(durs.length / 2)] : 0;
@@ -113,11 +113,11 @@ function probeRank(dir) {
     .sort(function (a, b) { return longOps[b].us - longOps[a].us; }).slice(0, 12);
   const onlyShort = Object.keys(shortOps).filter(function (k) { return !longOps[k]; })
     .sort(function (a, b) { return shortOps[b].us - shortOps[a].us; }).slice(0, 12);
-  console.log('  == 中位时长 ' + med + 'µs 分组：仅长遍出现（prefill 候选证据）==');
+  console.log('  == 中位时长 ' + med + 'µs 分组：仅长 chunk 出现（prefill 候选证据）==');
   onlyLong.forEach(function (k) {
     console.log('    ' + k.replace(/^aclnn/, '').slice(0, 60) + ' ×' + longOps[k].n + ' (' + Math.round(longOps[k].us / 1000) + 'ms)');
   });
-  console.log('  == 仅短遍出现（decode/采样 候选证据）==');
+  console.log('  == 仅短 chunk 出现（decode/采样 候选证据）==');
   onlyShort.forEach(function (k) {
     console.log('    ' + k.replace(/^aclnn/, '').slice(0, 60) + ' ×' + shortOps[k].n + ' (' + Math.round(shortOps[k].us / 1000) + 'ms)');
   });
@@ -128,6 +128,6 @@ if (!roots.length) { console.log('用法：node phase-probe.js <目录>…'); pr
 roots.forEach(function (root) {
   const dirs = findRankDirs(root);
   console.log('\n########## ' + root + '（' + dirs.length + ' rank）##########');
-  // 只详查前 2 个 rank（同 run 各卡遍结构同构）
+  // 只详查前 2 个 rank（同 run 各卡 chunk 结构同构）
   dirs.slice(0, 2).forEach(probeRank);
 });

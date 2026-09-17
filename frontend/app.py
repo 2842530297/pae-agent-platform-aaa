@@ -71,7 +71,9 @@ html, body {
 })();
 </script>
 <script src="__QUERY_JS__"></script>
+<script src="__GROUP_JS__"></script>
 <script src="__QUERY_HOST__"></script>
+<script src="__GROUP_HOST__"></script>
 <script src="__SHELL_JS__" defer></script>
 <script src="__AGENT_MD__" defer></script>
 <script src="__AGENT_JS__" defer></script>
@@ -105,10 +107,20 @@ footer, .footer, .built-with { display: none !important; }
 .gradio-container .prose #pae-html #pae-shell #topTitle,
 .gradio-container .prose #pae-html #pae-shell .chat-head,
 .gradio-container .prose #pae-html #pae-shell .home-hero h1,
+.gradio-container .prose #pae-html #pae-shell .home-group-card h2,
+.gradio-container .prose #pae-html #pae-shell .home-modal-box h3,
+.gradio-container .prose #pae-html #pae-shell .home-import-title strong,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h1,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h2,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md h3 {
   color: var(--heading) !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-visit-stats {
+  color: var(--fg3) !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-visit-stats b {
+  color: var(--fg2) !important;
+  font-weight: 600 !important;
 }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
   color: var(--placeholder) !important;
@@ -162,7 +174,9 @@ def _render_head(cache: StaticCache) -> str:
     return (
         HEAD_TEMPLATE.replace("__SHELL_CSS__", cache.url("/shell/shell.css"))
         .replace("__QUERY_JS__", cache.url("/query/core.js"))
+        .replace("__GROUP_JS__", cache.url("/query/group.js"))
         .replace("__QUERY_HOST__", cache.url("/query/host.js"))
+        .replace("__GROUP_HOST__", cache.url("/query/group_host.js"))
         .replace("__SHELL_JS__", cache.url("/shell/shell.js"))
         .replace("__AGENT_MD__", cache.url("/agent/md.js"))
         .replace("__AGENT_JS__", cache.url("/agent/dist/agent.bundle.js"))
@@ -181,7 +195,7 @@ def _html_component(markup: str):
 
 def build_blocks(head: str) -> gr.Blocks:
     with gr.Blocks(
-        title="昇启AI agent平台",
+        title="AI可视化负载分析平台",
         css=GRADIO_CSS,
         head=head,
         fill_height=True,
@@ -217,7 +231,7 @@ def create_app() -> FastAPI:
         ]
     )
     app = FastAPI(
-        title="昇启AI agent平台",
+        title="AI可视化负载分析平台",
         docs_url=None,
         redoc_url=None,
         redirect_slashes=False,

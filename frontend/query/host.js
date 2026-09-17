@@ -1,4 +1,4 @@
-/* host.js — 查询层宿主：工作台挂载 Profiling 与调度三源、IndexedDB 恢复、register 到 PA.query。
+/* host.js — 查询层宿主：当前数据组内挂载 Profiling 与调度三源、IndexedDB 恢复、register 到 PA.query。
  * Profiling 懒加载 scanner；调度懒加载 /vllm-scheduler/js/parser.js（不加载 ui.js / app.js）。
  */
 (function (root) {
@@ -21,6 +21,7 @@
     '/query/pipeline.js'
   ];
   var engineP = null;
+  var groupHostP = null;
   var schedHostP = null;
   var currentMeta = null;
   var listeners = [];
@@ -54,6 +55,16 @@
     return engineP;
   }
 
+  function loadGroupHost() {
+    if (groupHostP) return groupHostP;
+    groupHostP = loadEngine().then(function () {
+      return loadScript('/query/group.js');
+    }).then(function () {
+      return loadScript('/query/group_host.js');
+    });
+    return groupHostP;
+  }
+
   function loadSchedHost() {
     if (schedHostP) return schedHostP;
     schedHostP = loadScript('/query/scheduler_host.js').then(function () {
@@ -65,6 +76,26 @@
     return schedHostP;
   }
 
+  function groupApi() { return root.PA && root.PA.group; }
+
+  function activeGroupId() {
+    var g = groupApi();
+    return g && g.activeId ? g.activeId() : null;
+  }
+
+  function groupLabel() {
+    var g = groupApi();
+    return (g && g.activeName && g.activeName()) || '';
+  }
+
+  function setWork(on) {
+    busy = !!on;
+    var g = groupApi();
+    if (!g) return;
+    if (on) { if (g.beginWork) g.beginWork(); }
+    else if (g.endWork) g.endWork();
+  }
+
   function parallelOf(rec) {
     var SCAN = root.PA && root.PA.scanner;
     if (SCAN && SCAN.summarizeParallel) return SCAN.summarizeParallel(rec && rec.ranks);
@@ -74,6 +105,8 @@
   function snapshot(rec, extra) {
     extra = extra || {};
     var par = parallelOf(rec);
+    var g = groupApi();
+    var meta = g && g.snapshotMeta ? g.snapshotMeta() : null;
     return {
       type: 'pae-query',
       action: extra.action || 'activated',
@@ -85,7 +118,9 @@
       layers: rec ? rec.layers : null,
       form: rec ? rec.form : null,
       dp: par.dp, tp: par.tp, pp: par.pp, ep: par.ep,
-      label: rec && rec.name || '',
+      label: groupLabel() || (rec && rec.name) || '',
+      group_id: meta && meta.group_id || activeGroupId(),
+      group_name: meta && meta.group_name || groupLabel(),
       issues: extra.issues || null
     };
   }
@@ -101,7 +136,7 @@
     });
     var agent = root.PA && root.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!(meta && meta.ready));
-    if (agent && agent.setScope) agent.setScope((meta && meta.label) || '');
+    if (agent && agent.setScope) agent.setScope(groupLabel() || (meta && meta.label) || '');
   }
 
   function bindProfiling(rec, segs) {
@@ -157,11 +192,34 @@
     }, Promise.resolve());
   }
 
+  function clearProfiling() {
+    var api = root.PA && root.PA.profiling;
+    if (api && api.bind) api.bind(null);
+    currentMeta = null;
+    notify({
+      type: 'pae-query',
+      action: 'cleared',
+      source: 'profiling',
+      ready: false,
+      id: null,
+      label: groupLabel(),
+      group_id: activeGroupId()
+    });
+    renderList([]);
+  }
+
   function activate(id) {
+    if (!id) {
+      clearProfiling();
+      return Promise.resolve(null);
+    }
     return loadEngine().then(function () {
       var STORE = root.PA.store;
       return STORE.getRecord(id).then(function (rec) {
-        if (!rec) return null;
+        if (!rec) {
+          clearProfiling();
+          return null;
+        }
         var segs = typeof Map === 'function' ? new Map() : {};
         return STORE.listSegKeys(id).then(function (keys) {
           return Promise.all((keys || []).map(function (k) {
@@ -174,7 +232,6 @@
         }).then(function () {
           return hydrateFull(id, rec, segs);
         }).then(function () {
-          STORE.kvSet('pa:last', id);
           bindProfiling(rec, segs);
           notify(snapshot(rec));
           renderList();
@@ -184,9 +241,40 @@
     });
   }
 
+  function applyGroup(rec) {
+    var ds = rec && rec.members && rec.members.profiling;
+    if (!ds) {
+      clearProfiling();
+      return Promise.resolve(null);
+    }
+    return activate(ds);
+  }
+
+  function bindToGroup(datasetId) {
+    var g = groupApi();
+    var gid = activeGroupId();
+    if (!g || !gid) return Promise.resolve();
+    return g.patchMembers(gid, { profiling: datasetId || null });
+  }
+
   function mountProfiling() {
     if (busy) return Promise.resolve(null);
-    busy = true;
+    var g = groupApi();
+    var gid = activeGroupId();
+    if (!gid) {
+      setStatus('请先新建数据组', 'bad');
+      return Promise.resolve(null);
+    }
+    var curRec = g && g.active && g.active();
+    var oldId = curRec && curRec.members && curRec.members.profiling;
+    if (oldId) {
+      var ok = g && g.confirm
+        ? g.confirm('本组已有 Profiling，覆盖将删除旧缓存。继续？')
+        : window.confirm('本组已有 Profiling，覆盖将删除旧缓存。继续？');
+      if (!ok) return Promise.resolve(null);
+    }
+    setWork(true);
+    if (typeof clearLog === 'function') clearLog();
     setStatus('正在选择目录…', '');
     showProg(true);
     setProg(0, '选择 Profiling 目录');
@@ -204,7 +292,9 @@
           return null;
         }
         var planned = root.PA.pipeline.targetsFromScan(r);
-        setStatus('正在读取并解析「' + planned.rootName + '」…', '');
+        setStatus('本地目录：' + planned.rootName, '');
+        appendLog('dim', '本地目录：' + planned.rootName);
+        setProg(0.02, '本地目录：' + planned.rootName);
         return root.PA.pipeline.run({
           scanRes: r,
           targets: planned.targets,
@@ -218,14 +308,20 @@
             setStatus(out.fatal || '挂载失败', 'bad');
             return null;
           }
-          return hydrateFull(out.rec.id, out.rec, out.segs || new Map()).then(function () {
-            root.PA.store.kvSet('pa:last', out.rec.id);
+          var dropOld = (oldId && oldId !== out.rec.id && root.PA.store.deleteDataset)
+            ? root.PA.store.deleteDataset(oldId).catch(function () { return null; })
+            : Promise.resolve();
+          return dropOld.then(function () {
+            return bindToGroup(out.rec.id);
+          }).then(function () {
+            return hydrateFull(out.rec.id, out.rec, out.segs || new Map());
+          }).then(function () {
             bindProfiling(out.rec, out.segs || new Map());
             notify(snapshot(out.rec, { issues: out.issues && out.issues.length ? out.issues : null }));
             renderList();
             var extra = out.issues && out.issues.length ? '（部分失败 ' + out.issues.length + '）' : '';
-            setStatus('已挂载 ' + out.rec.name + extra, extra ? 'bad' : 'ok');
-            setProg(1, '完成');
+            setStatus('已挂载本地目录「' + out.rec.name + '」' + extra, extra ? 'bad' : 'ok');
+            setProg(1, '完成：' + out.rec.name);
             return out.rec;
           });
         });
@@ -238,23 +334,21 @@
         appendLog('err', msg);
       }
       return null;
-    }).finally(function () { busy = false; });
+    }).finally(function () { setWork(false); });
   }
 
   function remove(id, name) {
     if (!id) return Promise.resolve();
-    if (!window.confirm('删除「' + (name || id) + '」？将清除本机缓存，不可恢复。')) {
+    if (!window.confirm('从本组移除「' + (name || id) + '」？将清除本机缓存，不可恢复。')) {
       return Promise.resolve();
     }
     return loadEngine().then(function () {
       return root.PA.store.deleteDataset(id).then(function () {
-        if (currentMeta && currentMeta.id === id) {
-          try { root.PA.store.kvDel('pa:last'); } catch (e) {}
-          currentMeta = null;
-          notify({ type: 'pae-query', action: 'cleared', source: 'profiling', ready: false, id: null, label: '' });
-        }
-        renderList();
-        setStatus('已删除', 'ok');
+        return bindToGroup(null);
+      }).then(function () {
+        if (currentMeta && currentMeta.id === id) clearProfiling();
+        else renderList();
+        setStatus('已移除', 'ok');
       });
     }).catch(function (e) {
       setStatus('删除失败：' + ((e && e.message) || e), 'bad');
@@ -262,42 +356,66 @@
   }
 
   function restore() {
-    var prof = loadEngine().then(function () {
-      var STORE = root.PA.store;
-      return STORE.list().then(function (ls) {
-        renderList(ls);
-        return STORE.kvGet('pa:last').then(function (lastId) {
-          if (!lastId) return null;
-          var hit = (ls || []).filter(function (m) { return m.id === lastId; })[0];
-          if (!hit) return null;
-          return activate(lastId);
-        });
-      });
+    return loadGroupHost().then(function () {
+      return loadSchedHost();
+    }).then(function () {
+      if (root.PA.group && root.PA.group.bindUi) root.PA.group.bindUi();
+      if (root.PA.schedHost && root.PA.schedHost.bindUi) root.PA.schedHost.bindUi();
+      if (root.PA.group && root.PA.group.restore) return root.PA.group.restore();
     }).catch(function () { return null; });
-    var sched = loadSchedHost().then(function () {
-      var bind = (root.PA.schedHost && root.PA.schedHost.bindUi)
-        ? Promise.resolve(root.PA.schedHost.bindUi())
-        : Promise.resolve();
-      return bind.then(function () {
-        if (root.PA.schedHost && root.PA.schedHost.restore) return root.PA.schedHost.restore();
-      });
-    }).catch(function () { return null; });
-    return Promise.all([prof, sched]).then(function (xs) { return xs[0]; });
   }
 
   function $(id) { return document.getElementById(id); }
+  var hideTimer = null;
+  var TAG = { ok: '完成', err: '失败', warn: '注意', dim: '信息' };
+
+  function panel() { return $('mountPanel'); }
+
+  function showPanel() {
+    var p = panel();
+    if (!p) return;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    p.hidden = false;
+  }
+
+  function hidePanelSoon(ms) {
+    var p = panel();
+    if (!p) return;
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(function () {
+      hideTimer = null;
+      p.hidden = true;
+      clearLog();
+      showProg(false);
+    }, ms == null ? 2800 : ms);
+  }
+
+  function setPanelKind(kind) {
+    var p = panel();
+    if (!p) return;
+    p.classList.remove('is-run', 'is-ok', 'is-bad');
+    if (kind === 'ok') p.classList.add('is-ok');
+    else if (kind === 'bad') p.classList.add('is-bad');
+    else p.classList.add('is-run');
+  }
+
   function setStatus(text, kind) {
+    showPanel();
+    if (kind === 'ok') setPanelKind('ok');
+    else if (kind === 'bad') setPanelKind('bad');
+    else setPanelKind('run');
     var el = $('mountStatus');
-    if (!el) return;
-    el.textContent = text || '';
-    el.classList.remove('ok', 'bad');
-    if (kind) el.classList.add(kind);
+    if (el) el.textContent = text || '';
+    if (kind === 'ok') hidePanelSoon(3200);
+    if (kind === 'bad') hidePanelSoon(8000);
   }
   function showProg(on) {
     var el = $('mountProg');
     if (el) el.hidden = !on;
   }
   function setProg(pct, msg) {
+    showPanel();
+    if (busy) setPanelKind('run');
     showProg(true);
     var bar = $('mountBar');
     if (bar) bar.style.width = Math.round(Math.max(0, Math.min(1, pct || 0)) * 100) + '%';
@@ -305,17 +423,39 @@
     if (m) m.textContent = msg || '';
   }
   function appendLog(cls, text) {
-    var pre = $('mountLog');
-    if (!pre) return;
+    showPanel();
+    var box = $('mountLog');
+    if (!box) return;
+    box.hidden = false;
     var line = document.createElement('div');
-    line.className = cls || '';
-    line.textContent = text;
-    pre.appendChild(line);
-    pre.scrollTop = pre.scrollHeight;
+    line.className = 'home-import-line ' + (cls || 'dim');
+    var tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = TAG[cls] || TAG.dim;
+    var txt = document.createElement('span');
+    txt.className = 'txt';
+    txt.textContent = text;
+    line.appendChild(tag);
+    line.appendChild(txt);
+    box.appendChild(line);
+    box.scrollTop = box.scrollHeight;
   }
   function clearLog() {
-    var pre = $('mountLog');
-    if (pre) pre.textContent = '';
+    var box = $('mountLog');
+    if (box) { box.textContent = ''; box.hidden = true; }
+  }
+
+  function bindDismiss() {
+    var btn = $('btnMountDismiss');
+    if (!btn || btn.getAttribute('data-pae-bound')) return;
+    btn.setAttribute('data-pae-bound', '1');
+    btn.addEventListener('click', function () {
+      var p = panel();
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+      if (p) p.hidden = true;
+      clearLog();
+      showProg(false);
+    });
   }
 
   function renderList(lsIn) {
@@ -326,11 +466,11 @@
       if (!ls || !ls.length) {
         var empty = document.createElement('p');
         empty.className = 'home-mount-empty';
-        empty.textContent = '尚未挂载。选择本机昇腾 Profiling 输出目录。';
+        empty.textContent = '本组尚未挂载 Profiling。选择本机昇腾 Profiling 输出目录。';
         box.appendChild(empty);
         return;
       }
-      ls.slice().reverse().forEach(function (m) {
+      ls.forEach(function (m) {
         var row = document.createElement('div');
         row.className = 'home-mount-row' + (currentMeta && currentMeta.id === m.id ? ' is-on' : '');
         var info = document.createElement('div');
@@ -345,15 +485,10 @@
         info.appendChild(sub);
         var acts = document.createElement('div');
         acts.className = 'home-mount-acts';
-        var bOpen = document.createElement('button');
-        bOpen.type = 'button';
-        bOpen.textContent = '使用';
-        bOpen.onclick = function () { activate(m.id); };
         var bDel = document.createElement('button');
         bDel.type = 'button';
-        bDel.textContent = '删除';
+        bDel.textContent = '移除';
         bDel.onclick = function () { remove(m.id, m.name); };
-        acts.appendChild(bOpen);
         acts.appendChild(bDel);
         row.appendChild(info);
         row.appendChild(acts);
@@ -361,8 +496,13 @@
       });
     };
     if (lsIn) { go(lsIn); return; }
-    if (!root.PA || !root.PA.store) { go([]); return; }
-    root.PA.store.list().then(go).catch(function () { go([]); });
+    var gid = activeGroupId();
+    var rec = groupApi() && groupApi().active && groupApi().active();
+    var ds = rec && rec.members && rec.members.profiling;
+    if (!gid || !ds || !root.PA || !root.PA.store) { go([]); return; }
+    root.PA.store.getMeta(ds).then(function (m) {
+      go(m ? [m] : []);
+    }).catch(function () { go([]); });
   }
 
   function bindUi() {
@@ -384,11 +524,15 @@
     loadEngine: loadEngine,
     mountProfiling: mountProfiling,
     activate: activate,
+    applyGroup: applyGroup,
+    clearProfiling: clearProfiling,
     remove: remove,
     restore: restore,
     current: function () { return currentMeta; },
+    isBusy: function () { return busy || !!(groupApi() && groupApi().isBusy && groupApi().isBusy()); },
     on: on,
     bindUi: bindUi,
+    setImportStatus: setStatus,
     notifyCurrent: function () { if (currentMeta) notify(currentMeta); },
     notifyScheduler: function () {
       if (root.PA.schedHost) root.PA.schedHost.notify();
@@ -399,16 +543,17 @@
   };
 
   function bootUi() {
+    bindDismiss();
     bindUi();
     setTimeout(function () { restore(); }, 0);
   }
   function waitUi() {
-    if (document.getElementById('btnMountProfiling')) {
+    if (document.getElementById('groupBar') || document.getElementById('btnMountProfiling')) {
       bootUi();
       return;
     }
     var ob = new MutationObserver(function () {
-      if (document.getElementById('btnMountProfiling')) {
+      if (document.getElementById('groupBar') || document.getElementById('btnMountProfiling')) {
         ob.disconnect();
         bootUi();
       }

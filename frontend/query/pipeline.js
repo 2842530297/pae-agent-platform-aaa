@@ -112,9 +112,19 @@
     var id = U.hash6(rootName + '-' + Date.now()) + U.nowBase36();
     var n = targets.length;
     var dirOf = {}, labelOf = {};
+
+    function localPath(rel) {
+      var r = String(rel || '').replace(/^[/\\]+/, '');
+      if (!rootName) return r || '（未知路径）';
+      if (!r || r === rootName || r.indexOf(rootName + '/') === 0 || r.indexOf(rootName + '\\') === 0) {
+        return r || rootName;
+      }
+      return rootName + '/' + r;
+    }
+
     targets.forEach(function (t) {
       dirOf[t.key] = t.dir;
-      labelOf[t.key] = t.dir + '/kernel_details.csv';
+      labelOf[t.key] = localPath(t.dir + '/kernel_details.csv');
     });
     var files = new Map();
     var failed = new Map();
@@ -125,6 +135,7 @@
     function logLine(cls, text) { onLog(cls, text); }
 
     return (async function () {
+      if (rootName) logLine('dim', '本地目录：' + rootName);
       for (var i = 0; i < n; i++) {
         var t = targets[i], L = labelOf[t.key];
         logLine('dim', '准备读取 [' + (i + 1) + '/' + n + ']：' + L);
@@ -140,7 +151,7 @@
           onProgress((i + 1) / n, '读取失败：' + L);
           continue;
         }
-        L = t.dir + '/' + (tf.fileName || 'kernel_details.csv');
+        L = localPath(t.dir + '/' + (tf.fileName || 'kernel_details.csv'));
         labelOf[t.key] = L;
         var size = tf.file.size || 0, accB = 0, lastT = 0, closed = false;
         var rd;

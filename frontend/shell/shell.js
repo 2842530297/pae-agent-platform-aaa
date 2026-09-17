@@ -39,6 +39,141 @@
   window.paePage = function () { return current; };
   window.paeReadSid();
 
+  function formatVisit(n) {
+    var s = String(Math.trunc(Number(n) || 0));
+    return s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function paintVisitStats(data) {
+    var el = document.getElementById('homeVisitStats');
+    if (!el || !data) return;
+    var total = Number(data.uv != null ? data.uv : data.pv);
+    var today = Number(data.today_uv != null ? data.today_uv : data.today_pv);
+    if (!isFinite(total) || !isFinite(today) || total < 0 || today < 0) return;
+    el.innerHTML = '累计访客 <b>' + formatVisit(total) + '</b> · 今日访客 <b>' + formatVisit(today) + '</b>';
+    el.hidden = false;
+  }
+  function pingVisit() {
+    if (window.__paePvSent) return;
+    window.__paePvSent = true;
+    var sid = window.paeReadSid();
+    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
+    fetch('/api/v1/stats/pageview', { method: 'POST', headers: headers, body: '{}' })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
+      .then(paintVisitStats)
+      .catch(function () {});
+  }
+  pingVisit();
+
+  var lastPvPage = null;
+  function pingPage(page) {
+    if (!PAGES[page] || page === lastPvPage) return;
+    lastPvPage = page;
+    var sid = window.paeReadSid();
+    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
+    fetch('/api/v1/stats/pageview', {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({ page: page })
+    }).catch(function () {});
+  }
+
+  function feedbackUI() {
+    var modal = document.getElementById('feedbackModal');
+    var form = document.getElementById('feedbackForm');
+    var btn = document.getElementById('btnFeedback');
+    var msg = document.getElementById('feedbackMsg');
+    var submit = document.getElementById('feedbackSubmit');
+    if (!modal || !form || !btn) return;
+
+    function open() {
+      if (msg) {
+        msg.hidden = true;
+        msg.textContent = '';
+        msg.classList.remove('is-err');
+      }
+      form.reset();
+      modal.hidden = false;
+      var body = document.getElementById('feedbackBody');
+      if (body) body.focus();
+    }
+    function close() {
+      modal.hidden = true;
+      if (submit) submit.disabled = false;
+    }
+    btn.addEventListener('click', open);
+    modal.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.getAttribute && t.getAttribute('data-fb-close')) close();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !modal.hidden) close();
+    });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var kindEl = document.getElementById('feedbackKind');
+      var bodyEl = document.getElementById('feedbackBody');
+      var contactEl = document.getElementById('feedbackContact');
+      var kind = kindEl ? kindEl.value : 'problem';
+      var body = bodyEl ? String(bodyEl.value || '').trim() : '';
+      var contact = contactEl ? String(contactEl.value || '').trim() : '';
+      if (!body) {
+        if (msg) {
+          msg.hidden = false;
+          msg.classList.add('is-err');
+          msg.textContent = '请填写意见正文';
+        }
+        return;
+      }
+      if (submit) submit.disabled = true;
+      if (msg) {
+        msg.hidden = false;
+        msg.classList.remove('is-err');
+        msg.textContent = '提交中…';
+      }
+      var sid = window.paeReadSid();
+      fetch('/api/v1/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-PAE-Session': sid },
+        body: JSON.stringify({
+          kind: kind,
+          body: body,
+          contact: contact,
+          page: current
+        })
+      })
+        .then(function (r) {
+          return r.json().then(function (data) {
+            return { ok: r.ok, status: r.status, data: data };
+          }).catch(function () {
+            return { ok: r.ok, status: r.status, data: null };
+          });
+        })
+        .then(function (res) {
+          if (res.ok) {
+            if (msg) {
+              msg.classList.remove('is-err');
+              msg.textContent = '已提交，感谢反馈';
+            }
+            setTimeout(close, 700);
+            return;
+          }
+          var detail = (res.data && (res.data.detail || res.data.error)) || '';
+          if (msg) {
+            msg.classList.add('is-err');
+            msg.textContent = detail || (res.status === 429 ? '提交过于频繁，请稍后再试' : '提交失败，请稍后重试');
+          }
+          if (submit) submit.disabled = false;
+        })
+        .catch(function () {
+          if (msg) {
+            msg.classList.add('is-err');
+            msg.textContent = '网络异常，请稍后重试';
+          }
+          if (submit) submit.disabled = false;
+        });
+    });
+  }
+
   function applyTheme(theme) {
     var root = document.documentElement;
     var dark = theme === 'dark';
@@ -133,13 +268,21 @@
     try {
       frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
     } catch (e) {}
+    if (window.PA && window.PA.host && window.PA.host.notifyCurrent) {
+      window.PA.host.notifyCurrent();
+    }
   }
 
   function sendKvInit() {
     var frame = document.getElementById('frame-kv');
-    if (!frame || !frame.contentWindow || !profilingCtx) return;
-    var msg = { type: 'pae-memory-init' };
-    Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
+    if (!frame || !frame.contentWindow) return;
+    var msg;
+    if (!profilingCtx) {
+      msg = { type: 'pae-memory-init', action: 'cleared' };
+    } else {
+      msg = { type: 'pae-memory-init' };
+      Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
+    }
     try { frame.contentWindow.postMessage(msg, window.location.origin); } catch (e) {}
   }
 
@@ -205,6 +348,7 @@
     current = page;
     markNav(page);
     showView(page);
+    pingPage(page);
     if (page === 'workload-analysis') ensureWorkload();
     if (page === 'kv-calculator') ensureKv();
     if (page === 'vllm-scheduler') ensureScheduler();
@@ -217,11 +361,15 @@
 
   function applyProfilingCtx(d) {
     if (!d || d.source === 'scheduler') return;
-    if (d.action === 'cleared') {
+    if (d.action === 'cleared' || d.ready === false) {
       profilingCtx = null;
+      sendKvInit();
       var agentOff = window.PA && window.PA.agent;
       if (agentOff && agentOff.setReady) agentOff.setReady(false);
-      if (agentOff && agentOff.setScope) agentOff.setScope('');
+      if (agentOff && agentOff.setScope) {
+        var g = window.PA && window.PA.group;
+        agentOff.setScope((g && g.activeName && g.activeName()) || '');
+      }
       return;
     }
     profilingCtx = {
@@ -237,7 +385,10 @@
     sendKvInit();
     var agent = window.PA && window.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!d.ready);
-    if (agent && agent.setScope) agent.setScope(d.label || '');
+    if (agent && agent.setScope) {
+      var g2 = window.PA && window.PA.group;
+      agent.setScope((g2 && g2.activeName && g2.activeName()) || d.label || '');
+    }
   }
 
   window.addEventListener('hashchange', function () {
@@ -371,6 +522,7 @@
     window.__paeShellBooted = true;
     navToggle();
     themeToggle();
+    feedbackUI();
     chatResize();
     if (window.PA && window.PA.host) {
       if (window.PA.host.on) {

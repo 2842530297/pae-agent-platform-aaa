@@ -61,7 +61,7 @@
 
   /* ---------------- 旧数据集自动迁移（引擎语义升级） ----------------
    * 记录在导入时刻由当时的引擎组装并固化进 IndexedDB——解析语义升级（如 Qwen 模型
-   * 尾窗剔除、遍相位）后，旧记录仍停留在旧结论（如「未知模型 实测 41 层」），且打开
+   * 尾窗剔除、chunk 相位）后，旧记录仍停留在旧结论（如「未知模型 实测 41 层」），且打开
    * 缓存数据集不会重新组装。这里按 rec._ver 比对：不符 → 用导入时缓存的 CSV blob
    * 重解析重组装（无需重新授权目录），记录与精简 seg 快照一并刷新。 */
   function migrateRecord(id, oldRec) {
@@ -654,13 +654,24 @@
     if (!SCAN.isHandleApi()) {
       UI.setStatus('当前浏览器未提供目录授权 API（File System Access）—— 请用 Chrome / Edge 打开（file:// 直开或 HTTPS 环境）。', 'bad');
     }
-    var start = updateList().then(readLast).then(function (lastId) {
-      if (lastId) {
-        var meta = list.filter(function (m) { return m.id === lastId; })[0];
-        if (meta) return open(lastId);
+    var start = updateList().then(function () {
+      var embed = typeof document !== 'undefined' && document.documentElement.classList.contains('pae-embed');
+      if (embed) {
+        try {
+          var host = window.parent && window.parent !== window && window.parent.PA && window.parent.PA.host;
+          if (host && typeof host.notifyCurrent === 'function') host.notifyCurrent();
+        } catch (e) { /* ignore */ }
+        UI.viewGallery();
+        return null;
       }
-      UI.viewGallery();
-      return null;
+      return readLast().then(function (lastId) {
+        if (lastId) {
+          var meta = list.filter(function (m) { return m.id === lastId; })[0];
+          if (meta) return open(lastId);
+        }
+        UI.viewGallery();
+        return null;
+      });
     });
     return start;
   }
@@ -682,7 +693,14 @@
     window.addEventListener('message', function (e) {
       if (e.origin !== location.origin) return;
       var d = e.data;
-      if (!d || d.type !== 'pae-query' || d.action !== 'activated' || !d.id) return;
+      if (!d || d.type !== 'pae-query' || d.source === 'scheduler') return;
+      if (d.action === 'cleared' || !d.id) {
+        cur = null;
+        fullLoaders.clear();
+        UI.viewGallery();
+        return;
+      }
+      if (d.action !== 'activated' || !d.id) return;
       updateList().then(function () { open(d.id); });
     });
   }

@@ -26,9 +26,11 @@
   - config 均为官方 ModelScope 拉取并离线内置(`tools/model_configs/`);Kimi 系列的 mla override 与 Qwen3.8/MiniMax 参数量由工具级扩展补齐(结构可推导,见 build_presets.py 注释);kvcache.ai 有但引擎不兼容的架构(Kimi-K3/GLM-5.3 KDA、MiniMax-M3 MSA、Gemma/Cohere-A/MiMo 混合 SWA 等)未收录
 - **量化格式**:下拉选择 bf16 / w8a8 / w4a8 / fp8,与模型解耦
 - 选完模型自动填入参考部署默认(设备/卡数/长度/TP/launch 参数/MTP/c8 开关),**改任意参数即重算**
+- **并行字段(TP/DP/EP/PP)相互独立、无自动联动**:改任何一个(含卡数/设备)都不反推其它字段;值与卡数或彼此不自洽时计算报错提醒——TP 须整除 world_size、PP 须整除 world÷TP、DP×TP×PP 须等于 world_size、EP 须整除 DP×TP。空值走引擎缺省:TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP;EP=0 表示无专家并行(专家按 TP 切分)。导入数据(Profiling/查询层)同样原样回填、不派生不纠错
 - **自定义模型**:展开「自定义模型 config.json」,粘贴或上传任意 HF config.json(覆盖所选模型结构)
 - **并行组合对比**:勾选 TP 候选(自动取 world_size 因子,A3 双 die 自动 ×2),逐组合全链路评估
-- 深浅色主题:右上角 ◐ 切换;「重置」回到当前模型的参考默认
+- 主题:嵌入平台时跟随壳的深浅切换(iframe `?theme=` + `pae-theme` 消息),独立打开跟随系统(`data-theme="auto"`),页内不提供切换
+- 「重置」:有工作台挂载的 Profiling 时回到挂载预填状态(模型/DP/TP/EP),否则回到当前模型的参考默认
 
 ## 结果视图
 
@@ -36,7 +38,7 @@
 |---|---|
 | KPI 计算器 | 可用 KV(GiB)/ KV 池 tokens / 每 token KV / block_size / 每请求 blocks / 三口径并发 |
 | 权重分片 | 组件 / 全量权重 / 分片规则 / 每卡权重(全量列由规则推导:÷EP/÷TP×N、复制×1) |
-| KV Cache Memory 估算 | 显存预算链表格(HBM → −OS → ×util → −权重/激活/non-torch → 可用 KV)+ KV 估算明细(每请求内存典型/@mml、池容量、并发) |
+| KV Cache Memory 估算 | 显存构成环形图(扇区/图例 hover 双向联动:悬停扇区上浮凸显、其余退隐)+ 显存预算链表格(HBM → −OS → ×util → −权重/激活/non-torch → 可用 KV)+ KV 估算明细(每请求内存典型/@mml、池容量、并发) |
 | 命中率×并发曲线 | 11 档前缀命中率扫描,hover 看共享前缀 blocks / 私有长度 / 每请求 blocks |
 | 结构分解 | V4 六 cache-spec 组 / GLM full+shared 页型 / GQA 块布局 + 权重推导明细 |
 | Deploy Config | 当前表单状态反向生成 deploy-config.md(基本参数 + vllm serve 命令),一键复制可回灌 kv-cache-analyse 工作流 |

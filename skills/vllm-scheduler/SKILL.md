@@ -5,7 +5,7 @@ description: "本地 vllm-ascend 请求调度 what-if 仿真：调节 max-num-ba
 
 # 调度仿真
 
-工具在浏览器跑，与中间「调度仿真」页同一套 V1 统一调度引擎。请用户先在**工作台**选择 PD混部 / PD分离，再挂载 aisbench 请求分布图（仿真负载，必选）；服务化日志与实测结果可按需另挂。PD混部挂一份服务化日志；PD分离分别挂 P 节点与 D 节点日志。平台内嵌页不导入；缺分布图时 `simulate_scheduler` 会返回 error。
+工具在浏览器跑，与中间「调度仿真」页同一套 V1 统一调度引擎。请用户先在工作台**当前数据组**选择 PD混部 / PD分离，再挂载 aisbench 请求分布图（仿真负载，必选）；服务化日志与实测结果可按需另挂。PD混部挂一份服务化日志；PD分离分别挂 P 节点与 D 节点日志。无当前组时 `simulate_scheduler` 返回「请先新建并选择数据组」。平台内嵌页不导入；缺分布图时 `simulate_scheduler` 会返回 error。
 
 ## tool_call
 

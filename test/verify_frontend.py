@@ -41,15 +41,32 @@ def main() -> None:
             "/kv-calculator/",
             "/vllm-scheduler/",
             "pae-query",
+            "/api/v1/stats/pageview",
+            "pingPage",
+            "homeVisitStats",
+            "btnFeedback",
+            "/api/v1/feedback",
+            "feedbackUI",
         )
-        _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis")
+        _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis", "home-visit-stats")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
-        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "notifyScheduler")
-        _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "pa:sched:log", "parseAisbenchHtml", "source: 'scheduler'")
-        _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan")
+        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "notifyScheduler", "applyGroup")
+        _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
+        _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal")
+        _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'")
+        _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
         assert "/query/core.js" in home.text
         assert "/query/host.js" in home.text
+        assert "/query/group.js" in home.text
         assert "挂载目录" in home.text
+        assert "groupBar" in home.text
+        assert "新建数据组" in home.text
+        assert "home-group-add" in home.text
+        assert "groupCards" in home.text
+        assert "groupModal" in home.text
+        assert "home-groups-cards" in home.text
+        assert "mountPanel" in home.text or "home-import" in home.text
+        assert "homeMounts" in home.text
         assert "homeMountSched" in home.text
         assert "dropSchedLog" in home.text
         assert "PD混部" in home.text
@@ -59,13 +76,35 @@ def main() -> None:
         assert "dropSchedPlot" in home.text
         assert "dropSchedStats" in home.text
         assert "调度数据" in home.text
+        assert "homeVisitStats" in home.text
+        assert "home-visit-stats" in home.text
+        assert "btnFeedback" in home.text
+        assert "意见反馈" in home.text
+        assert "feedbackModal" in home.text
+
+        stats = client.get("/api/v1/stats/summary")
+        assert stats.status_code != 404, stats.text
+
+        from frontend.chat_proxy import router as chat_router
+        methods = {}
+        for r in chat_router.routes:
+            p = getattr(r, "path", None)
+            methods.setdefault(p, set()).update(getattr(r, "methods", None) or [])
+        assert "GET" in methods.get("/api/v1/stats", set())
+        assert "GET" in methods.get("/api/v1/stats/summary", set())
+        assert "POST" in methods.get("/api/v1/stats/pageview", set())
+        assert "GET" in methods.get("/api/v1/feedback", set())
+        assert "POST" in methods.get("/api/v1/feedback", set())
+        assert "GET" in methods.get("/api/v1/feedback/summary", set())
+        assert client.get("/api/v1/feedback/summary").status_code != 404
+        assert client.get("/api/v1/feedback").status_code != 404
 
         _ok(
             client.get("/workload-analysis/"),
             "/workload-analysis/",
             "pae-embed",
             "AI负载分析",
-            "请先在工作台挂载",
+            "当前数据组未挂载",
             "../query/profiling.js",
         )
         _ok(
@@ -75,7 +114,7 @@ def main() -> None:
         )
         _ok(client.get("/query/profiling.js"), "/query/profiling.js", "get_hot_ops")
         _ok(client.get("/query/kv_calculator.js"), "/query/kv_calculator.js", "get_context", "estimate")
-        _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate", "请先在工作台挂载请求分布图")
+        _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate", "当前数据组未挂载请求分布图")
 
         _ok(
             client.get("/kv-calculator/"),
@@ -100,7 +139,7 @@ def main() -> None:
             embed_sched,
             "/vllm-scheduler/?embed=1",
             "pae-embed",
-            "请先在工作台挂载 aisbench 请求分布图",
+            "当前数据组未挂载 aisbench 请求分布图",
         )
         assert "dropCond" not in embed_sched.text
         assert "导入工况库" not in embed_sched.text
@@ -126,6 +165,8 @@ def main() -> None:
             "kv-calculator",
             "vllm-scheduler",
             "profiling",
+            "请先新建并选择数据组",
+            "意见收集是运维数据",
         )
 
         cat = client.get("/skills/catalog.json")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>昇启AI agent平台 · AI负载分析</title>
+<title>AI可视化负载分析平台 · AI负载分析</title>
 <script>
 (function () {
   try {
@@ -32,7 +32,7 @@
     --acc:#2563eb; --acc2:#1d4ed8;
     --ok:#16a34a; --warn:#b45309; --bad:#dc2626;
     --c-swa:#2563eb; --c-c4a:#059669; --c-c128:#db2777; --c-dense:#65a30d; --c-dsa:#0891b2;
-    --c-la:#c026d3; --c-fa:#ca8a04; --c-sa:#c2410c; --c-moe:#d97706; --c-comm:#7c3aed;
+    --c-sfa:#4f46e5; --c-la:#c026d3; --c-fa:#ca8a04; --c-sa:#c2410c; --c-moe:#d97706; --c-comm:#7c3aed;
     --c-cast:#ea580c; --c-arg:#e11d48; --c-mark:#64748b; --c-other:#64748b;
     --nav-bg0:#f8fafc; --nav-bg1:#ffffff; --nav-bd:rgba(15,23,42,.08);
     --nav-logo:#059669; --nav-sub:#64748b; --nav-hover-fg:#1e293b;
@@ -68,7 +68,7 @@
     --acc:#4da3ff; --acc2:#7cc4ff;
     --ok:#41c464; --warn:#e5b13d; --bad:#f2555a;
     --c-swa:#4da3ff; --c-c4a:#43d9a3; --c-c128:#ff7bb8; --c-dense:#a3e635; --c-dsa:#22d3ee;
-    --c-la:#d946ef; --c-fa:#fde047; --c-sa:#fb923c; --c-moe:#e3b341; --c-comm:#a678ff;
+    --c-sfa:#818cf8; --c-la:#d946ef; --c-fa:#fde047; --c-sa:#fb923c; --c-moe:#e3b341; --c-comm:#a678ff;
     --c-cast:#ff8f5e; --c-arg:#ff5d7e; --c-mark:#51627a; --c-other:#6e8296;
     --nav-bg0:#0d1524; --nav-bg1:#0a101c; --nav-bd:rgba(148,163,184,.14);
     --nav-logo:#6ee7b7; --nav-sub:#64788c; --nav-hover-fg:#d7e2ec;
@@ -216,9 +216,9 @@
     width:36px; height:36px; border-radius:11px;
     background:linear-gradient(135deg,#10b981,#047857);
     display:flex; align-items:center; justify-content:center;
-    font-size:16px; font-weight:800; color:#062018;
+    font-size:13px; font-weight:800; color:#062018; letter-spacing:-0.02em;
   }
-  #pae-nav .nav-logo-title { font-size:20px; font-weight:800; color:var(--nav-logo); }
+  #pae-nav .nav-logo-title { font-size:15px; font-weight:800; color:var(--nav-logo); line-height:1.25; }
   #pae-nav .nav-logo-sub { font-size:12px; color:var(--nav-sub); margin-top:2px; }
   #pae-nav .nav-section { height:1px; margin:10px 6px 12px; background:rgba(148,163,184,.14); }
   #pae-nav a.nav-btn {
@@ -344,7 +344,8 @@
   html.chat-collapsed #chat { width:0; padding:0; border-width:0; opacity:0; overflow:hidden; pointer-events:none; }
   #left {
     border-right:1px solid var(--bd); background:var(--bg1);
-    display:flex; flex-direction:column; min-height:0;
+    display:flex; flex-direction:column; min-height:0; min-width:0;
+    overflow-x:hidden;
   }
   #left .lhead {
     padding:8px 12px; border-bottom:1px solid var(--bd);
@@ -352,14 +353,16 @@
   }
   #left .lhead .tt { font-size:12px; color:var(--fg3); letter-spacing:.5px; }
   /* ---------- 模型架构示意图（最左列顶部） ---------- */
-  #archBox { flex:none; border-bottom:1px solid var(--bd); padding:8px 12px 10px; }
+  #archBox { flex:none; border-bottom:1px solid var(--bd); padding:8px 12px 10px;
+    min-width:0; overflow:hidden; }
   #archBox .a-head { display:flex; align-items:baseline; gap:8px; margin-bottom:7px; }
   #archBox .a-head .tt { font-size:12px; color:var(--fg3); letter-spacing:.5px; }
   #archMeta { margin-left:auto; font-size:11.5px; color:var(--fg3); overflow:hidden;
     text-overflow:ellipsis; white-space:nowrap; }
-  #arch { display:flex; align-items:stretch; gap:3px; padding:3px 2px; }
-  /* 超深模型（>48 层，如 GLM5.1 78 层）单行溢出 → JS 切网格多行均分（层序逐行） */
-  #arch.multi { display:grid; row-gap:3px; align-items:stretch; }
+  #arch { display:flex; align-items:stretch; gap:3px; padding:3px 2px;
+    min-width:0; width:100%; box-sizing:border-box; }
+  /* 层格装不下左列即换行（不按模型名特判；48 层与 78 层同一规则） */
+  #arch.multi { display:grid; row-gap:3px; align-items:stretch; width:100%; }
   .arch-cell { flex:1 1 0; min-width:2px; height:36px; border-radius:4px;
     cursor:pointer; opacity:.9; transition:opacity .12s; }
   .arch-cell:hover { opacity:1; outline:1px solid var(--acc); outline-offset:1px; }
@@ -406,8 +409,18 @@
   #modbar.mb-none { display:none; }
   .mb-head { display:flex; align-items:baseline; gap:10px; font-size:11px;
     color:var(--fg3); letter-spacing:.5px; }
-  .mb-cap { margin-left:auto; color:var(--fg3); font-size:10.5px; letter-spacing:0;
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:52%; }
+  .mb-phase { display:flex; flex-wrap:wrap; gap:6px; padding:8px;
+    border:1px solid var(--bd); border-radius:8px; background:var(--bg2); }
+  .mb-ph { cursor:pointer; user-select:none; min-width:92px; padding:6px 10px;
+    border:1px solid var(--bd); border-radius:7px; background:var(--bg1);
+    display:flex; flex-direction:column; gap:2px; }
+  .mb-ph:hover { border-color:var(--acc); }
+  .mb-ph.on { border-color:var(--acc); background:var(--crow-on-bg);
+    box-shadow:0 0 0 1px rgba(77,163,255,.38); }
+  .mb-ph .nm { font-weight:700; font-size:12.5px; color:var(--fg); }
+  .mb-ph.pre .nm { color:var(--acc2); }
+  .mb-ph.dec .nm { color:var(--ok); }
+  .mb-ph .du { font-family:var(--mono); font-size:11px; color:var(--fg3); }
   .mb-chips { display:flex; flex-wrap:wrap; gap:7px; }
   .mc { display:flex; align-items:center; gap:7px; background:var(--bg2);
     border:1px solid var(--bd); border-radius:8px; padding:2px 10px 2px 8px; }
@@ -424,30 +437,6 @@
     background:var(--track-bg); }
   .mb-track i { display:block; height:100%; min-width:0; }
   .mb-loading { color:var(--fg3); font-size:12px; }
-  /* 分 chunk（层遍）模块耗时明细 */
-  .mb-sec { margin-top:3px; border-top:1px dashed var(--bd); padding-top:6px;
-    display:flex; flex-direction:column; gap:5px; }
-  .mb-fold { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--fg2);
-    cursor:pointer; user-select:none; }
-  .mb-fold:hover { color:var(--fg); }
-  .mb-chklist { display:flex; flex-direction:column; gap:4px; max-height:44vh; overflow:auto;
-    padding-right:2px; }
-  .mb-crow { cursor:pointer; border:1px solid var(--bd); border-radius:7px; padding:4px 8px 5px;
-    display:flex; flex-direction:column; gap:4px; background:var(--bg1); }
-  .mb-crow:hover { border-color:var(--acc); }
-  .mb-crow.on { border-color:var(--acc);
-    box-shadow:0 0 0 1px rgba(77,163,255,.38); background:var(--crow-on-bg); }
-  .mb-cline { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
-  .mb-crow .ck { font-family:var(--mono); font-size:12.5px; font-weight:800; color:var(--acc2); }
-  .mb-crow .cku { font-family:var(--mono); font-size:12.5px; font-weight:700; min-width:56px; }
-  .mb-cchips { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
-  .mc2 { display:flex; align-items:center; gap:5px; border:1px solid var(--bd);
-    background:var(--bg2); border-radius:5px; padding:1px 7px; }
-  .mc2 .dot { width:8px; height:8px; border-radius:2px; flex:none; }
-  .mc2 .n { color:var(--fg2); font-size:11px; white-space:nowrap; }
-  .mc2 .u { font-family:var(--mono); font-size:11.5px; font-weight:700; white-space:nowrap; }
-  .mc2 .p { color:var(--fg3); font-size:10px; min-width:38px; text-align:right; }
-  .mb-track.mini { height:4px; }
 
   #view {
     flex:1; display:flex; flex-direction:column; min-height:0;
@@ -652,10 +641,10 @@
 <body>
 <aside id="pae-nav">
   <div class="nav-brand">
-    <div class="nav-logo-mark">昇</div>
+    <div class="nav-logo-mark">AI</div>
     <div>
-      <div class="nav-logo-title">昇启</div>
-      <div class="nav-logo-sub">AI agent平台</div>
+      <div class="nav-logo-title">可视化负载分析</div>
+      <div class="nav-logo-sub">平台</div>
     </div>
   </div>
   <a class="nav-btn" id="nav-home" href="/#home">工作台</a>
@@ -682,7 +671,7 @@
 <div id="gallery">
   <div class="hero" id="heroEmpty">
     <h2 class="hero-standalone">导入一份 Profiling，查看模型分层结构与算子耗时</h2>
-    <h2 class="hero-embed">请先在工作台挂载 Profiling 目录</h2>
+    <h2 class="hero-embed">当前数据组未挂载 Profiling 目录</h2>
     <p>支持整模型输出目录（含 <span class="mono">ASCEND_PROFILER_OUTPUT</span>），
        或 PP 分卡目录（≥2 个 <span class="mono">dpX_ppX_tpX_dcpX_epX_rankX_…_ascend_pt</span> 子目录）。</p>
     <p>请使用 Chrome / Edge。导入时授权读取本机文件夹，数据不会上传到平台。</p>
@@ -907,8 +896,16 @@
 <script src="js/parse.worker.js?v=3"></script>
 <script src="js/importer.js?v=3"></script>
 <script src="../query/profiling.js?v=2"></script>
-<script src="/agent/md.js?v=2"></script>
-<script src="/agent/dist/agent.bundle.js?v=2"></script>
+<script>
+(function () {
+  // AI 助手面板（/agent/* 根路径）仅在站点（http/https）环境存在；file:// 双击
+  // 打开时静态引用会报 ERR_FILE_NOT_FOUND（功能不依赖它，控制台须零错误），
+  // 故 file:// 下跳过挂载（ui 侧 PA.agent 判空防护不变）
+  if (location.protocol === 'file:') return;
+  document.write('<script src="/agent/md.js?v=2"><\/script>');
+  document.write('<script src="/agent/dist/agent.bundle.js?v=2"><\/script>');
+})();
+</script>
 <script src="js/ui.js?v=3"></script>
 <script src="js/main.js?v=3"></script>
 </body>

@@ -5,11 +5,12 @@
 ```
 test/
   README.md
-  verify_api.py                 FastAPI 代理契约（TestClient）
+  verify_api.py                 FastAPI 代理契约 + 访问量落盘
   verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /query /skills）
   verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
   query/
     core.js                     查询总线 register / get / list（含 profiling.js 不得覆盖总线）
+    group.js                    数据组 CRUD、切组隔离、旧挂载迁移
   workload-analysis/
     test.js                     负载分析引擎无头回归
     accept-smoke.js             Chrome CDP 浏览器冒烟
@@ -26,6 +27,7 @@ test/
 
 ```bash
 node test/query/core.js
+node test/query/group.js
 node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
 node test/vllm-scheduler/parser.js

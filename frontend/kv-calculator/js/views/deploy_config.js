@@ -26,9 +26,10 @@
   function buildMd(input) {
     const s = input.serving || {};
     const tp = Math.trunc(s.tp || 1);
-    let dp = null;
+    // 表单显式 DP 优先(引擎已校验与卡数一致);空则按 world÷TP÷PP 推导
+    let dp = Math.trunc(s.dp || 0) > 0 ? Math.trunc(s.dp) : null;
     const ppPre = Math.trunc(s.pipeline_parallel_size || 1);
-    try {
+    if (dp === null) try {
       const world = KVC.device.resolveWorldSize(Math.trunc(input.num_npus || 0), input.device_type).world_size;
       if (world % (tp * ppPre) === 0) dp = Math.floor(world / (tp * ppPre));
     } catch (e) { /* num_npus 无效时省略 DP */ }
@@ -40,7 +41,7 @@
     flags.push(`--tensor-parallel-size ${tp}`);
     if (dp !== null && dp > 1) flags.push(`--data-parallel-size ${dp}`);
     if (moe) {
-      // vLLM 无 --ep-size 参数:EP 语义由 --enable-expert-parallel 表达(专家跨 TP 组并行)
+      // vLLM 无 --ep-size 参数:EP 语义由 --enable-expert-parallel 表达(专家跨 TP×DP 组并行)
       if (s.enable_expert_parallel !== false) flags.push("--enable-expert-parallel");
     }
     const ppSz = Math.trunc(s.pipeline_parallel_size || 1);

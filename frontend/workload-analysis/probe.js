@@ -168,7 +168,7 @@ function analyzeRank(dir, root) {
     return s[Math.min(s.length - 1, Math.floor(s.length * p))];
   }
 
-  // 最优遍切分候选评估（阈值 → 组窗口数序列 → cv 最小）
+  // 最优 chunk 切分候选评估（阈值 → 组窗口数序列 → cv 最小）
   function bestSplit(bGapsList) {
     if (!bGapsList.length) return null;
     const sorted = bGapsList.slice().sort(function (a, b) { return a - b; });
@@ -298,9 +298,9 @@ function mdReport(groups) {
         if (r.bestSplit) {
           const bs = r.bestSplit;
           const arr = bs.groups.length > 40 ? '组数=' + bs.groups.length + '，窗口数 [min=' + Math.min.apply(null, bs.groups) + ', max=' + Math.max.apply(null, bs.groups) + ']，前 40 组：' + bs.groups.slice(0, 40).join(',') + '…' : '各组窗口数：' + bs.groups.join(',');
-          s += '- 最优遍切分（cv=' + bs.cv.toFixed(3) + '，阈值=' + bs.T.toFixed(1) + 'µs）：' + arr + '\n';
+          s += '- 最优 chunk 切分（cv=' + bs.cv.toFixed(3) + '，阈值=' + bs.T.toFixed(1) + 'µs）：' + arr + '\n';
         } else {
-          s += '- 最优遍切分：无（边界间隙不足以切分）\n';
+          s += '- 最优 chunk 切分：无（边界间隙不足以切分）\n';
         }
         s += '- Cast 落点：共 ' + r.castLanding.count + '（首窗前 ' + r.castLanding.beforeFirstWindow + '，窗内 ' + r.castLanding.insideWindows + '，末窗后 ' + r.castLanding.afterLastWindow + '）\n';
         s += '- ArgMax 落点：共 ' + r.argLanding.count + '（首窗前 ' + r.argLanding.beforeFirstWindow + '，窗内 ' + r.argLanding.insideWindows + '，末窗后 ' + r.argLanding.afterLastWindow + '）\n';

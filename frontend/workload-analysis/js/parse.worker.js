@@ -53,7 +53,10 @@ function slimSeg(seg) {
                specPreS: w.specPreS != null ? w.specPreS : null,
                specPreE: w.specPreE != null ? w.specPreE : null,
                specPostS: w.specPostS != null ? w.specPostS : null,
-               specPostE: w.specPostE != null ? w.specPostE : null };
+               specPostE: w.specPostE != null ? w.specPostE : null,
+               idx: !!w.idx, comp: !!w.comp, sa: !!w.sa,          // hc 层型证据
+               dsa: !!w.dsa, sfa: !!w.sfa,                       // GLM5.2 层型证据
+               moeForm: w.moeForm || null };                       // hc/GLM MoE 实测形态
     }),
     passes: seg.passes.map(function (p) {
       return { k: p.k, s: p.s, e: p.e, d: p.d, nWin: p.nWin, nShort: p.nShort,
@@ -63,7 +66,9 @@ function slimSeg(seg) {
     markers: {
       cast: seg.markers.cast.map(function (m) { return { s: m.s, e: m.e }; }),
       argMaxExact: seg.markers.argMaxExact.map(function (m) { return { s: m.s, e: m.e }; }),
-      argMaxAll: seg.markers.argMaxAll.map(function (m) { return { s: m.s, e: m.e }; })
+      argMaxAll: seg.markers.argMaxAll.map(function (m) { return { s: m.s, e: m.e }; }),
+      hcPreStart: (seg.markers.hcPreStart || []).map(function (m) { return { s: m.s, e: m.e }; }),
+      slotMap: (seg.markers.slotMap || []).map(function (m) { return { s: m.s, e: m.e }; })
     }
   };
 }

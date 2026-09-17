@@ -5,8 +5,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.chat import router as chat_router
 from backend.config import settings
+from backend.feedback import router as feedback_router
+from backend.stats import router as stats_router
 
-app = FastAPI(title="昇启AI agent平台", version="0.2.0")
+app = FastAPI(title="AI可视化负载分析平台", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -15,6 +17,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(chat_router, prefix="/api/v1")
+app.include_router(stats_router, prefix="/api/v1")
+app.include_router(feedback_router, prefix="/api/v1")
 
 
 @app.get("/api/v1/health")

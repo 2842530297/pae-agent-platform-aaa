@@ -6,17 +6,41 @@
   if (root.__paeSchedHost) return;
   root.__paeSchedHost = true;
 
-  var KEYS = {
-    log: 'pa:sched:log',
-    logP: 'pa:sched:logP',
-    logD: 'pa:sched:logD',
-    pdMode: 'pa:sched:pdMode',
-    plot: 'pa:sched:plot',
-    stats: 'pa:sched:stats'
-  };
   var bundle = { log: null, logP: null, logD: null, pdMode: 'colocated', plot: null, stats: null };
   var parserP = null;
   var storeP = null;
+  var busy = false;
+  var SLOT_LABELS = {
+    log: '服务化日志',
+    logP: 'P 节点日志',
+    logD: 'D 节点日志',
+    plot: '请求分布图',
+    stats: '实测结果',
+    pdMode: '部署形态'
+  };
+
+  function groupApi() { return root.PA && root.PA.group; }
+
+  function activeGroupId() {
+    var g = groupApi();
+    return g && g.activeId ? g.activeId() : null;
+  }
+
+  function keyOf(slot, gid) {
+    gid = gid || activeGroupId();
+    if (!gid) return null;
+    var g = groupApi();
+    if (g && g.schedKey) return g.schedKey(gid, slot);
+    return 'pa:g:' + gid + ':sched:' + slot;
+  }
+
+  function setWork(on) {
+    busy = !!on;
+    var g = groupApi();
+    if (!g) return;
+    if (on && g.beginWork) g.beginWork();
+    else if (!on && g.endWork) g.endWork();
+  }
 
   function loadScript(src) {
     return new Promise(function (res, rej) {
@@ -47,9 +71,15 @@
 
   function store() { return root.PA.store; }
 
+  function emptyBundle() {
+    return { log: null, logP: null, logD: null, pdMode: 'colocated', plot: null, stats: null };
+  }
+
   function snapshot(action) {
     var disagg = bundle.pdMode === 'disagg';
     var hasAny = !!(bundle.log || bundle.logP || bundle.logD || bundle.plot || bundle.stats);
+    var g = groupApi();
+    var meta = g && g.snapshotMeta ? g.snapshotMeta() : null;
     return {
       type: 'pae-query',
       source: 'scheduler',
@@ -60,7 +90,9 @@
       logP: disagg ? bundle.logP : null,
       logD: disagg ? bundle.logD : null,
       plot: bundle.plot,
-      stats: bundle.stats
+      stats: bundle.stats,
+      group_id: meta && meta.group_id || activeGroupId(),
+      group_name: meta && meta.group_name || (g && g.activeName && g.activeName()) || ''
     };
   }
 
@@ -74,6 +106,11 @@
   }
 
   function setStatus(text, kind) {
+    var host = root.PA && root.PA.host;
+    if (host && typeof host.setImportStatus === 'function') {
+      host.setImportStatus(text, kind);
+      return;
+    }
     var el = document.getElementById('schedMountStatus');
     if (!el) return;
     el.textContent = text || '';
@@ -112,28 +149,57 @@
     markSlot('plot', bundle.plot && bundle.plot.name);
     markSlot('stats', bundle.stats && bundle.stats.name);
     renderPdMode();
-    var parts = [];
-    var disagg = bundle.pdMode === 'disagg';
-    parts.push(disagg ? 'PD分离' : 'PD混部');
-    if (bundle.plot) parts.push('分布图 ' + bundle.plot.name + (bundle.plot.nParsed != null ? '（' + bundle.plot.nParsed + ' 请求）' : ''));
-    if (!disagg && bundle.log) parts.push('日志 ' + bundle.log.name);
-    if (disagg && bundle.logP) parts.push('P日志 ' + bundle.logP.name);
-    if (disagg && bundle.logD) parts.push('D日志 ' + bundle.logD.name);
-    if (bundle.stats) parts.push('实测 ' + bundle.stats.name);
-    if (!bundle.plot && !bundle.log && !bundle.logP && !bundle.logD && !bundle.stats)
-      setStatus('尚未挂载。先选 PD混部 / PD分离，再分别拖入，不必一次挂齐。');
-    else setStatus('已挂载：' + parts.join(' · '), 'ok');
+  }
+
+  function rememberSlot(slot, val) {
+    var g = groupApi();
+    var gid = activeGroupId();
+    if (!g || !gid || !g.patchMembers) return Promise.resolve();
+    var patch = { scheduler: {} };
+    if (slot === 'pdMode') patch.scheduler.pdMode = val || 'colocated';
+    else patch.scheduler[slot] = val && val.name ? val.name : null;
+    return g.patchMembers(gid, patch);
+  }
+
+  function persistStatus(slot, val) {
+    if (slot === 'pdMode') {
+      setStatus('部署形态：' + (val === 'disagg' ? 'PD分离' : 'PD混部'), 'ok');
+      return;
+    }
+    if (val) {
+      var extra = (slot === 'plot' && val.nParsed != null) ? '（' + val.nParsed + ' 请求）' : '';
+      setStatus('已添加' + (SLOT_LABELS[slot] || slot) + '：本地文件「' + val.name + '」' + extra, 'ok');
+    } else {
+      setStatus('已移除' + (SLOT_LABELS[slot] || slot), 'ok');
+    }
   }
 
   function persist(slot, val, action) {
+    var k = keyOf(slot);
+    if (!k) {
+      setStatus('请先新建数据组', 'bad');
+      return Promise.resolve();
+    }
     return loadStore().then(function () {
-      if (val) return store().kvSet(KEYS[slot], val);
-      return store().kvDel(KEYS[slot]);
+      if (val) return store().kvSet(k, val);
+      return store().kvDel(k);
     }).then(function () {
-      bundle[slot] = val || null;
+      bundle[slot] = slot === 'pdMode' ? (val || 'colocated') : (val || null);
+      return rememberSlot(slot, val);
+    }).then(function () {
       notify(action || (val ? 'activated' : 'cleared'));
       renderUi();
+      persistStatus(slot, val);
     });
+  }
+
+  function confirmOverwrite(slot) {
+    if (slot === 'pdMode') return true;
+    if (!bundle[slot] || !bundle[slot].name) return true;
+    var msg = '本组已挂载「' + bundle[slot].name + '」（' + (SLOT_LABELS[slot] || slot) + '），覆盖后不可恢复。继续？';
+    var g = groupApi();
+    if (g && g.confirm) return g.confirm(msg);
+    return window.confirm(msg);
   }
 
   function readText(file) {
@@ -147,17 +213,21 @@
 
   function ingestLog(file, slot) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
     slot = slot || (bundle.pdMode === 'disagg' ? 'logP' : 'log');
-    var label = slot === 'logP' ? 'P 节点日志' : (slot === 'logD' ? 'D 节点日志' : '服务化日志');
-    setStatus('正在解析' + label + '…');
+    if (!confirmOverwrite(slot)) return Promise.resolve();
+    setWork(true);
+    var label = SLOT_LABELS[slot] || '服务化日志';
+    setStatus('正在解析本地文件「' + file.name + '」（' + label + '）…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseServiceLog(text);
       var keys = Object.keys((r && r.found) || {});
       if (!keys.length) throw new Error('未识别到服务化参数（需要包含 max_num_batched_tokens 等行的启动日志）');
       return persist(slot, { name: file.name, found: r.found, stats: r.stats, role: slot === 'logP' ? 'P' : (slot === 'logD' ? 'D' : 'mixed') }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
+    }).finally(function () { setWork(false); });
   }
 
   function setPdMode(mode) {
@@ -168,11 +238,15 @@
 
   function ingestPlot(file) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
-      setStatus(file.name + '：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
+      setStatus('本地文件「' + file.name + '」：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
       return Promise.resolve();
     }
-    setStatus('正在解析请求分布图…');
+    if (!confirmOverwrite('plot')) return Promise.resolve();
+    setWork(true);
+    setStatus('正在解析本地文件「' + file.name + '」…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseAisbenchHtml(text);
       if (!r || !r.requests || !r.requests.length) throw new Error('未解析到请求');
@@ -183,24 +257,28 @@
         nParsed: r.nParsed != null ? r.nParsed : r.requests.length
       }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
+    }).finally(function () { setWork(false); });
   }
 
   function ingestStats(file) {
     if (!file) return Promise.resolve();
+    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
-      setStatus(file.name + '：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
+      setStatus('本地文件「' + file.name + '」：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
       return Promise.resolve();
     }
-    setStatus('正在解析实测结果…');
+    if (!confirmOverwrite('stats')) return Promise.resolve();
+    setWork(true);
+    setStatus('正在解析本地文件「' + file.name + '」…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var st = root.VPP.parseAisbenchText(text);
       if (!st) throw new Error('未识别到 aisbench 实测统计（打屏表 / 汇总表 / markdown / 键值行）');
       return persist('stats', { name: file.name, data: st }, 'activated');
     }).catch(function (err) {
-      setStatus(file.name + '：' + ((err && err.message) || err), 'bad');
-    });
+      setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
+    }).finally(function () { setWork(false); });
   }
 
   function clearSlot(slot) {
@@ -233,17 +311,27 @@
   }
 
   function insertMountFromHtml(html) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    var home = document.getElementById('view-home');
+    if (!document.getElementById('groupBar')) {
+      var bar = tmp.querySelector('#groupBar');
+      if (bar && home) {
+        var hero = home.querySelector('.home-hero');
+        if (hero && hero.nextSibling) home.insertBefore(bar, hero.nextSibling);
+        else if (hero) home.appendChild(bar);
+      }
+    }
     if (document.getElementById('homeMountSched')) return true;
     var after = document.getElementById('homeMount');
     if (!after || !after.parentNode) return false;
-    var tmp = document.createElement('div');
-    tmp.innerHTML = html;
     var fresh = tmp.querySelector('#homeMountSched');
     if (!fresh) return false;
     after.parentNode.insertBefore(fresh, after.nextSibling);
     if (!after.parentNode.classList.contains('home-mounts')) {
       var row = document.createElement('div');
       row.className = 'home-mounts';
+      row.id = 'homeMounts';
       after.parentNode.insertBefore(row, after);
       row.appendChild(after);
       row.appendChild(fresh);
@@ -252,7 +340,9 @@
   }
 
   function ensureMountDom() {
-    if (document.getElementById('homeMountSched')) return Promise.resolve(true);
+    if (document.getElementById('homeMountSched') && document.getElementById('groupBar')) {
+      return Promise.resolve(true);
+    }
     return fetch('/shell/index.html', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('shell html');
       return r.text();
@@ -298,15 +388,21 @@
     });
   }
 
-  function restore() {
+  function loadGroup(gid) {
+    bundle = emptyBundle();
+    if (!gid) {
+      renderUi();
+      notify('cleared');
+      return Promise.resolve(snapshot('cleared'));
+    }
     return loadStore().then(function () {
       return Promise.all([
-        store().kvGet(KEYS.log),
-        store().kvGet(KEYS.plot),
-        store().kvGet(KEYS.stats),
-        store().kvGet(KEYS.logP),
-        store().kvGet(KEYS.logD),
-        store().kvGet(KEYS.pdMode)
+        store().kvGet(keyOf('log', gid)),
+        store().kvGet(keyOf('plot', gid)),
+        store().kvGet(keyOf('stats', gid)),
+        store().kvGet(keyOf('logP', gid)),
+        store().kvGet(keyOf('logD', gid)),
+        store().kvGet(keyOf('pdMode', gid))
       ]);
     }).then(function (vals) {
       bundle.log = vals[0] || null;
@@ -316,12 +412,17 @@
       bundle.logD = vals[4] || null;
       bundle.pdMode = vals[5] === 'disagg' ? 'disagg' : 'colocated';
       renderUi();
-      if (bundle.log || bundle.logP || bundle.logD || bundle.plot || bundle.stats) notify('activated');
+      notify(bundle.log || bundle.logP || bundle.logD || bundle.plot || bundle.stats ? 'activated' : 'cleared');
       return snapshot();
     }).catch(function () {
       renderUi();
-      return snapshot();
+      notify('cleared');
+      return snapshot('cleared');
     });
+  }
+
+  function restore() {
+    return loadGroup(activeGroupId());
   }
 
   function patchHost() {
@@ -335,6 +436,7 @@
   root.PA.schedHost = {
     bindUi: bindUi,
     restore: restore,
+    loadGroup: loadGroup,
     notify: function () { notify(); },
     current: function () { return snapshot(); },
     ingestLog: ingestLog,

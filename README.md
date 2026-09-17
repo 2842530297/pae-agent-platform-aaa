@@ -1,14 +1,14 @@
-# 昇启AI agent平台
+# AI可视化负载分析平台
 
 平台只保留三项能力：
 
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
-- **调度仿真**：本地 vllm-ascend 请求调度 what-if（工作台挂载 aisbench 分布图 / 服务化日志 / 实测结果）
+- **调度仿真**：本地 vllm-ascend 请求调度 what-if（当前数据组挂载 aisbench 分布图 / 服务化日志 / 实测结果）
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
-后端只做一件事：藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关。Skill 目录和解析都在前端。
+后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 今日访客（按浏览器会话去重，同会话刷新不加）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`；backend `:8000` 同样可用）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
 
 ## 启动
 
@@ -34,13 +34,17 @@ docker compose up -d --build
 
 - 界面：`http://<服务器IP>:3000`
 - 对话代理健康检查：`http://<服务器IP>:8000/api/v1/health`
+- 访问量展示：`http://<服务器IP>:3000/api/v1/stats`
+- 访问量 JSON：`http://<服务器IP>:3000/api/v1/stats/summary`
+- 意见收集展示：`http://<服务器IP>:3000/api/v1/feedback`
+- 意见收集 JSON：`http://<服务器IP>:3000/api/v1/feedback/summary`
 
 ## 使用
 
-1. 工作台挂载本机 Profiling 目录，以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果），或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真**
+1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真**
 2. 负载分析页（嵌在平台里）只看已挂载数据；单独打开 `index.html` 时仍可在页内导入。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
-3. 显存计算：同源本地计算器。挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。不访问外网
-4. 调度仿真：三源在工作台挂载（分布图是仿真负载，日志填服务化基准，实测锚定 TTFT/TPOT/ISL/OSL，不必一次挂齐）。平台内调度页不导入；单独打开 `index.html` 时仍可在页内导入前三源。调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
+3. 显存计算：同源本地计算器。当前数据组挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。切到无 Profiling 的组时不会沿用上一组预填。不访问外网
+4. 调度仿真：三源在当前数据组内挂载（分布图是仿真负载，日志填服务化基准，实测锚定 TTFT/TPOT/ISL/OSL，不必一次挂齐）。平台内调度页不导入；单独打开 `index.html` 时仍可在页内导入前三源。调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
 5. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）；问调度则 `activate_skill("vllm-scheduler")` 再用 `simulate_scheduler`
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。

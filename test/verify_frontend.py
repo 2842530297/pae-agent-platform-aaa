@@ -69,6 +69,10 @@ def main() -> None:
         assert "homeMounts" in home.text
         assert "homeMountSched" in home.text
         assert "dropSchedLog" in home.text
+        assert "PD混部" in home.text
+        assert "PD分离" in home.text
+        assert "dropSchedLogP" in home.text
+        assert "dropSchedLogD" in home.text
         assert "dropSchedPlot" in home.text
         assert "dropSchedStats" in home.text
         assert "调度数据" in home.text
@@ -144,6 +148,11 @@ def main() -> None:
         assert "dropLog" in standalone.text
         assert "dropPlot" in standalone.text
         assert "dropStats" in standalone.text
+        assert "PD混部" in standalone.text
+        assert "PD分离" in standalone.text
+        assert "p_p_dp" in standalone.text
+        assert "p_d_tp" in standalone.text
+        assert "服务化参数 what-if" not in standalone.text
         assert "dropCond" not in standalone.text
         assert "导入工况库" not in standalone.text
 

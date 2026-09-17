@@ -152,6 +152,64 @@
     return raw;   // 嵌套 dict / list / KVTransferConfig(...) 等 → 原始串
   }
 
+  function extractIntField(s, keys) {
+    if (s == null) return undefined;
+    const str = String(s);
+    for (let i = 0; i < keys.length; i++) {
+      const re = new RegExp("['\"]?" + keys[i] + "['\"]?\\s*[:=]\\s*(\\d+)");
+      const m = str.match(re);
+      if (m) return +m[1];
+    }
+    return undefined;
+  }
+
+  function parseParallelBlock(raw) {
+    const out = {};
+    const dp = extractIntField(raw, ['data_parallel_size', 'dp_size']);
+    const tp = extractIntField(raw, ['tensor_parallel_size', 'tp_size']);
+    const pp = extractIntField(raw, ['pipeline_parallel_size', 'pp_size']);
+    const ep = extractIntField(raw, ['expert_parallel_size', 'ep_size']);
+    if (dp != null) out.dp = dp;
+    if (tp != null) out.tp = tp;
+    if (pp != null) out.pp = pp;
+    if (ep != null) out.ep = ep;
+    return out;
+  }
+
+  function extractNamedDict(s, name) {
+    if (!s) return null;
+    const re = new RegExp("['\"]" + name + "['\"]\\s*:\\s*\\{");
+    const m = re.exec(s);
+    if (!m) return null;
+    const brace = s.indexOf('{', m.index + name.length);
+    if (brace < 0) return null;
+    let depth = 0, inStr = false, q = '';
+    for (let i = brace; i < s.length; i++) {
+      const c = s[i];
+      if (inStr) {
+        if (c === '\\') { i++; continue; }
+        if (c === q) inStr = false;
+        continue;
+      }
+      if (c === "'" || c === '"') { inStr = true; q = c; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) return s.slice(brace, i + 1);
+      }
+    }
+    return null;
+  }
+
+  function mergePar(dst, src) {
+    if (!src) return dst;
+    if (src.dp != null) dst.dp = src.dp;
+    if (src.tp != null) dst.tp = src.tp;
+    if (src.pp != null) dst.pp = src.pp;
+    if (src.ep != null) dst.ep = src.ep;
+    return dst;
+  }
+
   function parseServiceLog(text) {
     const found = {};
     const num = (m, g) => (m ? parseInt(m[g].replace(/,/g, ''), 10) : undefined);
@@ -163,6 +221,11 @@
       if (found.mnbt == null && (m = line.match(/max_num_batched_tokens[=: ]+(\d+)/))) found.mnbt = +m[1];
       if (found.mns == null && (m = line.match(/max_num_seqs[=: ]+(\d+)/))) found.mns = +m[1];
       if (found.mml == null && (m = line.match(/max_model_len[=: ]+(\d+)/))) found.mml = +m[1];
+      if (found.dp == null && (m = line.match(/data_parallel_size[=: ]+(\d+)/))) found.dp = +m[1];
+      if (found.tp == null && (m = line.match(/tensor_parallel_size[=: ]+(\d+)/))) found.tp = +m[1];
+      if (found.pp == null && (m = line.match(/pipeline_parallel_size[=: ]+(\d+)/))) found.pp = +m[1];
+      if (found.ep == null && (m = line.match(/expert_parallel_size[=: ]+(\d+)/))) found.ep = +m[1];
+      if (found.enableEP == null && (m = line.match(/enable_expert_parallel[=: ]+(True|False)/))) found.enableEP = m[1] === 'True';
       if (found.longTh == null && (m = line.match(/long_prefill_token_threshold[=: ]+(\d+)/))) found.longTh = +m[1];
       if (found.chunked == null && (m = line.match(/chunked_prefill_enabled[=: ]+(True|False)/))) found.chunked = m[1] === 'True';
       if (found.gpuMemUtil == null && (m = line.match(/gpu_memory_utilization[=: ]+([\d.]+)/))) found.gpuMemUtil = +m[1];
@@ -196,9 +259,27 @@
         if (int('long_prefill_token_threshold') != null) found.longTh = int('long_prefill_token_threshold');
         if (int('max_num_partial_prefills') != null) found.maxPP = int('max_num_partial_prefills');
         if (int('block_size') != null) found.blockSize = int('block_size');
+        if (int('data_parallel_size') != null) found.dp = int('data_parallel_size');
         if (int('tensor_parallel_size') != null) found.tp = int('tensor_parallel_size');
         if (int('pipeline_parallel_size') != null) found.pp = int('pipeline_parallel_size');
+        if (int('expert_parallel_size') != null) found.ep = int('expert_parallel_size');
         if (int('nnodes') != null) found.nnodes = int('nnodes');
+        if (nd.enable_expert_parallel != null) {
+          const x = v(nd.enable_expert_parallel);
+          if (typeof x === 'boolean') found.enableEP = x;
+        }
+        if (nd.kv_transfer_config != null) {
+          const kvc = String(nd.kv_transfer_config);
+          found.pdHint = 'disagg';
+          if (/kv_role['\"]?\s*[:=]\s*['\"]kv_producer/i.test(kvc) || /engine_id['\"]?\s*[:=]\s*['\"]prefill/i.test(kvc))
+            found.kvRole = 'producer';
+          else if (/kv_role['\"]?\s*[:=]\s*['\"]kv_consumer/i.test(kvc) || /engine_id['\"]?\s*[:=]\s*['\"]decode/i.test(kvc))
+            found.kvRole = 'consumer';
+          const prefRaw = extractNamedDict(kvc, 'prefill');
+          const decRaw = extractNamedDict(kvc, 'decode');
+          if (prefRaw) found.pParallel = parseParallelBlock(prefRaw);
+          if (decRaw) found.dParallel = parseParallelBlock(decRaw);
+        }
         if (nd.enable_prefix_caching != null) {
           const x = v(nd.enable_prefix_caching);
           if (typeof x === 'boolean') found.prefixCaching = x;
@@ -215,6 +296,27 @@
         if (nd.model != null) { const x = v(nd.model); if (typeof x === 'string') found.model = x; }
       }
     }
+
+    if (!found.pdHint) found.pdHint = found.kvRole ? 'disagg' : 'colocated';
+    // enable_expert_parallel=True → EP = DP × TP（各侧用自己的 DP/TP）
+    if (found.enableEP) found.ep = (found.dp || 1) * (found.tp || 1);
+    const fromTop = {};
+    if (found.dp != null) fromTop.dp = found.dp;
+    if (found.tp != null) fromTop.tp = found.tp;
+    if (found.pp != null) fromTop.pp = found.pp;
+    if (found.ep != null) fromTop.ep = found.ep;
+    found.pParallel = mergePar(Object.assign({}, fromTop), found.pParallel);
+    found.dParallel = mergePar(Object.assign({}, fromTop), found.dParallel);
+    if (found.enableEP) {
+      const fillEp = par => {
+        if (!par) return;
+        par.ep = (par.dp || found.dp || 1) * (par.tp || found.tp || 1);
+      };
+      fillEp(found.pParallel);
+      fillEp(found.dParallel);
+    }
+    if (!Object.keys(found.pParallel).length) delete found.pParallel;
+    if (!Object.keys(found.dParallel).length) delete found.dParallel;
 
     const stats = { maxRunning: maxRunning, maxWaiting: maxWaiting, nLines: lines.length };
     return { found: found, stats: stats };

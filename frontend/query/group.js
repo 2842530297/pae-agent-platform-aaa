@@ -21,6 +21,7 @@ function (root) {
   var ACTIVE_KEY = 'pa:group:active';
   var MIGRATE_KEY = 'pa:group:migrateAsked';
   var SLOTS = ['log', 'plot', 'stats'];
+  var FAT_SLOTS = ['log', 'plot', 'stats', 'logP', 'logD', 'pdMode'];
   var MEMBER_KINDS = ['profiling', 'log', 'plot', 'stats'];
 
   var cache = { list: [], activeId: null, rec: null };
@@ -42,7 +43,7 @@ function (root) {
   function emptyMembers() {
     return {
       profiling: null,
-      scheduler: { log: null, plot: null, stats: null },
+      scheduler: { log: null, plot: null, stats: null, logP: null, logD: null, pdMode: null },
       host: null,
       env: null,
       ibmc: null
@@ -54,7 +55,7 @@ function (root) {
     if (!m || typeof m !== 'object') return base;
     if (m.profiling) base.profiling = m.profiling;
     var sch = m.scheduler || {};
-    SLOTS.forEach(function (slot) {
+    FAT_SLOTS.forEach(function (slot) {
       base.scheduler[slot] = sch[slot] || null;
     });
     base.host = m.host || null;
@@ -195,7 +196,7 @@ function (root) {
 
   function dropSched(gid) {
     var s = store();
-    return Promise.all(SLOTS.map(function (slot) { return s.kvDel(schedKey(gid, slot)); }));
+    return Promise.all(FAT_SLOTS.map(function (slot) { return s.kvDel(schedKey(gid, slot)); }));
   }
 
   function remove(id) {
@@ -232,8 +233,11 @@ function (root) {
   }
 
   function mergeScheduler(cur, patch) {
-    var out = { log: cur.log, plot: cur.plot, stats: cur.stats };
-    SLOTS.forEach(function (slot) {
+    var out = {
+      log: cur.log, plot: cur.plot, stats: cur.stats,
+      logP: cur.logP, logD: cur.logD, pdMode: cur.pdMode
+    };
+    FAT_SLOTS.forEach(function (slot) {
       if (Object.prototype.hasOwnProperty.call(patch, slot)) out[slot] = patch[slot] || null;
     });
     return out;
@@ -286,10 +290,15 @@ function (root) {
     var missing = [];
     if (rec.members.profiling) members.profiling = rec.members.profiling;
     else missing.push('profiling');
+    var sch = rec.members.scheduler || {};
     SLOTS.forEach(function (slot) {
-      var name = rec.members.scheduler[slot];
+      var name = sch[slot];
       if (name) members[slot] = name;
       else missing.push(slot);
+    });
+    ['logP', 'logD', 'pdMode'].forEach(function (slot) {
+      var name = sch[slot];
+      if (name) members[slot] = name;
     });
     return {
       group_id: rec.id,

@@ -6,10 +6,18 @@
   if (root.__paeSchedHost) return;
   root.__paeSchedHost = true;
 
-  var bundle = { log: null, plot: null, stats: null };
+  var bundle = { log: null, logP: null, logD: null, pdMode: 'colocated', plot: null, stats: null };
   var parserP = null;
   var storeP = null;
   var busy = false;
+  var SLOT_LABELS = {
+    log: '服务化日志',
+    logP: 'P 节点日志',
+    logD: 'D 节点日志',
+    plot: '请求分布图',
+    stats: '实测结果',
+    pdMode: '部署形态'
+  };
 
   function groupApi() { return root.PA && root.PA.group; }
 
@@ -63,8 +71,13 @@
 
   function store() { return root.PA.store; }
 
+  function emptyBundle() {
+    return { log: null, logP: null, logD: null, pdMode: 'colocated', plot: null, stats: null };
+  }
+
   function snapshot(action) {
-    var hasAny = !!(bundle.log || bundle.plot || bundle.stats);
+    var disagg = bundle.pdMode === 'disagg';
+    var hasAny = !!(bundle.log || bundle.logP || bundle.logD || bundle.plot || bundle.stats);
     var g = groupApi();
     var meta = g && g.snapshotMeta ? g.snapshotMeta() : null;
     return {
@@ -72,7 +85,10 @@
       source: 'scheduler',
       action: action || (hasAny ? 'activated' : 'cleared'),
       ready: !!bundle.plot,
-      log: bundle.log,
+      pdMode: disagg ? 'disagg' : 'colocated',
+      log: disagg ? null : bundle.log,
+      logP: disagg ? bundle.logP : null,
+      logD: disagg ? bundle.logD : null,
       plot: bundle.plot,
       stats: bundle.stats,
       group_id: meta && meta.group_id || activeGroupId(),
@@ -115,10 +131,24 @@
     }
   }
 
+  function renderPdMode() {
+    var disagg = bundle.pdMode === 'disagg';
+    var col = document.getElementById('schedLogColocated');
+    var dis = document.getElementById('schedLogDisagg');
+    if (col) col.hidden = disagg;
+    if (dis) dis.hidden = !disagg;
+    document.querySelectorAll('input[name="schedPdMode"]').forEach(function (r) {
+      r.checked = r.value === (disagg ? 'disagg' : 'colocated');
+    });
+  }
+
   function renderUi() {
     markSlot('log', bundle.log && bundle.log.name);
+    markSlot('logP', bundle.logP && bundle.logP.name);
+    markSlot('logD', bundle.logD && bundle.logD.name);
     markSlot('plot', bundle.plot && bundle.plot.name);
     markSlot('stats', bundle.stats && bundle.stats.name);
+    renderPdMode();
   }
 
   function rememberSlot(slot, val) {
@@ -126,8 +156,22 @@
     var gid = activeGroupId();
     if (!g || !gid || !g.patchMembers) return Promise.resolve();
     var patch = { scheduler: {} };
-    patch.scheduler[slot] = val && val.name ? val.name : null;
+    if (slot === 'pdMode') patch.scheduler.pdMode = val || 'colocated';
+    else patch.scheduler[slot] = val && val.name ? val.name : null;
     return g.patchMembers(gid, patch);
+  }
+
+  function persistStatus(slot, val) {
+    if (slot === 'pdMode') {
+      setStatus('部署形态：' + (val === 'disagg' ? 'PD分离' : 'PD混部'), 'ok');
+      return;
+    }
+    if (val) {
+      var extra = (slot === 'plot' && val.nParsed != null) ? '（' + val.nParsed + ' 请求）' : '';
+      setStatus('已添加' + (SLOT_LABELS[slot] || slot) + '：本地文件「' + val.name + '」' + extra, 'ok');
+    } else {
+      setStatus('已移除' + (SLOT_LABELS[slot] || slot), 'ok');
+    }
   }
 
   function persist(slot, val, action) {
@@ -140,25 +184,19 @@
       if (val) return store().kvSet(k, val);
       return store().kvDel(k);
     }).then(function () {
-      bundle[slot] = val || null;
+      bundle[slot] = slot === 'pdMode' ? (val || 'colocated') : (val || null);
       return rememberSlot(slot, val);
     }).then(function () {
       notify(action || (val ? 'activated' : 'cleared'));
       renderUi();
-      var labels = { log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
-      if (val) {
-        var extra = (slot === 'plot' && val.nParsed != null) ? '（' + val.nParsed + ' 请求）' : '';
-        setStatus('已添加' + (labels[slot] || slot) + '：本地文件「' + val.name + '」' + extra, 'ok');
-      } else {
-        setStatus('已移除' + (labels[slot] || slot), 'ok');
-      }
+      persistStatus(slot, val);
     });
   }
 
   function confirmOverwrite(slot) {
+    if (slot === 'pdMode') return true;
     if (!bundle[slot] || !bundle[slot].name) return true;
-    var labels = { log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
-    var msg = '本组已挂载「' + bundle[slot].name + '」（' + (labels[slot] || slot) + '），覆盖后不可恢复。继续？';
+    var msg = '本组已挂载「' + bundle[slot].name + '」（' + (SLOT_LABELS[slot] || slot) + '），覆盖后不可恢复。继续？';
     var g = groupApi();
     if (g && g.confirm) return g.confirm(msg);
     return window.confirm(msg);
@@ -173,21 +211,29 @@
     });
   }
 
-  function ingestLog(file) {
+  function ingestLog(file, slot) {
     if (!file) return Promise.resolve();
     if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
-    if (!confirmOverwrite('log')) return Promise.resolve();
+    slot = slot || (bundle.pdMode === 'disagg' ? 'logP' : 'log');
+    if (!confirmOverwrite(slot)) return Promise.resolve();
     setWork(true);
-    setStatus('正在解析本地文件「' + file.name + '」…');
+    var label = SLOT_LABELS[slot] || '服务化日志';
+    setStatus('正在解析本地文件「' + file.name + '」（' + label + '）…');
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var r = root.VPP.parseServiceLog(text);
       var keys = Object.keys((r && r.found) || {});
       if (!keys.length) throw new Error('未识别到服务化参数（需要包含 max_num_batched_tokens 等行的启动日志）');
-      return persist('log', { name: file.name, found: r.found, stats: r.stats }, 'activated');
+      return persist(slot, { name: file.name, found: r.found, stats: r.stats, role: slot === 'logP' ? 'P' : (slot === 'logD' ? 'D' : 'mixed') }, 'activated');
     }).catch(function (err) {
       setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
+  }
+
+  function setPdMode(mode) {
+    var next = mode === 'disagg' ? 'disagg' : 'colocated';
+    bundle.pdMode = next;
+    return persist('pdMode', next, 'activated');
   }
 
   function ingestPlot(file) {
@@ -315,6 +361,8 @@
       if (box.getAttribute('data-pae-bound')) { renderUi(); return; }
       box.setAttribute('data-pae-bound', '1');
       setupDrop('dropSchedLog', 'fileSchedLog', ingestLog);
+      setupDrop('dropSchedLogP', 'fileSchedLogP', function (f) { ingestLog(f, 'logP'); });
+      setupDrop('dropSchedLogD', 'fileSchedLogD', function (f) { ingestLog(f, 'logD'); });
       setupDrop('dropSchedPlot', 'fileSchedPlot', ingestPlot);
       setupDrop('dropSchedStats', 'fileSchedStats', ingestStats);
       function bindClear(id, slot) {
@@ -327,14 +375,21 @@
         });
       }
       bindClear('clearSchedLog', 'log');
+      bindClear('clearSchedLogP', 'logP');
+      bindClear('clearSchedLogD', 'logD');
       bindClear('clearSchedPlot', 'plot');
       bindClear('clearSchedStats', 'stats');
+      document.querySelectorAll('input[name="schedPdMode"]').forEach(function (r) {
+        if (r.getAttribute('data-pae-bound')) return;
+        r.setAttribute('data-pae-bound', '1');
+        r.addEventListener('change', function () { if (r.checked) setPdMode(r.value); });
+      });
       renderUi();
     });
   }
 
   function loadGroup(gid) {
-    bundle = { log: null, plot: null, stats: null };
+    bundle = emptyBundle();
     if (!gid) {
       renderUi();
       notify('cleared');
@@ -344,14 +399,20 @@
       return Promise.all([
         store().kvGet(keyOf('log', gid)),
         store().kvGet(keyOf('plot', gid)),
-        store().kvGet(keyOf('stats', gid))
+        store().kvGet(keyOf('stats', gid)),
+        store().kvGet(keyOf('logP', gid)),
+        store().kvGet(keyOf('logD', gid)),
+        store().kvGet(keyOf('pdMode', gid))
       ]);
     }).then(function (vals) {
       bundle.log = vals[0] || null;
       bundle.plot = vals[1] || null;
       bundle.stats = vals[2] || null;
+      bundle.logP = vals[3] || null;
+      bundle.logD = vals[4] || null;
+      bundle.pdMode = vals[5] === 'disagg' ? 'disagg' : 'colocated';
       renderUi();
-      notify(bundle.log || bundle.plot || bundle.stats ? 'activated' : 'cleared');
+      notify(bundle.log || bundle.logP || bundle.logD || bundle.plot || bundle.stats ? 'activated' : 'cleared');
       return snapshot();
     }).catch(function () {
       renderUi();

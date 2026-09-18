@@ -78,15 +78,17 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 用户发送
   → makeAgent()：instructions = SYSTEM + 当前页 + Discovery + 已激活 SKILL.md + 快照
                  tools = makeTools()（全量注册，本轮能看见哪些由 isEnabled 决定）
-  → run(..., { maxTurns: 6, stream: true })
+  → run(历史 user/assistant + 本轮 user, { maxTurns: 6, stream: true })
   → 同源 POST /api/v1/profiling-openai/chat/completions
        （messages + 当前可见 tools 的 JSON Schema）
        → backend :8000 → 网关
   → 模型返回文本，或 tool_call
        → execute() 只在浏览器：读 PA.query.get(...) ，或读 /skills/
        → tool 结果作为下一条消息再发给模型
-  → 最终 Markdown 写进右侧对话
+  → 最终 Markdown 写进右侧对话；成功后把本轮问答写入内存历史
 ```
+
+跨轮会带上近期「用户问 + 助手答」（`CHAT_HISTORY_CHARS`，默认 16k 字符，与快照/Skill 预算分开；不含 tool JSON）。历史按 `X-PAE-Session`（`paeReadSid`）隔离，只在本标签页内存，不落盘、不进 backend；sid 变化或刷新页面即清空。
 
 对话请求可以带 tool schema，**tool 的执行结果不经过 backend**。backend 看不到 CSV，也看不到 GiB 的中间计算。
 

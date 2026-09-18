@@ -6,6 +6,11 @@ const MAX_TURNS = 6;
 const SNAP_HOT = 8;
 const SNAP_BYTES = 12 * 1024;
 const SKILL_BODY_CAP = 4000;
+/** 仅多轮 user+assistant 正文合计上限（字符）；SYSTEM/快照/Skill 另算。改这个数即可调上下文长度。 */
+const CHAT_HISTORY_CHARS = 16 * 1024;
+
+let chatHistory = [];
+let chatHistorySid = '';
 
 const SYSTEM =
   '你是AI可视化负载分析平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
@@ -25,6 +30,48 @@ const activeSkills = {};
 
 function sid() {
   return (window.paeReadSid && window.paeReadSid()) || '';
+}
+
+function syncChatHistorySid() {
+  const s = sid();
+  if (s !== chatHistorySid) {
+    chatHistory = [];
+    chatHistorySid = s;
+  }
+}
+
+function chatHistoryChars(msgs) {
+  let n = 0;
+  for (let i = 0; i < msgs.length; i++) n += String(msgs[i].content || '').length;
+  return n;
+}
+
+/** Drop oldest messages until sum(content) + reserve ≤ CHAT_HISTORY_CHARS. */
+function trimChatHistory(msgs, reserve) {
+  const out = msgs.slice();
+  let budget = CHAT_HISTORY_CHARS - (reserve > 0 ? reserve : 0);
+  if (budget < 0) budget = 0;
+  while (out.length && chatHistoryChars(out) > budget) out.shift();
+  return out;
+}
+
+function chatHistoryToInput(msgs) {
+  return msgs.map((m) => {
+    if (m.role === 'assistant') {
+      return {
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: String(m.content || '') }],
+      };
+    }
+    return { role: 'user', content: String(m.content || '') };
+  });
+}
+
+function appendChatTurn(userText, assistantText) {
+  chatHistory.push({ role: 'user', content: String(userText || '') });
+  chatHistory.push({ role: 'assistant', content: String(assistantText || '') });
+  chatHistory = trimChatHistory(chatHistory, 0);
 }
 
 function currentPage() {
@@ -631,8 +678,11 @@ function mount() {
     syncInput();
     const pending = add('tool', '正在分析…');
     try {
+      syncChatHistorySid();
+      const prior = trimChatHistory(chatHistory, text.length);
+      const input = chatHistoryToInput(prior).concat([{ role: 'user', content: text }]);
       const agent = makeAgent();
-      const stream = await run(agent, text, { maxTurns: MAX_TURNS, stream: true });
+      const stream = await run(agent, input, { maxTurns: MAX_TURNS, stream: true });
       let acc = '';
       for await (const ev of stream) {
         if (ev.type === 'raw_model_stream_event') {
@@ -662,6 +712,7 @@ function mount() {
       await stream.completed;
       if (stream.error) throw stream.error;
       const out = String(stream.finalOutput || acc || '').trim() || '（没有生成回答）';
+      appendChatTurn(text, out);
       pending.className = 'pae-chat-msg md';
       const md = window.PA && window.PA.md;
       if (md && md.render) pending.innerHTML = md.render(out);

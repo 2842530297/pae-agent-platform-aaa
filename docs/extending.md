@@ -112,11 +112,19 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 4. TTFT / TPOT 只能来自 `simulate_scheduler` 的 `metrics`。失败返回 `error`，禁止手编
 5. 三源在工作台挂载（日志 / aisbench HTML / 实测文本）；embed 页只消费 `pae-query`，单独打开仍可导入。不要把 ingest 写进调度页 `app.js`
 
+**网页抓取（`web-fetch`）**
+
+1. catalog：`tools` 含 `fetch_url`、`read_fetch`，无页面 `hint`
+2. 浏览器 `fetch_url` 只调同源 `POST /api/v1/web-fetch`（`chat_proxy` → backend）；成功后写入 session fetch 暂存
+3. 实现：`backend/web_fetch.py`（HTTPS、SSRF、可选 `WEB_FETCH_ALLOW_HOSTS`、体积/超时、HTML 抽文本）
+4. 每轮 instructions 注入「最近抓取」（受 `CONTEXT_BUDGET` 的 fetch 份额限制）；更长正文用 `read_fetch` 分页
+5. 网页正文只能来自暂存 / `fetch_url` preview / `read_fetch`；失败返回 `error`，禁止编造
+
 ### 助手文案
 
 `frontend/agent/src/main.js`：
 
-- `SYSTEM`：能力列表（当前写死两项）
+- `SYSTEM`：能力列表与各 Skill 用法
 - `systemWithSnap()`：按 `window.paePage()` 给当前页一句（该激活哪个 Skill、不要编造什么）
 
 只加 Skill、不改行为：改 catalog + `SKILL.md`，刷新即可。改了 `main.js` 必须 `npm run build`。

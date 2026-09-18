@@ -87,6 +87,32 @@ async def proxy_feedback_submit(request: Request):
     return await _proxy_stats(request, "/api/v1/feedback", "POST")
 
 
+_FETCH_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+
+
+@router.post("/api/v1/web-fetch")
+async def proxy_web_fetch(request: Request):
+    url = f"{API_BASE_URL}/api/v1/web-fetch"
+    try:
+        async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT) as client:
+            resp = await client.post(
+                url,
+                headers=_forward_headers(request),
+                content=await request.body(),
+            )
+    except httpx.HTTPError:
+        return Response(
+            content=b'{"ok":false,"error":"web_fetch_unavailable"}',
+            media_type="application/json",
+            status_code=502,
+        )
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type") or "application/json",
+    )
+
+
 @router.post("/api/v1/profiling-openai/chat/completions")
 async def proxy_completions(request: Request):
     url = f"{API_BASE_URL}/api/v1/profiling-openai/chat/completions"

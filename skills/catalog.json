@@ -32,6 +32,15 @@
       "status": "ready",
       "tools": ["get_scheduler_context", "simulate_scheduler", "skill_detect"],
       "hint": "#vllm-scheduler"
+    },
+    {
+      "id": "web-fetch",
+      "name": "网页抓取",
+      "description": "通过平台后端拉取公网 HTTPS 页面/文档纯文本。用户给出链接要摘要或核对在线文档时使用。内容只能来自 fetch_url，不要编造网页内容。",
+      "handler": "local",
+      "status": "ready",
+      "tools": ["fetch_url", "read_fetch"],
+      "hint": ""
     }
   ]
 }

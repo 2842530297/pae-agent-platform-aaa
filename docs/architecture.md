@@ -76,19 +76,21 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 ```
 用户发送
-  → makeAgent()：instructions = SYSTEM + 当前页 + Discovery + 已激活 SKILL.md + 快照
+  → makeAgent()：instructions = SYSTEM + 当前页 + Discovery + 已激活 SKILL.md + 快照 + 最近抓取暂存
                  tools = makeTools()（全量注册，本轮能看见哪些由 isEnabled 决定）
   → run(历史 user/assistant + 本轮 user, { maxTurns: 6, stream: true })
   → 同源 POST /api/v1/profiling-openai/chat/completions
        （messages + 当前可见 tools 的 JSON Schema）
        → backend :8000 → 网关
   → 模型返回文本，或 tool_call
-       → execute() 只在浏览器：读 PA.query.get(...) ，或读 /skills/
+       → execute() 只在浏览器：读 PA.query.get(...) ，或读 /skills/，或 web-fetch
        → tool 结果作为下一条消息再发给模型
   → 最终 Markdown 写进右侧对话；成功后把本轮问答写入内存历史
 ```
 
-跨轮会带上近期「用户问 + 助手答」（`CHAT_HISTORY_CHARS`，默认 16k 字符，与快照/Skill 预算分开；不含 tool JSON）。历史按 `X-PAE-Session`（`paeReadSid`）隔离，只在本标签页内存，不落盘、不进 backend；sid 变化或刷新页面即清空。
+可变上下文由 **`CONTEXT_BUDGET`（默认 48k 字符）** 统一封顶，按比例切分：快照 30% / Skill 正文 15% / 对话历史 30% / fetch 暂存 25%（`BUDGET_RATIO`）。只改 `CONTEXT_BUDGET` 即可整体缩放；SYSTEM 另算。
+
+跨轮会带上近期「用户问 + 助手答」（历史份额内）。`fetch_url` 成功后全文进 session **fetch 暂存**（最多 3 篇），每轮 instructions 注入「最近抓取」；未装下的部分用 `read_fetch(id, offset)` 分页。历史与暂存均按 `X-PAE-Session`（`paeReadSid`）隔离，只在本标签页内存，不落盘、不进 backend；sid 变化或刷新页面即清空。
 
 对话请求可以带 tool schema，**tool 的执行结果不经过 backend**。backend 看不到 CSV，也看不到 GiB 的中间计算。
 
@@ -97,8 +99,9 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 | 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `PA.query.get('profiling')` 对已导入 CSV 聚合 |
 | 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `PA.query.get('memory')` → `KVC.evaluate`（与屏幕同一套公式） |
 | 调度仿真 | `vllm-scheduler` | `get_scheduler_context`、`simulate_scheduler`、`skill_detect` | `PA.query.get('scheduler')` → `VPE.simulate`（与屏幕同一套引擎） |
+| 网页抓取 | `web-fetch` | `fetch_url`、`read_fetch` | 同源 `POST /api/v1/web-fetch` → backend；全文 session 暂存，instructions「最近抓取」+ 分页 `read_fetch` |
 
-问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。问调度同样：`simulate_scheduler` 会先 `paeEnsureScheduler()`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`；TTFT/TPOT 只引用 `simulate_scheduler` 的 `metrics`。
+问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。问调度同样：`simulate_scheduler` 会先 `paeEnsureScheduler()`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`；TTFT/TPOT 只引用 `simulate_scheduler` 的 `metrics`。公网网页内容只引用 `fetch_url` / `read_fetch` / 提示「最近抓取」。
 
 `catalog.json` 的 `hint`（如 `#workload-analysis`）给 `skill_detect` 指路，不算数。
 
@@ -178,6 +181,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
+| `/api/v1/web-fetch` | 同源网页抓取代理（backend 代拉 HTTPS） |
 | `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
 | `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
 | `/api/v1/stats/pageview` | 同源上报打开次数（POST） |

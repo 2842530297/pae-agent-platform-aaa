@@ -4,13 +4,17 @@ import { z } from 'zod';
 
 const MAX_TURNS = 6;
 const SNAP_HOT = 8;
-const SNAP_BYTES = 12 * 1024;
 const SKILL_BODY_CAP = 4000;
-/** 仅多轮 user+assistant 正文合计上限（字符）；SYSTEM/快照/Skill 另算。改这个数即可调上下文长度。 */
-const CHAT_HISTORY_CHARS = 16 * 1024;
-
-let chatHistory = [];
-let chatHistorySid = '';
+/**
+ * 可变上下文总预算（字符）：快照 + Skill 正文 + 对话历史 + fetch 暂存。
+ * 只改 CONTEXT_BUDGET 即可整体缩放；下方比例决定切分。SYSTEM 固定开销另算。
+ */
+const CONTEXT_BUDGET = 48 * 1024;
+const BUDGET_RATIO = { snap: 0.30, skill: 0.15, history: 0.30, fetch: 0.25 };
+/** read_fetch 单页默认字符数 */
+const FETCH_PAGE_CHARS = 4000;
+/** session 内最多保留几篇抓取全文 */
+const FETCH_SCRATCH_MAX_ITEMS = 3;
 
 const SYSTEM =
   '你是AI可视化负载分析平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
@@ -23,6 +27,7 @@ const SYSTEM =
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
+  '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。';
 
 let catalog = [];
@@ -32,10 +37,27 @@ function sid() {
   return (window.paeReadSid && window.paeReadSid()) || '';
 }
 
-function syncChatHistorySid() {
+let chatHistory = [];
+let chatHistorySid = '';
+/** @type {{ id: number, url: string, final_url: string, text: string }[]} */
+let fetchScratch = [];
+let fetchScratchSeq = 0;
+
+function contextCaps() {
+  return {
+    snap: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.snap),
+    skill: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.skill),
+    history: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.history),
+    fetch: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.fetch),
+  };
+}
+
+function syncSessionSid() {
   const s = sid();
   if (s !== chatHistorySid) {
     chatHistory = [];
+    fetchScratch = [];
+    fetchScratchSeq = 0;
     chatHistorySid = s;
   }
 }
@@ -46,10 +68,10 @@ function chatHistoryChars(msgs) {
   return n;
 }
 
-/** Drop oldest messages until sum(content) + reserve ≤ CHAT_HISTORY_CHARS. */
+/** Drop oldest messages until sum(content) + reserve ≤ history budget. */
 function trimChatHistory(msgs, reserve) {
   const out = msgs.slice();
-  let budget = CHAT_HISTORY_CHARS - (reserve > 0 ? reserve : 0);
+  let budget = contextCaps().history - (reserve > 0 ? reserve : 0);
   if (budget < 0) budget = 0;
   while (out.length && chatHistoryChars(out) > budget) out.shift();
   return out;
@@ -72,6 +94,80 @@ function appendChatTurn(userText, assistantText) {
   chatHistory.push({ role: 'user', content: String(userText || '') });
   chatHistory.push({ role: 'assistant', content: String(assistantText || '') });
   chatHistory = trimChatHistory(chatHistory, 0);
+}
+
+function storeFetchScratch(data) {
+  syncSessionSid();
+  const text = String((data && data.text) || '');
+  fetchScratchSeq += 1;
+  const entry = {
+    id: fetchScratchSeq,
+    url: String((data && data.url) || ''),
+    final_url: String((data && data.final_url) || (data && data.url) || ''),
+    text,
+  };
+  fetchScratch.push(entry);
+  while (fetchScratch.length > FETCH_SCRATCH_MAX_ITEMS) fetchScratch.shift();
+  return entry;
+}
+
+function findFetchScratch(id) {
+  syncSessionSid();
+  if (id == null) return fetchScratch.length ? fetchScratch[fetchScratch.length - 1] : null;
+  const n = Number(id);
+  for (let i = 0; i < fetchScratch.length; i++) {
+    if (fetchScratch[i].id === n) return fetchScratch[i];
+  }
+  return null;
+}
+
+function formatFetchScratchBlock(cap) {
+  syncSessionSid();
+  if (!fetchScratch.length || cap <= 0) return '';
+  const lines = ['\n\n## 最近抓取（session 暂存；未展示部分用 read_fetch 分页）'];
+  let used = lines[0].length;
+  // newest first
+  for (let i = fetchScratch.length - 1; i >= 0; i--) {
+    const e = fetchScratch[i];
+    const head = '\n### [' + e.id + '] ' + (e.final_url || e.url)
+      + '（共 ' + e.text.length + ' 字）\n';
+    if (used + head.length >= cap) break;
+    const remain = cap - used - head.length;
+    const body = e.text.length > remain
+      ? (e.text.slice(0, Math.max(0, remain - 24)) + '\n…[用 read_fetch 继续]')
+      : e.text;
+    lines.push(head + body);
+    used += head.length + body.length;
+    if (used >= cap) break;
+  }
+  return lines.join('');
+}
+
+function readFetchPage(id, offset, maxChars) {
+  const item = findFetchScratch(id);
+  if (!item) {
+    return JSON.stringify({
+      ok: false,
+      error: '暂存中没有该抓取，请先 fetch_url',
+      ids: fetchScratch.map((e) => e.id),
+    });
+  }
+  const off = Math.max(0, Number(offset) || 0);
+  const n = Math.min(16000, Math.max(500, Number(maxChars) || FETCH_PAGE_CHARS));
+  const chunk = item.text.slice(off, off + n);
+  const next = off + chunk.length;
+  return JSON.stringify({
+    ok: true,
+    id: item.id,
+    url: item.url,
+    final_url: item.final_url,
+    offset: off,
+    text: chunk,
+    chars: chunk.length,
+    next_offset: next,
+    total_chars: item.text.length,
+    done: next >= item.text.length,
+  });
 }
 
 function currentPage() {
@@ -260,10 +356,14 @@ function buildSnapshot() {
       if (nChunk > lim) snap.chunkModulesOmitted = nChunk - lim;
     }
     let s = JSON.stringify(snap);
-    while (s.length > SNAP_BYTES && snap.hotOps && snap.hotOps.ops && snap.hotOps.ops.length > 3) {
+    const snapCap = contextCaps().snap;
+    while (s.length > snapCap && snap.hotOps && snap.hotOps.ops && snap.hotOps.ops.length > 3) {
       snap.hotOps.ops.pop();
       snap.hotOps.truncated = true;
       s = JSON.stringify(snap);
+    }
+    if (s.length > snapCap) {
+      snap.snapshotTruncated = true;
     }
   }
   return snap;
@@ -347,6 +447,7 @@ function catalogDiscovery() {
 }
 
 function systemWithSnap(snap) {
+  const caps = contextCaps();
   let extra = '';
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
@@ -358,16 +459,22 @@ function systemWithSnap(snap) {
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
   if (ids.length) extra += '\n已激活 Skill：' + ids.join(', ') + '。';
-  let budget = 6000;
+  let skillBudget = caps.skill;
   for (const id of ids) {
     const sk = activeSkills[id];
     if (!sk || !sk.body) continue;
-    const chunk = String(sk.body).slice(0, Math.min(SKILL_BODY_CAP, budget));
+    const chunk = String(sk.body).slice(0, Math.min(SKILL_BODY_CAP, skillBudget));
     extra += '\n\n## Skill ' + (sk.name || id) + '\n' + chunk;
-    budget -= chunk.length;
-    if (budget <= 0) break;
+    skillBudget -= chunk.length;
+    if (skillBudget <= 0) break;
   }
-  return SYSTEM + extra + '\n\n## 当前快照\n```json\n' + JSON.stringify(snap) + '\n```';
+  let snapJson = JSON.stringify(snap);
+  if (snapJson.length > caps.snap) {
+    snapJson = snapJson.slice(0, Math.max(0, caps.snap - 20)) + '…[truncated]';
+  }
+  return SYSTEM + extra
+    + '\n\n## 当前快照\n```json\n' + snapJson + '\n```'
+    + formatFetchScratchBlock(caps.fetch);
 }
 
 function makeTools() {
@@ -547,7 +654,79 @@ function makeTools() {
       isEnabled: () => skillDeclares('skill_detect'),
     }),
   ];
-  return local.concat(meta, mem, sched, link);
+  const web = [
+    tool({
+      name: 'fetch_url',
+      description: '通过平台后端拉取公网 HTTPS 页面/文档。全文写入 session 暂存并出现在提示「最近抓取」；返回含 id 与短 preview。需已 activate_skill("web-fetch")。',
+      parameters: z.object({
+        url: z.string().describe('https URL'),
+        max_chars: z.number().int().min(500).max(16000).optional().nullable(),
+      }),
+      execute: async ({ url, max_chars }) => {
+        try {
+          const body = { url: String(url || '').trim() };
+          if (max_chars != null) body.max_chars = max_chars;
+          else body.max_chars = 16000;
+          const r = await fetch('/api/v1/web-fetch', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-PAE-Session': sid(),
+            },
+            body: JSON.stringify(body),
+          });
+          const raw = await r.text();
+          let data;
+          try {
+            data = JSON.parse(raw);
+          } catch (e) {
+            return JSON.stringify({ ok: false, error: '响应不是 JSON', status: r.status });
+          }
+          if (!r.ok && data && typeof data === 'object') {
+            return JSON.stringify({
+              ok: false,
+              error: data.detail || data.error || ('HTTP ' + r.status),
+              url: body.url,
+            });
+          }
+          if (!data || !data.ok) return JSON.stringify(data);
+          const entry = storeFetchScratch(data);
+          const previewCap = Math.min(2000, contextCaps().fetch);
+          const preview = entry.text.slice(0, previewCap);
+          return JSON.stringify({
+            ok: true,
+            id: entry.id,
+            url: entry.url,
+            final_url: entry.final_url,
+            truncated: !!data.truncated,
+            total_chars: entry.text.length,
+            preview,
+            preview_chars: preview.length,
+            has_more: entry.text.length > preview.length,
+            note: '全文已写入 session 暂存；跨轮用 read_fetch(id, offset) 分页，或直接看提示里的「最近抓取」。',
+          });
+        } catch (e) {
+          return JSON.stringify({
+            ok: false,
+            error: String(e && e.message ? e.message : e),
+          });
+        }
+      },
+      isEnabled: enabled('fetch_url'),
+    }),
+    tool({
+      name: 'read_fetch',
+      description: '分页读取 session 暂存的抓取正文。省略 id 则读最近一篇；用 offset / next_offset 翻页。',
+      parameters: z.object({
+        id: z.number().int().positive().optional().nullable(),
+        offset: z.number().int().min(0).optional().nullable(),
+        max_chars: z.number().int().min(500).max(16000).optional().nullable(),
+      }),
+      execute: async ({ id, offset, max_chars }) => readFetchPage(id, offset, max_chars),
+      isEnabled: enabled('read_fetch'),
+    }),
+  ];
+  return local.concat(meta, mem, sched, link, web);
 }
 
 function apiBase() {
@@ -678,7 +857,7 @@ function mount() {
     syncInput();
     const pending = add('tool', '正在分析…');
     try {
-      syncChatHistorySid();
+      syncSessionSid();
       const prior = trimChatHistory(chatHistory, text.length);
       const input = chatHistoryToInput(prior).concat([{ role: 'user', content: text }]);
       const agent = makeAgent();

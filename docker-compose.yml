@@ -8,6 +8,9 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      WEB_FETCH_ALLOW_HOSTS: ${WEB_FETCH_ALLOW_HOSTS:-}
+      WEB_FETCH_MAX_BYTES: ${WEB_FETCH_MAX_BYTES:-524288}
+      WEB_FETCH_TIMEOUT: ${WEB_FETCH_TIMEOUT:-15}
     volumes:
       - ./data:/app/data
     ports:

@@ -148,6 +148,17 @@
           data.pp_layer_partition = prof.pp_layer_partition;
           data.source = prof.source || "profiling";
         }
+        // 服务化日志源:从宿主(shell)复用同一份日志参数构造,日志基准叠加后再叠显式 args
+        if (args.from === "servicelog" || args.source === "servicelog") {
+          try {
+            var phost = (typeof window !== "undefined" && window.parent && window.parent !== window
+              && window.parent.PA && window.parent.PA.host) || (globalThis.PA && globalThis.PA.host);
+            if (phost && typeof phost.kvLogPayload === "function") {
+              var lp = phost.kvLogPayload();
+              if (lp) Object.keys(lp).forEach(function (k) { data[k] = lp[k]; });
+            }
+          } catch (e) { /* 宿主不可达(独立打开)时忽略 */ }
+        }
         Object.keys(args).forEach(function (k) { data[k] = args[k]; });
         var modelHit = true;
         try { modelHit = app.applyData(data); }

@@ -231,6 +231,15 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .legend-item .lg-val { color: var(--text-muted); }
 .legend-item .lg-pct { width: 52px; text-align: right; color: var(--text-faint); }
 
+/* 预填提示:模型选择面板下方一行(挂载来源说明 / 未命中警告) */
+.prefill-hint { margin: 2px 0 8px; font-size: 12px; color: var(--text-faint); }
+.prefill-hint.warn { color: var(--danger); }
+
+/* 实测/推算标记:KPI tile 与显存预算链表(日志实测口径) */
+.kpi-tag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; vertical-align: middle; }
+.m-tag { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.m-calc { font-size: 11px; color: var(--text-faint); }
+
 /* 环形图 hover 凸显:悬停/联动扇区上浮(整体升起 + 底部投影 + 轻微提亮),
    其余扇区退隐;位移/淡出均带 0.16s 过渡。:has 不可用时仅保留扇区自身上浮。 */
 .donut-svg .donut-slice { transition: transform .16s ease, opacity .16s ease, filter .16s ease; }

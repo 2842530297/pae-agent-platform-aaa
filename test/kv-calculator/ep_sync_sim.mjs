@@ -26,6 +26,7 @@ function fakeEl(id) {
     removeEventListener() {},
     dispatch: (t) => { (listeners[t] || []).forEach((fn) => fn({ target: e })); },
     appendChild() {}, setAttribute() {}, removeAttribute() {},
+    querySelector: () => null, querySelectorAll: () => [],
   };
   registry.set(id, e);
   return e;
@@ -58,6 +59,11 @@ load("js/engine/evaluate.js");
 load("js/models.js");
 load("js/format.js");
 load("js/app.js");
+load("js/views/kpi.js");
+load("js/views/kv_memory.js");
+load("js/views/deploy_config.js");
+load("js/views/structure.js");
+load("js/views/sweep_chart.js");
 
 const KVC = globalThis.KVC;
 const app = KVC.app;
@@ -197,6 +203,143 @@ const tpBefore = fakeEl("f-tp").value, dpBefore = fakeEl("f-dp").value;
 app.applyData({ num_npus: 8 });
 check(fakeEl("f-tp").value, tpBefore, "仅改卡数 → TP 不动");
 check(fakeEl("f-dp").value, dpBefore, "仅改卡数 → DP 不动(不反推)");
+
+// ---- 场景 11:服务化日志挂载 → 预填(与 shell.js kvLogPayload 同映射)----
+console.log("场景 11:服务化日志参数预填(模型/并行/mml/mns/mnbt/util/block/MTP/三态 + 锚点)");
+const VPP = require(path.join(root, "..", "vllm-scheduler", "js", "parser.js"));
+const dsv4Log = [
+  "(APIServer pid=1) INFO 09-18 15:46:46 [api_utils.py:273] non-default args: {'model_tag': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'model': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'max_model_len': 133120, 'quantization': 'ascend', 'pipeline_parallel_size': 4, 'tensor_parallel_size': 2, 'enable_expert_parallel': True, 'gpu_memory_utilization': 0.88, 'enable_prefix_caching': False, 'max_num_batched_tokens': 8192, 'max_num_seqs': 64, 'async_scheduling': True, 'speculative_config': {'num_speculative_tokens': 3, 'method': 'mtp'}}",
+  "(APIServer pid=1) WARNING 09-18 15:46:48 [utils.py:1261] For deepseek_v4 model, block size should be 32, 64 or 128. Setting block size to 32 for better performance.",
+  "(EngineCore pid=2) INFO 09-18 15:47:09 [core.py:116] Initializing a V1 LLM engine with config: model='/home/weights/DeepSeek-V4-Flash-w8a8-mtp', speculative_config=SpeculativeConfig(method='mtp', model='x', num_spec_tokens=3), tensor_parallel_size=2, pipeline_parallel_size=4, data_parallel_size=1",
+  "(EngineCore pid=2) INFO 09-18 15:47:09 [multiproc_executor.py:140] DP group leader: world_size=8, local_world_size=8",
+  "(Worker_PP0_TP0_EP0 pid=3) INFO 09-18 15:50:56 [model_runner_v1.py:3710] Loading model weights took 36.3475 GB",
+  "(Worker_PP3_TP1_EP1 pid=8) INFO 09-18 15:51:16 [model_runner_v1.py:3710] Loading model weights took 37.4116 GB",
+  "(Worker_PP0_TP0_EP0 pid=3) INFO 09-18 15:51:30 [worker.py:598] Available KV cache memory: 15.88 GiB",
+  "(EngineCore pid=2) INFO 09-18 15:51:31 [kv_cache_utils.py:2219] GPU KV cache size: 5,434,307 tokens",
+  "(EngineCore pid=2) INFO 09-18 15:51:31 [kv_cache_utils.py:2220] Maximum concurrency for 133,120 tokens per request: 40.82x",
+].join("\n");
+const f = VPP.parseServiceLog(dsv4Log).found;
+// —— shell.js kvLogPayload 的同构映射(日志=权威服务化基准)——
+const payload = {};
+if (f.model) payload.modelId = String(f.model).split("/").pop();
+if (f.dp != null) payload.dp = f.dp;
+if (f.tp != null) payload.tp = f.tp;
+if (f.pp != null) payload.pp = f.pp;
+if (f.ep != null && f.enableEP !== false) payload.ep = f.ep;
+if (f.mml != null) payload.max_model_len = f.mml;
+if (f.mns != null) payload.max_num_seqs = f.mns;
+if (f.mnbt != null) payload.max_num_batched_tokens = f.mnbt;
+if (f.gpuMemUtil != null) payload.gpu_memory_utilization = f.gpuMemUtil;
+if (f.blockSize != null) payload.block_size = f.blockSize;
+if (f.specTokens != null) payload.num_speculative_tokens = f.specTokens;
+if (f.prefixCaching === true || f.prefixCaching === false) payload.prefix_caching = f.prefixCaching;
+if (f.asyncSched === true || f.asyncSched === false) payload.async_scheduling = f.asyncSched;
+if (f.worldSize != null) payload.world_size = f.worldSize;
+if (f.kvTokens != null) payload.kv_tokens = f.kvTokens;
+if (f.maxConc != null) payload.max_conc = f.maxConc;
+if (f.kvAvailGiB != null) payload.kv_avail_gib = f.kvAvailGiB;
+if (f.weightsGb && f.weightsGb.length) payload.weights_gb = f.weightsGb;
+payload.source = "servicelog";
+const hit = app.applyData(payload);
+check(hit, true, "日志 modelId 命中内置库(DeepSeek-V4-Flash-w8a8-mtp)");
+check(fakeEl("model-select").value, "DeepSeek-V4-Flash", "模型选择(去后缀模糊命中)");
+check(fakeEl("f-tp").value, 2, "TP=2");
+check(fakeEl("f-dp").value, 1, "DP=1");
+check(fakeEl("f-pipeline_parallel_size").value, 4, "PP=4");
+check(fakeEl("f-ep").value, 2, "EP=2(enableEP→DP×TP)");
+check(fakeEl("f-num_npus").value, 8, "卡数=dp×tp×pp=8");
+check(fakeEl("f-max_model_len").value, 133120, "mml=133120");
+check(fakeEl("f-max_num_seqs").value, 64, "mns=64");
+check(fakeEl("f-max_num_batched_tokens").value, 8192, "mnbt=8192");
+check(fakeEl("f-gpu_memory_utilization").value, "0.88", "util=0.88");
+check(fakeEl("f-block_size").value, 32, "block_size=32");
+check(fakeEl("f-num_speculative_tokens").value, 3, "MTP spec=3");
+check(fakeEl("f-prefix_caching").value, "2", "prefix 三态=强制关");
+check(fakeEl("f-async_scheduling").value, "1", "async 三态=强制开");
+const c11 = evalOk("日志预填后引擎计算");
+check(c11 && c11.label.includes("DP1TP2PP4EP2"), true, "引擎 label=DP1TP2PP4EP2");
+check(app.state.profiling.kv_tokens, 5434307, "锚点 kv_tokens");
+check(app.state.profiling.max_conc, 40.82, "锚点 max_conc");
+check(app.state.profiling.kv_avail_gib, 15.88, "锚点 kv_avail_gib");
+check(app.state.profiling.weights_gb.length, 2, "锚点 weights_gb(逐 worker)");
+
+// ---- 场景 12:模型名宽松命中(glm5.1 ↔ GLM-5.1)与未命中警告 ----
+console.log("场景 12:去连字符宽松匹配 + 未命中提示");
+app.applyData({ modelId: "glm5.1-w8a8-v2", tp: 8, dp: 1 });
+check(fakeEl("model-select").value, "GLM-5.1", "宽松匹配 glm5.1-w8a8-v2 → GLM-5.1");
+check(app.state.prefillMiss, null, "命中 → 无警告");
+check(app.state.profiling.source, "profiling", "缺省来源");
+app.applyData({ modelId: "NotInLib-abc-123", tp: 4, source: "servicelog" });
+check(app.state.prefillMiss, "NotInLib-abc-123", "未命中 → prefillMiss 记录");
+check(fakeEl("model-select").value, "GLM-5.1", "未命中 → 模型保持当前选择");
+check(app.state.profiling.source, "servicelog", "servicelog 来源透传");
+// 手动切换模型 → 警告清除
+fakeEl("model-select").value = "Qwen3.5-27B"; app.selectModel();
+check(app.state.prefillMiss, null, "手动选择 → 警告清除");
+
+// ---- 场景 13:日志 HBM 设备推断 + KPI/显存面板实测口径 ----
+console.log("场景 13:HBM 设备推断(112/128→950PR,96/144→950DT,64→A2)+ 实测口径渲染");
+app.applyData({ npu_hbm_gib: 112, source: "servicelog" });
+check(fakeEl("f-device_type").value, "950PR", "HBM 112 → 950PR");
+check(app.state.deviceInferred && app.state.deviceInferred.device, "950PR", "推断状态记录");
+app.applyData({ npu_hbm_gib: 144 });
+check(fakeEl("f-device_type").value, "950DT", "HBM 144 → 950DT");
+app.applyData({ npu_hbm_gib: 96 });
+check(fakeEl("f-device_type").value, "950DT", "HBM 96 → 950DT");
+app.applyData({ npu_hbm_gib: 62.75 });
+check(fakeEl("f-device_type").value, "A2", "HBM 62.75(≈64)→ A2");
+check(app.state.deviceInferred && app.state.deviceInferred.device, "A2", "A2 推断状态");
+app.applyData({ npu_hbm_gib: 200 });
+check(app.state.deviceInferred, null, "HBM 200 不在映射桶 → 不推断");
+// 实测口径:真实 server.log 锚点(util 0.88 配置下),走真实 recompute 管线
+app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
+  max_model_len: 133120, max_num_seqs: 64, max_num_batched_tokens: 8192,
+  gpu_memory_utilization: 0.88, block_size: 32, num_speculative_tokens: 3,
+  prefix_caching: false, async_scheduling: true,
+  kv_avail_gib: 15.88, kv_tokens: 5434307, max_conc: 40.82,
+  weights_gb: [36.3475, 35.366, 35.3462, 35.366, 36.3475, 35.3462, 37.4116, 37.4116],
+  npu_hbm_gib: 62.75, source: "servicelog" });
+fakeEl("deploy-config").firstChild = { textContent: "" };   // deploy_config 渲染需要的桩
+app.recompute();
+check(fakeEl("prefill-hint").textContent.includes("A3 双 die"), true, "提示行含 A3 手动切换说明");
+const kpiHtml = fakeEl("kpi-tiles").innerHTML, memHtml = fakeEl("kv-memory").innerHTML;
+check(kpiHtml.includes("15.88 GiB") && kpiHtml.includes("日志实测"), true, "KPI: 可用 KV 实测 15.88");
+check(kpiHtml.includes("5,434,307"), true, "KPI: KV Cache Size 实测完整数字");
+check(kpiHtml.includes("40.82x"), true, "KPI: 并发实测 40.82x");
+check(memHtml.includes("37.41"), true, "显存面板: 权重实测(绑定 rank 最大)");
+check(memHtml.includes("推算"), true, "显存面板: 推算行标注");
+check(memHtml.includes("62.75"), true, "显存面板: HBM 实测 62.75");
+check(memHtml.includes("设备表") === false, true, "HBM 来自日志(非设备表)");
+// 自洽链:vLLM 预算 62.75×0.88=55.22;激活+nt = 55.22−37.41−15.88 = 1.93
+check(memHtml.includes("1.93"), true, "显存面板: 激活+non-torch 反解 1.93(自洽)");
+// 混合来源提示(Profiling+日志合并时 source=servicelog+profiling)
+app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2,
+  kv_avail_gib: 15.88, kv_tokens: 5434307, source: "servicelog+profiling" });
+app.recompute();
+check(fakeEl("prefill-hint").textContent.includes("挂载数据+服务化日志"), true, "混合来源提示可见");
+
+// ---- 场景 14:worker.py:819 全组件实测链(OS 预留=名义−设备可见总量) ----
+console.log("场景 14:memLines 全实测链(64−60.96=3.04 / 逐 stage / 绑定 rank)");
+app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
+  max_model_len: 133120, max_num_seqs: 64, max_num_batched_tokens: 8192,
+  gpu_memory_utilization: 0.88, block_size: 32, num_speculative_tokens: 3,
+  kv_tokens: 5434307, max_conc: 40.82, kv_avail_gib: 15.88,
+  npu_hbm_gib: 60.96,
+  mem_lines: [
+    { worker: "Worker_PP0_TP1_EP1", hbmFree: 60.59, hbmTotal: 60.96, util: 0.88, budget: 53.64, weights: 36.35, act: 0.92, nonTorch: 0.49, kv: 15.88 },
+    { worker: "Worker_PP3_TP0_EP0", hbmFree: 60.59, hbmTotal: 60.96, util: 0.88, budget: 53.64, weights: 37.41, act: 1.75, nonTorch: 0.52, kv: 13.96 },
+  ], source: "servicelog" });
+check(fakeEl("f-device_type").value, "A2", "设备推断 60.96 → A2");
+app.recompute();
+const mem14 = fakeEl("kv-memory").innerHTML;
+check(mem14.includes("3.04"), true, "OS 预留 = 64−60.96 = 3.04");
+check(mem14.includes("60.96"), true, "设备可见总量实测 60.96");
+check(mem14.includes("53.64"), true, "vLLM 预算实测 53.64");
+check(mem14.includes("36.35") && mem14.includes("0.92") && mem14.includes("0.49"), true, "权重/激活/non-torch 全实测");
+check(mem14.includes("NPU graph") === false, true, "NPU graph 已删除(不计)");
+check(mem14.includes("15.88"), true, "可用 KV 实测 15.88");
+check(mem14.includes("绑定"), true, "逐 stage 表标注绑定 rank(PP3)");
+check(mem14.includes("13.96"), true, "绑定 rank KV 13.96 可见");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

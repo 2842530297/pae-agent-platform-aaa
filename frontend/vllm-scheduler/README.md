@@ -30,6 +30,7 @@
    - **服务化日志**（`.log` / `.txt`）：支持两种日志形态——
      `non-default args: {...}` 启动参数字典与逐行 `key=value`。识别
      `max_num_batched_tokens`、`max_num_seqs`、`max_model_len`、KV cache 等，填入左侧面板作为基准徽标。
+     另提取 MTP spec / async_scheduling / 可用 KV / 逐 worker 权重 / world_size / NPU HBM 总量 / weights take / non-torch（供 kv-calculator 日志预填、设备推断与实测锚点；新版 vLLM 无 `#` 前缀的 KV cache 行、千分位数字同样兼容）。
    - **aisbench 请求分布图**（`.html`）：解析每请求到达 / TTFT / Decode，作为仿真负载。单独打开时内置 plot_128 / plot_2 示例。
    - **aisbench 实测结果**（`.md` / `.txt` / `.log` / `.csv`）：提取 TTFT / TPOT / ISL / OSL 等，锚定步时与测试参数。图片无法提取数值。
    - **清除**：各源独立；清除分布图时平台内回到「当前数据组未挂载」，单独打开则回内置示例。

@@ -520,7 +520,9 @@
   }
 
   root.PA = root.PA || {};
-  root.PA.host = {
+  // 合并而非整体替换:Gradio 动态注入的脚本不保证顺序,shell.js 可能先执行并在
+  // PA.host 上挂 kvLogPayload 等扩展,这里覆盖会把它冲掉
+  root.PA.host = Object.assign(root.PA.host || {}, {
     loadEngine: loadEngine,
     mountProfiling: mountProfiling,
     activate: activate,
@@ -540,7 +542,7 @@
     currentScheduler: function () {
       return root.PA.schedHost ? root.PA.schedHost.current() : null;
     }
-  };
+  });
 
   function bootUi() {
     bindDismiss();

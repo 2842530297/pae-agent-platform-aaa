@@ -133,6 +133,7 @@
     const name = el("model-select").value;
     state.currentModel = (fam && fam.models.find((m) => m.name === name)) || null;
     state.customConfig = null;
+    state.prefillMiss = null;   // 手动选择即解决未命中
     el("custom-config").value = "";
     fillFormFromModel();
     scheduleRecompute();
@@ -294,6 +295,7 @@
   function recompute() {
     updateDerived();
     updateC8Availability();
+    updatePrefillHint();
     const input = buildEffInput();
     const overrides = {};
     const defaultsOv = buildDefaultsOverride();
@@ -319,6 +321,31 @@
       KVC.kvMemory.render(result);
       KVC.sweepChart.render(result);
       KVC.structure.render(result);
+    }
+  }
+
+  /** 预填提示行:挂载来源说明 / 模型未命中警告("为什么没识别"的可见线索)。 */
+  function updatePrefillHint() {
+    const node = el("prefill-hint");
+    if (!node) return;
+    if (state.prefillMiss) {
+      node.hidden = false;
+      node.classList.add("warn");
+      node.textContent = "⚠ 预填模型「" + state.prefillMiss + "」未命中内置库," +
+        "模型/量化/设备保持当前选择;可手动选择模型,或在下方粘贴该模型 config.json";
+    } else if (state.profiling && state.profiling.modelId) {
+      node.hidden = false;
+      node.classList.remove("warn");
+      const srcMap = { servicelog: "服务化日志", "servicelog+profiling": "挂载数据+服务化日志" };
+      const src = srcMap[state.profiling.source] || "挂载数据";
+      let text = "已按" + src + "预填(" + state.profiling.modelId + ")";
+      if (state.deviceInferred) {
+        text += ";设备按日志 HBM " + state.deviceInferred.hbm + " GiB 推断为 " +
+          state.deviceInferred.device + (state.deviceInferred.device === "A2" ? "(若为 A3 双 die 请手动切换)" : "");
+      }
+      node.textContent = text;
+    } else {
+      node.hidden = true;
     }
   }
 
@@ -370,15 +397,33 @@
     const want = String(name || "").trim();
     if (!want) return false;
     const fams = KVC.MODELS.families || [];
-    for (let i = 0; i < fams.length; i++) {
-      const fam = fams[i];
-      const m = (fam.models || []).find((x) => x.name === want || x.compute_name === want);
-      if (!m) continue;
+    const pick = (fam, m) => {
       el("family-select").value = fam.name;
       fillModelOptions(fam);
       el("model-select").value = m.name;
       onModelChange();
       return true;
+    };
+    for (let i = 0; i < fams.length; i++) {
+      const fam = fams[i];
+      const m = (fam.models || []).find((x) => x.name === want || x.compute_name === want);
+      if (m) return pick(fam, m);
+    }
+    // 模糊回退:日志/Profiling 的模型名常带量化与 MTP 后缀(如
+    // DeepSeek-V4-Flash-w8a8-mtp、glm5.1-w8a8-v2)。逐段去尾试匹配,最长前缀
+    // 优先;精确比对(忽略大小写)之外再做去连字符/点符的宽松比对(glm5.1 ↔ GLM-5.1)。
+    const norm = (s) => String(s).toLowerCase();
+    const loose = (s) => norm(s).replace(/[^a-z0-9]/g, "");
+    let cur = want;
+    while (cur.includes("-")) {
+      cur = cur.replace(/-[^-]*$/, "");
+      const nc = norm(cur), lc = loose(cur);
+      for (const fam of fams) {
+        const m = (fam.models || []).find((x) =>
+          norm(x.name) === nc || norm(x.compute_name || "") === nc
+          || loose(x.name) === lc || loose(x.compute_name || "") === lc);
+        if (m) return pick(fam, m);
+      }
     }
     return false;
   }
@@ -387,15 +432,19 @@
   function diesNow() { return el("f-device_type").value === "A3" ? 2 : 1; }
 
   /** 外部数据预填(壳 postMessage 与查询层 apply 共用):
-   *  按 Profiling 摘要 + 显式参数填充表单并重算。返回模型是否命中内置库。
+   *  按 Profiling 摘要 + 服务化日志参数 + 显式参数填充表单并重算。返回模型是否命中内置库。
    *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
    *  支持:modelId/model、dp+tp(卡数=dp×tp×pp)、num_npus、pp、ep、quantization、device_type、
    *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
-   *  gpu_memory_utilization、num_speculative_tokens。 */
+   *  gpu_memory_utilization、num_speculative_tokens、block_size、
+   *  prefix_caching/async_scheduling(布尔→三态)、pp_layer_partition;
+   *  另收 world_size/kv_tokens/max_conc/kv_avail_gib/weights_gb 实测锚点存 state.profiling。 */
   function applyData(data) {
     if (!data || typeof data !== "object") return false;
     if (data.action === "cleared") {
       state.profiling = null;
+      state.prefillMiss = null;
+      state.deviceInferred = null;
       fillFormFromModel();
       scheduleRecompute();
       return false;
@@ -407,9 +456,22 @@
       pp: data.pp,
       ep: data.ep,
       source: data.source || "profiling",
+      // 服务化日志携带的实测锚点(对拍用;缺失为 undefined)
+      world_size: data.world_size,
+      kv_tokens: data.kv_tokens,
+      max_conc: data.max_conc,
+      kv_avail_gib: data.kv_avail_gib,
+      weights_gb: Array.isArray(data.weights_gb) ? data.weights_gb : undefined,
+      npu_hbm_gib: data.npu_hbm_gib,
+      weights_take_gib: data.weights_take_gib,
+      non_torch_gib: data.non_torch_gib,
+      mem_lines: Array.isArray(data.mem_lines) ? data.mem_lines : undefined,
     };
     let modelHit = true;
     if (state.profiling.modelId) modelHit = selectByName(state.profiling.modelId);
+    // 未命中库的模型名保留展示(模型/量化/设备会停在当前选择,需要用户感知)
+    state.prefillMiss = (state.profiling.modelId && !modelHit)
+      ? String(state.profiling.modelId) : null;
     const tp = Number(data.tp);
     const dp = Number(data.dp);
     const ppRaw = data.pipeline_parallel_size != null ? data.pipeline_parallel_size : data.pp;
@@ -436,6 +498,28 @@
     }
     for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens"]) {
       if (Number(data[k]) > 0) el("f-" + k).value = String(Math.trunc(Number(data[k])));
+    }
+    // 服务化日志扩展参数:block_size + 前缀缓存/异步调度三态(true=强制开,false=强制关)
+    if (Number(data.block_size) > 0) el("f-block_size").value = String(Math.trunc(Number(data.block_size)));
+    if (data.prefix_caching === true) el("f-prefix_caching").value = "1";
+    else if (data.prefix_caching === false) el("f-prefix_caching").value = "2";
+    if (data.async_scheduling === true) el("f-async_scheduling").value = "1";
+    else if (data.async_scheduling === false) el("f-async_scheduling").value = "2";
+    // 日志 NPU HBM → 设备推断(用户口径:112/128→950PR;96/144→950DT;64→A2;
+    // 64G 双 die=A3 日志不可判,默认 A2,提示行注明可手动切换)
+    state.deviceInferred = null;
+    const hbmLog = Number(data.npu_hbm_gib);
+    if (hbmLog > 0) {
+      const buckets = [[64, "A2"], [96, "950DT"], [112, "950PR"], [128, "950PR"], [144, "950DT"]];
+      let best = null, bestD = Infinity, bestCap = 0;
+      for (const [cap, dev] of buckets) {
+        const d = Math.abs(hbmLog - cap);
+        if (d < bestD) { bestD = d; best = dev; bestCap = cap; }
+      }
+      if (best && bestD <= Math.max(4, bestCap * 0.08)) {
+        el("f-device_type").value = best;
+        state.deviceInferred = { device: best, hbm: hbmLog };
+      }
     }
     if (Number(data.gpu_memory_utilization) > 0) {
       el("f-gpu_memory_utilization").value = String(Number(data.gpu_memory_utilization));
@@ -474,6 +558,7 @@
         return;
       }
       fillFormFromModel();
+      state.prefillMiss = null;
       scheduleRecompute();
     });
     window.addEventListener("message", (e) => {

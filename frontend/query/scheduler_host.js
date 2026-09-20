@@ -89,6 +89,10 @@
       log: disagg ? null : bundle.log,
       logP: disagg ? bundle.logP : null,
       logD: disagg ? bundle.logD : null,
+      // 形态无关视图:挂载时的形态与当前不一致时,日志会被上面的形态过滤藏进
+      // 另一形态的槽(setPdMode 不迁移槽位),预填(kvLogPayload)用本字段兜底
+      logAny: (disagg ? (bundle.logD || bundle.logP || bundle.log)
+                      : (bundle.log || bundle.logD || bundle.logP)) || null,
       plot: bundle.plot,
       stats: bundle.stats,
       group_id: meta && meta.group_id || activeGroupId(),

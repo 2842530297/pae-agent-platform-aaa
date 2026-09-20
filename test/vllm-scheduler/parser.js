@@ -26,6 +26,7 @@ ok(r1.found.chunked === true, `chunked = ${r1.found.chunked}`);
 ok(r1.found.kvTokens === 28835840, `kvTokens（含千分位逗号）= ${r1.found.kvTokens}`);
 ok(r1.found.maxConc === 159.32, `maxConc = ${r1.found.maxConc}`);
 ok(r1.found.gpuMemUtil === 0.9, `gpuMemUtil = ${r1.found.gpuMemUtil}`);
+ok(r1.found.npuHbmGiB === 62.75, `npuHbmGiB(# NPU memory 行)= ${r1.found.npuHbmGiB}`);
 ok(r1.found.pdHint === 'colocated', `无 KV transfer 时 pdHint = ${r1.found.pdHint}`);
 ok(r1.stats.maxRunning === 960 && r1.stats.maxWaiting === 5100, `统计 Running/Waiting max = ${r1.stats.maxRunning}/${r1.stats.maxWaiting}`);
 
@@ -61,6 +62,53 @@ ok(r2b.found.quantization === 'ascend', `dict: quantization = ${r2b.found.quanti
 ok(r2b.found.model === '/a3_inference/itask/workdir/models/glm5.1-w8a8-v2', `dict: model = ${r2b.found.model}`);
 ok(r2b.found.kvTokens === 1234567890, `dict 行混排: KV cache 逐行仍提取 = ${r2b.found.kvTokens}`);
 ok(r2b.found.mnbt !== 1000000000, `dict: 不误取 kv_buffer_size（${r2b.found.mnbt}）`);
+ok(r2b.found.asyncSched === false, `dict: async_scheduling = ${r2b.found.asyncSched}（non-default args 权威源）`);
+
+// ---- DSV4 PP4TP2 服务化日志（真实 server.log 片段形态）----
+// 新版 vLLM 无 # 前缀的 KV cache 行、并发行数字带千分位、speculative_config 嵌套 dict、
+// 逐 worker 权重行（PP×TP）、world_size 行 —— kv-calculator 日志预填/对拍锚点依赖这些字段
+const dsv4Log = `
+(APIServer pid=1) INFO 09-18 15:46:46 [api_utils.py:273] non-default args: {'model_tag': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'model': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'max_model_len': 133120, 'quantization': 'ascend', 'pipeline_parallel_size': 4, 'tensor_parallel_size': 2, 'enable_expert_parallel': True, 'gpu_memory_utilization': 0.88, 'enable_prefix_caching': False, 'max_num_batched_tokens': 8192, 'max_num_seqs': 64, 'async_scheduling': True, 'speculative_config': {'num_speculative_tokens': 3, 'method': 'mtp'}}
+(APIServer pid=1) WARNING 09-18 15:46:48 [utils.py:1261] For deepseek_v4 model, block size should be 32, 64 or 128. Setting block size to 32 for better performance.
+(EngineCore pid=2) INFO 09-18 15:47:09 [core.py:116] Initializing a V1 LLM engine (v0.26.0) with config: model='/home/weights/DeepSeek-V4-Flash-w8a8-mtp', speculative_config=SpeculativeConfig(method='mtp', model='x', num_spec_tokens=3), dtype=torch.bfloat16, max_seq_len=133120, tensor_parallel_size=2, pipeline_parallel_size=4, data_parallel_size=1, kv_cache_dtype=bfloat16
+(EngineCore pid=2) INFO 09-18 15:47:09 [multiproc_executor.py:140] DP group leader: node_rank=0, master_addr=127.0.0.1, world_size=8, local_world_size=8
+(Worker_PP0_TP0_EP0 pid=3) INFO 09-18 15:50:56 [model_runner_v1.py:3710] Loading model weights took 36.3475 GB
+(Worker_PP1_TP0_EP0 pid=4) INFO 09-18 15:50:59 [model_runner_v1.py:3710] Loading model weights took 35.3462 GB
+(Worker_PP3_TP1_EP1 pid=8) INFO 09-18 15:51:16 [model_runner_v1.py:3710] Loading model weights took 37.4116 GB
+(Worker_PP0_TP0_EP0 pid=3) INFO 09-18 15:51:30 [worker.py:598] Available KV cache memory: 15.88 GiB
+(EngineCore pid=2) INFO 09-18 15:51:31 [kv_cache_utils.py:2219] GPU KV cache size: 5,434,307 tokens
+(EngineCore pid=2) INFO 09-18 15:51:31 [kv_cache_utils.py:2220] Maximum concurrency for 133,120 tokens per request: 40.82x
+`;
+const rDsv4 = VPP.parseServiceLog(dsv4Log + `
+(W918 x) INFO [worker.py:1] # NPU memory: total=62.75 GiB
+(W918 x) INFO [worker.py:2] model weights take 37.41 GiB; non_torch_memory takes 0.51 GiB
+(Worker_PP0_TP1_EP1 pid=60494) INFO 09-18 15:51:51 [worker.py:819] Free memory on device (60.59/60.96 GiB) on startup. Desired GPU memory utilization is (0.88, 53.64 GiB). Actual usage: 36.35 GiB for weights, 0.92 GiB for peak activation, 0.49 GiB for non-torch memory, 0.77 GiB for NPU graph memory. Replace gpu_memory_utilization with \`--kv-cache-memory=16069001113\` (14.97 GiB) to fit into requested memory. Current KV cache memory: 15.88 GiB. After warmup: torch reserved memory 50.76 GiB, torch allocated memory 50.13 GiB.
+(Worker_PP3_TP0_EP0 pid=60859) INFO 09-18 15:51:51 [worker.py:819] Free memory on device (60.59/60.96 GiB) on startup. Desired GPU memory utilization is (0.88, 53.64 GiB). Actual usage: 37.41 GiB for weights, 1.75 GiB for peak activation, 0.52 GiB for non-torch memory, 0.81 GiB for NPU graph memory. Current KV cache memory: 13.96 GiB.
+`);
+ok(rDsv4.found.dp === 1 && rDsv4.found.tp === 2 && rDsv4.found.pp === 4, `dsv4: DP×TP×PP = ${rDsv4.found.dp}×${rDsv4.found.tp}×${rDsv4.found.pp}`);
+ok(rDsv4.found.specTokens === 3, `dsv4: MTP specTokens(speculative_config 嵌套 dict)= ${rDsv4.found.specTokens}`);
+ok(rDsv4.found.asyncSched === true, `dsv4: asyncSched = ${rDsv4.found.asyncSched}`);
+ok(rDsv4.found.prefixCaching === false, `dsv4: prefixCaching = ${rDsv4.found.prefixCaching}`);
+ok(rDsv4.found.blockSize === 32, `dsv4: blockSize(WARNING 行)= ${rDsv4.found.blockSize}`);
+ok(rDsv4.found.kvTokens === 5434307, `dsv4: kvTokens(无 # 前缀 + 千分位)= ${rDsv4.found.kvTokens}`);
+ok(rDsv4.found.maxConc === 40.82, `dsv4: maxConc(133,120 千分位)= ${rDsv4.found.maxConc}`);
+ok(rDsv4.found.kvAvailGiB === 15.88, `dsv4: kvAvailGiB = ${rDsv4.found.kvAvailGiB}`);
+ok(rDsv4.found.worldSize === 8, `dsv4: worldSize = ${rDsv4.found.worldSize}`);
+ok(Array.isArray(rDsv4.found.weightsGb) && rDsv4.found.weightsGb.length === 3
+  && rDsv4.found.weightsGb[0] === 36.3475 && rDsv4.found.weightsGb[2] === 37.4116,
+  `dsv4: weightsGb 逐 worker 收集 = ${JSON.stringify(rDsv4.found.weightsGb)}`);
+ok(rDsv4.found.model === '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', `dsv4: model = ${rDsv4.found.model}`);
+ok(rDsv4.found.npuHbmGiB === 62.75, `dsv4: npuHbmGiB = ${rDsv4.found.npuHbmGiB}`);
+ok(rDsv4.found.weightsTakeGiB === 37.41, `dsv4: weightsTakeGiB = ${rDsv4.found.weightsTakeGiB}`);
+ok(rDsv4.found.nonTorchGiB === 0.51, `dsv4: nonTorchGiB = ${rDsv4.found.nonTorchGiB}`);
+ok(Array.isArray(rDsv4.found.memLines) && rDsv4.found.memLines.length === 2, `dsv4: memLines 逐 worker 收集 = ${rDsv4.found.memLines && rDsv4.found.memLines.length}`);
+const ml = rDsv4.found.memLines && rDsv4.found.memLines[0];
+ok(ml && ml.worker === 'Worker_PP0_TP1_EP1' && ml.hbmFree === 60.59 && ml.hbmTotal === 60.96
+  && ml.util === 0.88 && ml.budget === 53.64 && ml.weights === 36.35 && ml.act === 0.92
+  && ml.nonTorch === 0.49 && ml.kv === 15.88,
+  `dsv4: memLines[0] 全组件(819 行)= ${JSON.stringify(ml)}`);
+ok(rDsv4.found.memLines[1].kv === 13.96 && rDsv4.found.memLines[1].weights === 37.41,
+  `dsv4: memLines[1](PP3 绑定)= ${JSON.stringify(rDsv4.found.memLines[1])}`);
 // dict 权威：与逐行冲突时 non-default args 覆盖
 const r2c = VPP.parseServiceLog("max_num_batched_tokens=16384\nnon-default args: {'max_num_batched_tokens': 4096, 'max_num_seqs': 128}");
 ok(r2c.found.mnbt === 4096 && r2c.found.mns === 128, `dict 覆盖逐行（mnbt=${r2c.found.mnbt}）`);

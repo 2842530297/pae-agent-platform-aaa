@@ -229,9 +229,45 @@
       if (found.longTh == null && (m = line.match(/long_prefill_token_threshold[=: ]+(\d+)/))) found.longTh = +m[1];
       if (found.chunked == null && (m = line.match(/chunked_prefill_enabled[=: ]+(True|False)/))) found.chunked = m[1] === 'True';
       if (found.gpuMemUtil == null && (m = line.match(/gpu_memory_utilization[=: ]+([\d.]+)/))) found.gpuMemUtil = +m[1];
-      if (found.kvTokens == null && (m = line.match(/#\s*(?:GPU|NPU)\s*KV cache size[=: ]+([\d,]+)\s*tokens?/i))) found.kvTokens = num(m, 1);
-      if (found.maxConc == null && (m = line.match(/Maximum concurrency for \d+ tokens per request[=: ]+([\d.]+)x/))) found.maxConc = +m[1];
+      // 兼容两种形态:老版 "# GPU KV cache size: X tokens" / 新版无 # 前缀;数字可带千分位逗号
+      if (found.kvTokens == null && (m = line.match(/#?\s*(?:GPU|NPU)\s*KV cache size[=: ]+([\d,]+)\s*tokens?/i))) found.kvTokens = num(m, 1);
+      if (found.maxConc == null && (m = line.match(/Maximum concurrency for [\d,]+ tokens per request[=: ]+([\d.]+)x/))) found.maxConc = +m[1];
+      if (found.blockSize == null && (m = line.match(/Setting block size to (\d+)/))) found.blockSize = +m[1];
       if (found.model == null && (m = line.match(/\bmodel[=:]\s*['\"]([^'\"]+)['\"]/))) found.model = m[1];
+      // kv-calculator 预填与对拍锚点:MTP spec / async 调度 / 可用 KV / 逐 rank 权重 / world_size
+      if (found.specTokens == null && (m = line.match(/num_spec(?:ulative)?_tokens[=: ']+(\d+)/))) found.specTokens = +m[1];
+      if (found.asyncSched == null && /Asynchronous scheduling is enabled/.test(line)) found.asyncSched = true;
+      if (found.kvAvailGiB == null && (m = line.match(/Available KV cache memory:\s*([\d.]+)\s*GiB/))) found.kvAvailGiB = +m[1];
+      if ((m = line.match(/Loading model weights took\s*([\d.]+)\s*GB/))) {
+        if (!found.weightsGb) found.weightsGb = [];
+        found.weightsGb.push(+m[1]);   // PP×TP 每 worker 一行(kv-calculator 逐 stage 对拍锚点)
+      }
+      if (found.worldSize == null && (m = line.match(/\bworld_size[=: ]+(\d+)/))) found.worldSize = +m[1];
+      // 显存容量锚点:NPU HBM 总量(设备推断依据);权重/non-torch 记账行(存在时给出真拆分)
+      if (found.npuHbmGiB == null && (m = line.match(/#?\s*NPU memory:\s*total=([\d.]+)\s*GiB/i))) found.npuHbmGiB = +m[1];
+      if (found.weightsTakeGiB == null && (m = line.match(/model weights take\s*([\d.]+)\s*GiB/i))) found.weightsTakeGiB = +m[1];
+      if (found.nonTorchGiB == null && (m = line.match(/non_torch_memory takes\s*([\d.]+)\s*GiB/i))) found.nonTorchGiB = +m[1];
+      // worker.py:819 显存分解行(逐 worker 一条,PP/TP 各不相同):
+      //   Free memory on device (60.59/60.96 GiB) on startup. Desired GPU memory utilization is
+      //   (0.88, 53.64 GiB). Actual usage: 36.35 GiB for weights, 0.92 GiB for peak activation,
+      //   0.49 GiB for non-torch memory, 0.77 GiB for NPU graph memory. ... Current KV cache
+      //   memory: 15.88 GiB. …
+      if ((m = line.match(/Free memory on device \(([\d.]+)\/([\d.]+) GiB\)/))) {
+        const w = (line.match(/\((Worker_[A-Za-z0-9_]+)\s+pid=\d+\)/) || [])[1] || "";
+        const rest = {
+          hbmFree: +m[1], hbmTotal: +m[2],
+          util: +((line.match(/Desired GPU memory utilization is \(([\d.]+),\s*([\d.]+) GiB\)/) || [])[1] || 0),
+          budget: +((line.match(/Desired GPU memory utilization is \(([\d.]+),\s*([\d.]+) GiB\)/) || [])[2] || 0),
+          weights: +((line.match(/([\d.]+) GiB for weights/) || [])[1] || 0),
+          act: +((line.match(/([\d.]+) GiB for peak activation/) || [])[1] || 0),
+          nonTorch: +((line.match(/([\d.]+) GiB for non-torch memory/) || [])[1] || 0),
+          kv: +((line.match(/Current KV cache memory:\s*([\d.]+) GiB/) || [])[1] || 0),
+        };
+        if (rest.hbmTotal && rest.weights && rest.kv) {
+          if (!found.memLines) found.memLines = [];
+          found.memLines.push(Object.assign({ worker: w }, rest));
+        }
+      }
       // 服务启动时间戳（首个 INFO/WARNING 行时刻，两种格式：vLLM 默认 MM-DD、
       // 含年份 YYYY-MM-DD）—— CSV 工况库按时间归属服务配置的依据
       if (found.startTime == null && (m = line.match(/(?:^|\s)(?:INFO|WARNING|ERROR)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/))) found.startTime = m[1];
@@ -294,6 +330,16 @@
         }
         if (nd.quantization != null) { const x = v(nd.quantization); if (typeof x === 'string') found.quantization = x; }
         if (nd.model != null) { const x = v(nd.model); if (typeof x === 'string') found.model = x; }
+        // MTP spec(speculative_config 嵌套 dict)/ async 调度(non-default args 为权威源)
+        if (nd.speculative_config != null) {
+          const sc = String(nd.speculative_config);
+          const sm = sc.match(/num_spec(?:ulative)?_tokens['\":\s]+(\d+)/);
+          if (sm) found.specTokens = +sm[1];
+        }
+        if (nd.async_scheduling != null) {
+          const x = v(nd.async_scheduling);
+          if (typeof x === 'boolean') found.asyncSched = x;
+        }
       }
     }
 

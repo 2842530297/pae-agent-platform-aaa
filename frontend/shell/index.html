@@ -214,7 +214,25 @@
     <button type="button" id="btnChatHide" title="隐藏分析助手" aria-label="隐藏分析助手">✕</button>
   </div>
   <div id="chatMount"></div>
+  <div id="agentRiskBlock" class="chat-risk-block" hidden>
+    <p>须知晓外网分析风险后才能使用分析助手。</p>
+    <button type="button" id="btnAgentRiskRetry" class="primary">知晓风险并继续</button>
+  </div>
 </aside>
+
+<div id="agentRiskModal" class="home-modal" hidden>
+  <div class="home-modal-backdrop" aria-hidden="true"></div>
+  <div class="home-modal-box feedback-modal-box" role="dialog" aria-modal="true" aria-labelledby="agentRiskTitle">
+    <h3 id="agentRiskTitle">使用分析助手前请确认</h3>
+    <p>提问时会把<strong>当前数据组快照</strong>发给外网大模型（含 Profiling 算子名、耗时等<strong>聚合结果</strong>，以及助手 tool 返回）。</p>
+    <p>原始 Profiling CSV / 日志原文留在浏览器，不上传。</p>
+    <p>不知晓上述风险则<strong>不能使用</strong>分析助手。</p>
+    <div class="home-modal-actions">
+      <button type="button" id="btnAgentRiskDecline">暂不使用</button>
+      <button type="button" id="btnAgentRiskAccept" class="primary">知晓风险并继续</button>
+    </div>
+  </div>
+</div>
 
 <div id="feedbackModal" class="home-modal" hidden>
   <div class="home-modal-backdrop" data-fb-close="1"></div>
@@ -244,8 +262,8 @@
 </div>
 </div>
 
-<script src="/shell/shell.js?v=2"></script>
+<script src="/shell/shell.js?v=3"></script>
 <script src="/agent/md.js?v=2"></script>
-<script src="/agent/dist/agent.bundle.js?v=2" defer></script>
+<script src="/agent/dist/agent.bundle.js?v=3" defer></script>
 </body>
 </html>

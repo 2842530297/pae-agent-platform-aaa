@@ -861,7 +861,7 @@ function mount() {
   host.setAttribute('data-pae-chat', '1');
 
   const wrap = el('div', 'pae-chat');
-  const hint = el('div', 'pae-chat-hint', '可问负载分析、显存或调度。数据留在本机，模型只看到聚合结果。');
+  const hint = el('div', 'pae-chat-hint', '可问负载分析、显存或调度。聚合结果会发给外网模型分析。');
   const log = el('div', 'pae-chat-log');
   const form = el('div', 'pae-chat-form');
   const box = document.createElement('textarea');
@@ -881,6 +881,13 @@ function mount() {
   let busy = false;
   let configured = null;
 
+  function riskAcked() {
+    if (typeof window.paeAgentRiskAcked === 'function') {
+      try { return !!window.paeAgentRiskAcked(); } catch (e) { /* fall through */ }
+    }
+    try { return localStorage.getItem('paeAgentRiskAck') === '1'; } catch (e) { return false; }
+  }
+
   function add(cls, text) {
     const m = el('div', 'pae-chat-msg ' + cls, text);
     log.appendChild(m);
@@ -889,15 +896,18 @@ function mount() {
   }
 
   function syncInput() {
-    const on = configured !== false && !busy;
+    const ack = riskAcked();
+    const on = ack && configured !== false && !busy;
     box.disabled = !on;
     send.disabled = !on;
-    if (configured === false) {
+    if (!ack) {
+      hint.textContent = '须知晓外网分析风险后才能使用。提问会把 Profiling 算子名、耗时等聚合结果发给外网大模型。';
+    } else if (configured === false) {
       hint.textContent = '未配置 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，对话不可用。';
     } else if (!ready) {
-      hint.textContent = '可问显存计算，或先在工作台创建数据组并挂载 Profiling 再问热算子。数据留在本机。';
+      hint.textContent = '可问显存计算，或先在工作台创建数据组并挂载 Profiling 再问热算子。聚合结果会发给外网模型。';
     } else {
-      hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成。';
+      hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成；回答由外网模型生成。';
     }
   }
 
@@ -913,7 +923,7 @@ function mount() {
         configured = !!d.configured;
       } else if (r.status === 401) {
         configured = null;
-        hint.textContent = '会话未就绪，请刷新页面后再试对话。';
+        if (riskAcked()) hint.textContent = '会话未就绪，请刷新页面后再试对话。';
         syncInput();
         return;
       } else {
@@ -927,7 +937,7 @@ function mount() {
 
   async function ask() {
     const text = String(box.value || '').trim();
-    if (!text || busy || configured === false) return;
+    if (!text || busy || configured === false || !riskAcked()) return;
     box.value = '';
     add('user', text);
     busy = true;
@@ -991,6 +1001,8 @@ function mount() {
     }
   });
 
+  window.addEventListener('pae-agent-risk', () => { syncInput(); });
+
   window.PA = window.PA || {};
   window.PA.agent = {
     setReady(on) {
@@ -1000,6 +1012,9 @@ function mount() {
     setScope(label) {
       const elScope = document.getElementById('chatScope');
       if (elScope) elScope.textContent = label || '';
+    },
+    syncRisk() {
+      syncInput();
     },
   };
   checkCfg();

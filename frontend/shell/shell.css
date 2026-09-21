@@ -349,6 +349,25 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
   border-color:var(--bad); background:var(--bad); color:#fff;
 }
 .feedback-modal-box { width:min(460px, 100%); }
+#agentRiskModal { z-index:90; }
+#chat.is-risk-blocked #chatMount {
+  pointer-events:none; opacity:.35; filter:grayscale(.15);
+}
+.chat-risk-block {
+  position:absolute; inset:0; z-index:5;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:12px; padding:24px 18px; text-align:center;
+  background:rgba(248,250,252,.92); color:var(--fg);
+}
+html.pae-theme-dark .chat-risk-block { background:rgba(15,23,42,.88); }
+.chat-risk-block[hidden] { display:none !important; }
+.chat-risk-block p {
+  margin:0; max-width:260px; font-size:13px; line-height:1.55; color:var(--fg2);
+}
+.chat-risk-block button.primary {
+  border:1px solid var(--acc); background:var(--acc); color:#fff;
+  border-radius:8px; padding:8px 14px; cursor:pointer; font-size:13px; font-weight:600;
+}
 .feedback-form { display:flex; flex-direction:column; gap:10px; }
 .feedback-label {
   display:flex; flex-direction:column; gap:6px;

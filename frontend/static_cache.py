@@ -138,6 +138,11 @@ class StaticCache:
 
     def should_rewrite_html(self, url_path: str) -> bool:
         path = url_path or ""
+        # Gradio mounts at "/" and rewrites the scope to "//"; its <head> is
+        # baked at process start, so we must restamp ?h= on every HTML response
+        # or browsers keep an immutable copy of a stale shell.js.
+        if path in ("/", "//"):
+            return True
         return any(path == p or path.startswith(p + "/") for p in _HTML_PREFIXES)
 
     def cache_control(self, url_path: str, query_h: str | None, *, html: bool) -> str | None:

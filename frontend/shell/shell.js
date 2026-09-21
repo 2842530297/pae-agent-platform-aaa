@@ -433,6 +433,110 @@
     sync();
   }
 
+  var RISK_KEY = 'paeAgentRiskAck';
+
+  function riskAcked() {
+    try { return localStorage.getItem(RISK_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function notifyAgentRisk() {
+    try {
+      window.dispatchEvent(new CustomEvent('pae-agent-risk', { detail: { ack: riskAcked() } }));
+    } catch (e) {}
+    var agent = window.PA && window.PA.agent;
+    if (agent && typeof agent.syncRisk === 'function') {
+      try { agent.syncRisk(); } catch (e) {}
+    }
+  }
+
+  function setRiskBlocked(on) {
+    var chat = document.getElementById('chat');
+    var block = document.getElementById('agentRiskBlock');
+    if (chat) chat.classList.toggle('is-risk-blocked', !!on);
+    if (block) block.hidden = !on;
+    notifyAgentRisk();
+  }
+
+  /** Gradio 进程启动时会把壳 HTML 读进内存；仅改 index.html 不重启时页面可能没有弹窗节点。
+   *  shell.js 每次刷新都会加载，因此缺节点时在此补上。 */
+  function ensureRiskDom() {
+    var chat = document.getElementById('chat');
+    if (chat && !document.getElementById('agentRiskBlock')) {
+      var block = document.createElement('div');
+      block.id = 'agentRiskBlock';
+      block.className = 'chat-risk-block';
+      block.hidden = true;
+      block.innerHTML = '<p>须知晓外网分析风险后才能使用分析助手。</p>' +
+        '<button type="button" id="btnAgentRiskRetry" class="primary">知晓风险并继续</button>';
+      chat.appendChild(block);
+    }
+    if (!document.getElementById('agentRiskModal')) {
+      // Append to body: #pae-shell / Gradio wrappers may clip fixed overlays.
+      var modal = document.createElement('div');
+      modal.id = 'agentRiskModal';
+      modal.className = 'home-modal';
+      modal.hidden = true;
+      modal.innerHTML =
+        '<div class="home-modal-backdrop" aria-hidden="true"></div>' +
+        '<div class="home-modal-box feedback-modal-box" role="dialog" aria-modal="true" aria-labelledby="agentRiskTitle">' +
+        '<h3 id="agentRiskTitle">使用分析助手前请确认</h3>' +
+        '<p>提问时会把<strong>当前数据组快照</strong>发给外网大模型（含 Profiling 算子名、耗时等<strong>聚合结果</strong>，以及助手 tool 返回）。</p>' +
+        '<p>原始 Profiling CSV / 日志原文留在浏览器，不上传。</p>' +
+        '<p>不知晓上述风险则<strong>不能使用</strong>分析助手。</p>' +
+        '<div class="home-modal-actions">' +
+        '<button type="button" id="btnAgentRiskDecline">暂不使用</button>' +
+        '<button type="button" id="btnAgentRiskAccept" class="primary">知晓风险并继续</button>' +
+        '</div></div>';
+      document.body.appendChild(modal);
+    }
+  }
+
+  function agentRiskUI() {
+    ensureRiskDom();
+    var modal = document.getElementById('agentRiskModal');
+    var accept = document.getElementById('btnAgentRiskAccept');
+    var decline = document.getElementById('btnAgentRiskDecline');
+    var retry = document.getElementById('btnAgentRiskRetry');
+    if (!modal || !accept || !decline) return;
+    if (modal.getAttribute('data-pae-bound')) return;
+    modal.setAttribute('data-pae-bound', '1');
+
+    function openModal() {
+      modal.hidden = false;
+      try { accept.focus(); } catch (e) {}
+    }
+    function closeModal() {
+      modal.hidden = true;
+    }
+    function acceptRisk() {
+      try { localStorage.setItem(RISK_KEY, '1'); } catch (e) {}
+      closeModal();
+      setRiskBlocked(false);
+    }
+    function declineRisk() {
+      closeModal();
+      setRiskBlocked(true);
+    }
+
+    accept.addEventListener('click', acceptRisk);
+    decline.addEventListener('click', declineRisk);
+    if (retry) retry.addEventListener('click', openModal);
+    // 不能点遮罩空白处当同意；Escape 等价暂不使用
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !modal.hidden) declineRisk();
+    });
+
+    window.paeAgentRiskAcked = riskAcked;
+    window.paeOpenAgentRisk = openModal;
+
+    if (riskAcked()) {
+      setRiskBlocked(false);
+      return;
+    }
+    setRiskBlocked(true);
+    openModal();
+  }
+
   function chatResize() {
     var KEYC = 'paeChatCollapsed';
     var WKEY = 'paeChatW';
@@ -448,6 +552,9 @@
       root.classList.toggle('chat-collapsed', !!on);
       try { localStorage.setItem(KEYC, on ? '1' : '0'); } catch (e) {}
       sync();
+      if (!on && typeof window.paeAgentRiskAcked === 'function' && !window.paeAgentRiskAcked()) {
+        if (typeof window.paeOpenAgentRisk === 'function') window.paeOpenAgentRisk();
+      }
     }
     function sync() {
       var on = root.classList.contains('chat-collapsed');
@@ -527,6 +634,7 @@
     navToggle();
     themeToggle();
     feedbackUI();
+    agentRiskUI();
     chatResize();
     if (window.PA && window.PA.host) {
       if (window.PA.host.on) {

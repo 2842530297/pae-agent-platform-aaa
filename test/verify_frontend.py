@@ -82,6 +82,9 @@ def main() -> None:
         assert "btnFeedback" in home.text
         assert "意见反馈" in home.text
         assert "feedbackModal" in home.text
+        assert "agentRiskModal" in home.text
+        assert "知晓风险" in home.text
+        assert "agentRiskBlock" in home.text
 
         stats = client.get("/api/v1/stats/summary")
         assert stats.status_code != 404, stats.text

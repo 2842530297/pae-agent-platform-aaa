@@ -239,6 +239,8 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .kpi-tag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; vertical-align: middle; }
 .m-tag { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .m-calc { font-size: 11px; color: var(--text-faint); }
+/* 预估明细公式列:符号公式 muted,与"代入"列区分 */
+.f-sym { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
 
 /* 环形图 hover 凸显:悬停/联动扇区上浮(整体升起 + 底部投影 + 轻微提亮),
    其余扇区退隐;位移/淡出均带 0.16s 过渡。:has 不可用时仅保留扇区自身上浮。 */

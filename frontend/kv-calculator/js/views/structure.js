@@ -9,64 +9,75 @@
 
   function render(kv) {
     const c = kv.combinations[0];
+    const G = (x) => F.fmtBytes(x);
+    // row(项, 公式, 计算, 值):公式列 muted 小字说明"如何算";计算列为实际数字算式
+    const row = (name, formula, calc, val, strong) =>
+      `<tr${strong ? ' class="total-row"' : ""}><td style="text-align:left">${name}</td>` +
+      `<td class="f-sym">${formula}</td>` +
+      `<td style="text-align:left">${calc}</td><td>${strong ? `<b>${val}</b>` : val}</td></tr>`;
+    const blockHtml = (rows) => `
+      <table class="data"><thead><tr><th style="text-align:left">项</th><th style="text-align:left">公式</th>` +
+      `<th style="text-align:left">计算</th><th>值</th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table>`;
     let html = "";
 
-    // ---------- 分支结构 ----------
+    // ---------- Per Token Size 预估 ----------
+    const bpt = kv.kv_bytes_per_token;
     if (kv.v4_structural) {
       const v = kv.v4_structural;
-      const groups = dget(v, "groups", null) || {};
-      const gdefs = [
-        ["g0_mla_cr4", "G0 MLA cr=4 (main+indexer)"],
-        ["g1_mla_cr128", "G1 MLA cr=128"],
-        ["g2_swa_mtp", "G2 SWA (含 MTP)"],
-        ["g3_swa_sub", "G3 SWA sub"],
-        ["g4_c4_state", "G4 c4 压缩态"],
-        ["g5_c128_state", "G5 c128 压缩态"],
-      ];
-      const maxPage = Math.max(...gdefs.map(([k]) => (groups[k] ? groups[k].sum_page : 0)), 1);
-      const rows = gdefs.map(([k, label]) => {
-        const g = groups[k] || { max_pages: 0, sum_page: 0 };
-        const pct = (g.sum_page / maxPage) * 100;
-        return `<tr><td style="text-align:left">${esc(label)}</td>` +
-          `<td><span class="microbar"><div style="width:${pct.toFixed(1)}%"></div></span> ${F.fmtBytes(g.sum_page)}</td>` +
-          `<td>${F.fmtNum(g.max_pages, 0)}</td></tr>`;
-      }).join("");
-      const rc = v.ratio_counts || {};
-      html += `<h3>V4 分层结构(compress_ratios)</h3>
-        <table class="data"><thead><tr><th style="text-align:left">cache-spec 组</th><th>组页和/块</th><th>max_pages @mml</th></tr></thead>
-        <tbody>${rows}</tbody></table>
-        <p class="hint">层构成:r0=${rc.r0} / r4=${rc.r4} / r128=${rc.r128};层元组 ${v.num_layer_tuples} × ${F.fmtBytes(v.layer_tuple_page_bytes)} = pool_bpb ${F.fmtBytes(v.pool_bytes_per_block)};steady=${c.steady_blocks_per_request},transient=${c.transient_blocks_per_pool}(×mcb${c.max_concurrent_batches}=${c.transient_blocks_runtime});launch block=${v.launch_block_size ?? "缺省"} → 生效 ${v.block_size_resolved}(${v.device_family})。</p>`;
+      const blk = v.block_size_resolved || 32;
+      const mainPage = blk * (kv.num_key_value_heads || 1) * (kv.head_dim || 0) * 2;
+      const idxPage = Math.max(0, (v.layer_tuple_page_bytes || 0) - mainPage);
+      const idxDim = blk ? Math.round(idxPage / blk) - 2 : 0;   // indexer 页/token − scale 2B
+      html += blockHtml([
+        row("MLA 页", "block × head_dim × dtype",
+          `${blk} × ${kv.head_dim} × 2 B`, G(mainPage)),
+        row("Indexer 页", "block × (index_head_dim × int8 + scale × 2B)",
+          `${blk} × (${idxDim} × 1 + 2) B`, G(idxPage)),
+        row("层元组页", "MLA 页 + Indexer 页",
+          `${G(mainPage)} + ${G(idxPage)}`, G(v.layer_tuple_page_bytes)),
+        row("pool_bpb", "层元组页 × 层数元组",
+          `${G(v.layer_tuple_page_bytes)} × ${v.num_layer_tuples}`, G(v.pool_bytes_per_block)),
+        row("Per Token Size", "pool_bpb ÷ block",
+          `${G(v.pool_bytes_per_block)} ÷ ${blk}`, G(bpt), true),
+      ]);
     } else if (kv.glm_dsa_structural) {
       const g = kv.glm_dsa_structural;
       const ic = g.indexer_counts || {};
-      html += `<h3>GLM-DSA 结构(MLA + sparse indexer)</h3>
-        <table class="data"><thead><tr><th style="text-align:left">页型</th><th>层数</th><th>每层页/块</th><th>小计</th></tr></thead>
-        <tbody>
-          <tr><td style="text-align:left">full(含 indexer K)</td><td>${ic.full}</td><td>${F.fmtBytes(g.full_page_bytes)}</td><td>${F.fmtBytes((ic.full || 0) * g.full_page_bytes)}</td></tr>
-          <tr><td style="text-align:left">shared(复用 indexer)</td><td>${ic.shared}</td><td>${F.fmtBytes(g.shared_page_bytes)}</td><td>${F.fmtBytes((ic.shared || 0) * g.shared_page_bytes)}</td></tr>
-          <tr><td style="text-align:left">MTP(运行时启用)</td><td>${g.mtp_layers}</td><td>${F.fmtBytes(g.shared_page_bytes)}</td><td>${F.fmtBytes((g.mtp_layers || 0) * g.shared_page_bytes)}</td></tr>
-        </tbody></table>
-        <p class="hint">Σ页/块 = ${F.fmtBytes(g.sum_page_bytes_per_block)};MLA latent ${g.main_per_token_bytes} B/token + indexer K ${g.indexer_k_per_token_bytes} B/token(c8=${g.c8_mode});MLA 复制不 ÷TP,池为 per-rank。</p>`;
+      const blk = g.block_size_resolved || 128;
+      const idxTok = g.indexer_k_per_token_bytes + g.indexer_scale_per_token_bytes;
+      const lora = dget(kv, "kv_lora_rank", null), rope = dget(kv, "qk_rope_head_dim", null);
+      const mainCalc = (lora && rope) ? `(${lora} + ${rope}) × 2 B` : `${g.main_per_token_bytes / 2} × 2 B`;
+      const mtpN = g.mtp_layers || 0;
+      html += blockHtml([
+        row("MLA 主页", "(kv_lora_rank + qk_rope) × dtype", mainCalc,
+          `${g.main_per_token_bytes} B`),
+        row("indexer", "index_head_dim × int8 + scale × fp16",
+          `${g.indexer_k_per_token_bytes} × 1 B + ${g.indexer_scale_per_token_bytes} B`, `${idxTok} B`),
+        row(`full 层 × ${ic.full}`, "block × (主页 + indexer)",
+          `${blk} × (${g.main_per_token_bytes} + ${idxTok})`, G(g.full_page_bytes)),
+        row(`shared 层 × ${ic.shared}`, "block × 主页(共享 KV,无 indexer)",
+          `${blk} × ${g.main_per_token_bytes}`, G(g.shared_page_bytes)),
+        ...(mtpN ? [row(`MTP 层 × ${mtpN}`, "block × 主页",
+          `${blk} × ${g.main_per_token_bytes}`, G(mtpN * g.shared_page_bytes))] : []),
+        row("Σ页/块", "full数 × full页 + (shared+MTP)数 × shared页",
+          `${ic.full} × ${G(g.full_page_bytes)} + ${ic.shared + mtpN} × ${G(g.shared_page_bytes)}`,
+          G(g.sum_page_bytes_per_block), true),
+        row("Per Token Size", "Σ页/块 ÷ block",
+          `${G(g.sum_page_bytes_per_block)} ÷ ${blk}`, G(g.sum_page_bytes_per_block / blk), true),
+      ]);
     } else {
-      html += `<h3>块布局(GQA 单常数)</h3>
-        <table class="data"><thead><tr><th style="text-align:left">项</th><th>值</th></tr></thead><tbody>
-        <tr><td style="text-align:left">KV 层数 / 总层数</td><td>${esc(kv.num_kv_layers)} / ${esc(kv.num_hidden_layers)}(${esc(kv.num_kv_layers_source)})</td></tr>
-        <tr><td style="text-align:left">hybrid 线性层</td><td>${esc(kv.num_linear_attn_layers)} 层,${esc(kv.num_linear_groups)} 组(kv_group_size=${esc(kv.kv_group_size)})</td></tr>
-        <tr><td style="text-align:left">block_size</td><td>${c.block_size}${kv.kv_page_alignment_factor ? ",页对齐 ×" + F.fmtNum(kv.kv_page_alignment_factor, 5) : ""}</td></tr>
-        <tr><td style="text-align:left">每请求 overhead</td><td>sizing ${c.overhead_blocks} / runtime ${kv.overhead_blocks_runtime}(${esc(kv.overhead_source)})</td></tr>
-        <tr><td style="text-align:left">mamba 模式</td><td>${esc(kv.mamba_cache_mode === null ? "—" : kv.mamba_cache_mode)}</td></tr>
-        </tbody></table>`;
-    }
-
-    // ---------- 权重推导明细 ----------
-    const wb = dget(kv, "weight_breakdown", null);
-    if (wb && Object.keys(wb).length) {
-      const pick = ["weight_gb", "weight_gb_marketed_only", "quant_ffn_gb", "full_attn_gb", "linear_attn_gb",
-        "embedding_lm_head_gb", "mtp_gb", "vision_gb", "router_gate_gb", "w4a8_scale_offset_gb"];
-      const rows = pick.filter((k) => wb[k] !== undefined && wb[k] !== null)
-        .map((k) => `<tr><td style="text-align:left">${esc(k)}</td><td>${esc(String(wb[k]))}</td></tr>`).join("");
-      if (rows) html += `<h3>权重推导明细(weight_breakdown)</h3>
-        <table class="data"><thead><tr><th style="text-align:left">字段</th><th style="text-align:left">值</th></tr></thead><tbody>${rows}</tbody></table>`;
+      const denom = 2 * (kv.num_key_value_heads || 0) * (kv.head_dim || 0) * 2;
+      const layersEq = denom ? bpt / denom : 0;
+      const rows = [
+        row("Per Token Size", "2(K+V) × KV层数 × kv_heads × head_dim × dtype",
+          `2 × ${F.fmtNum(layersEq, 0)} × ${kv.num_key_value_heads} × ${kv.head_dim} × 2 B`, G(bpt), true),
+      ];
+      if (kv.kv_page_alignment_factor && kv.kv_page_alignment_factor !== 1) {
+        rows.push(row("页对齐", "Per Token × 页对齐因子",
+          `${G(bpt)} × ${F.fmtNum(kv.kv_page_alignment_factor, 5)}`, "—"));
+      }
+      html += blockHtml(rows);
     }
 
     document.getElementById("structure").innerHTML = html;

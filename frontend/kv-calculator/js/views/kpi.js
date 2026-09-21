@@ -45,7 +45,11 @@
     tiles.push(tileHtml("Max Concurrency",
       mConc !== null ? F.fmtNum(mConc, 2) + "x" : String(noPrefixConc),
       mConc !== null ? { tag: "日志实测" } : undefined));
-    tiles.push(tileHtml("Per Token Size", F.fmtBytes(kv.kv_bytes_per_token)));
+    // GLM-DSA 的 kv_bytes_per_token 是"每层平均"口径,展示层换算为全模型口径(×有效层数)
+    let bpt = kv.kv_bytes_per_token;
+    const glmLay = kv.glm_dsa_structural;
+    if (glmLay && glmLay.num_layers) bpt = bpt * (glmLay.num_layers + (glmLay.mtp_layers || 0));
+    tiles.push(tileHtml("Per Token Size", F.fmtBytes(bpt)));
     tiles.push(tileHtml("Block Size", String(c.block_size)));
     if (!(kv.v4_structural || kv.glm_dsa_structural)) {
       tiles.push(tileHtml("每请求 blocks", String(c.per_request_blocks)));

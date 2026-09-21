@@ -34,6 +34,7 @@ function () {
   var vm = null;              // 当前数据集视图模型
   var sel = null;             // 当前选中描述
   var scopeChoice = 'A';      // 统计表作用域按钮
+  var phaseNavCollapsed = false; // 上方 Prefill/Decode 方块是否收起
   var kernRects = [];         // 条带命中缓存 [rect]
   var rowH = 13, utilH = 7;
 
@@ -1519,7 +1520,29 @@ function () {
   function phaseNavBox() {
     var items = phaseNavItems();
     if (!items.length) return null;
-    var box = h('div', 'mb-phase');
+    var nPre = 0, nDec = 0;
+    items.forEach(function (it) {
+      if (it.phase === 'decode') nDec++;
+      else nPre++;
+    });
+    var box = h('div', 'mb-phase' + (phaseNavCollapsed ? ' is-collapsed' : ''));
+    var bar = h('div', 'mb-phase-bar');
+    bar.appendChild(h('span', 'mb-phase-title', 'Prefill / Decode'));
+    var sum = [];
+    if (nPre) sum.push('Prefill ×' + nPre);
+    if (nDec) sum.push('Decode ×' + nDec);
+    bar.appendChild(h('span', 'mb-phase-sum', sum.join(' · ')));
+    var btn = h('button', 'mb-phase-toggle', phaseNavCollapsed ? '展开' : '收起');
+    btn.type = 'button';
+    btn.title = phaseNavCollapsed ? '展开 Prefill / Decode 方块' : '收起 Prefill / Decode 方块';
+    btn.onclick = function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      phaseNavCollapsed = !phaseNavCollapsed;
+      renderModBar();
+    };
+    bar.appendChild(btn);
+    box.appendChild(bar);
+    if (phaseNavCollapsed) return box;
     items.forEach(function (it) {
       var on = !!(sel && sameSel(sel, it.sel));
       var cls = 'mb-ph' + (it.phase === 'prefill' ? ' pre' : it.phase === 'decode' ? ' dec' : '')

@@ -89,12 +89,12 @@
     const c = kv.combinations[0];
 
     // ---- 服务化日志实测锚点:存在时预算链/环形图切到 vLLM 记账实测口径 ----
-    const prof = (KVC.app && KVC.app.state && KVC.app.state.profiling) || null;
+    const log = (KVC.app && KVC.app.state && KVC.app.state.servicelog) || null;
     const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
-    const memLines = prof && Array.isArray(prof.mem_lines) ? prof.mem_lines : [];
-    const wList = prof && Array.isArray(prof.weights_gb) ? prof.weights_gb.map(num).filter((v) => v !== null) : [];
-    const avail = prof ? num(prof.kv_avail_gib) : null;
-    const wTake = prof ? num(prof.weights_take_gib) : null;
+    const memLines = log && Array.isArray(log.mem_lines) ? log.mem_lines : [];
+    const wList = log && Array.isArray(log.weights_gb) ? log.weights_gb.map(num).filter((v) => v !== null) : [];
+    const avail = log ? num(log.kv_avail_gib) : null;
+    const wTake = log ? num(log.weights_take_gib) : null;
     const weightMeas = wTake !== null ? wTake : (wList.length ? Math.max(...wList) : null);
     let html;
 
@@ -104,7 +104,7 @@
       const m = memLines[0];
       const nominal = kv.npu_hbm_gb;                     // 设备表名义(按推断/所选设备)
       const osRes = Math.max(0, nominal - m.hbmTotal);   // 64 − 60.96 = 3.04
-      const tokens = prof ? num(prof.kv_tokens) : null;
+      const tokens = log ? num(log.kv_tokens) : null;
       const tag = (t) => `<span class="m-tag">${t}</span>`;
       const bRow = (name, val, t) =>
         `<tr><td style="text-align:left">${name}${t ? " " + tag(t) : ""}</td><td>${val}</td></tr>`;
@@ -154,15 +154,15 @@
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
         `<tbody>${rows.join("")}</tbody></table>` + stageTable;
     } else if (avail !== null && weightMeas !== null) {
-      const hbmLog = prof ? num(prof.npu_hbm_gib) : null;
-      const nonTorch = prof ? num(prof.non_torch_gib) : null;
+      const hbmLog = log ? num(log.npu_hbm_gib) : null;
+      const nonTorch = log ? num(log.non_torch_gib) : null;
       const hbm = hbmLog !== null ? hbmLog : kv.npu_hbm_gb;
       const util = c.gpu_memory_utilization;
       // 推算链(vLLM 记账口径,自洽):预算=HBM×util;激活(+nt)=预算−权重−可用KV
       const budget = hbm * util;
       const actNt = Math.max(0, budget - weightMeas - avail - (nonTorch !== null ? nonTorch : 0));
       const rest = Math.max(0, hbm - weightMeas - avail - actNt - (nonTorch !== null ? nonTorch : 0));
-      const tokens = prof ? num(prof.kv_tokens) : null;
+      const tokens = log ? num(log.kv_tokens) : null;
       const m = { hbm, hbmSrc: hbmLog !== null ? "实测" : "设备表", util, weight: weightMeas,
         weightSrc: wTake !== null ? "实测" : "实测(绑定 rank)", nonTorch, avail, actNt, rest, budget };
       const tag = (t) => `<span class="m-tag">${t}</span>`;

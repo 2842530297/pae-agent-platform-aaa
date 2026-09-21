@@ -273,78 +273,19 @@
     }
   }
 
-  /** 当前数据组服务化日志 → kv-calculator 预填参数(日志=权威服务化基准)。
-   *  PD 分离时取 decode 侧日志(持有常驻 KV 池,并发由该侧决定)。
-   *  锚点(kv_tokens/max_conc/kv_avail_gib/weights_gb)随行,供查询层对拍。 */
-  function kvLogPayload() {
-    try {
-      var host = window.PA && window.PA.host;
-      if (!host || !host.currentScheduler) return null;
-      var cur = host.currentScheduler();
-      if (!cur) return null;
-      // logAny = 形态无关兜底(挂载与当前部署形态不一致时,槽位会被形态过滤隐藏)
-      var slot = cur.logAny || cur.log || cur.logD || cur.logP || null;
-      var f = slot && slot.found;
-      if (!f) return null;
-      var out = {};
-      if (f.model) out.modelId = String(f.model).split('/').pop();
-      if (f.dp != null) out.dp = f.dp;
-      if (f.tp != null) out.tp = f.tp;
-      if (f.pp != null) out.pp = f.pp;
-      if (f.ep != null && f.enableEP !== false) out.ep = f.ep;
-      if (f.mml != null) out.max_model_len = f.mml;
-      if (f.mns != null) out.max_num_seqs = f.mns;
-      if (f.mnbt != null) out.max_num_batched_tokens = f.mnbt;
-      if (f.gpuMemUtil != null) out.gpu_memory_utilization = f.gpuMemUtil;
-      if (f.blockSize != null) out.block_size = f.blockSize;
-      if (f.specTokens != null) out.num_speculative_tokens = f.specTokens;
-      if (f.prefixCaching === true || f.prefixCaching === false) out.prefix_caching = f.prefixCaching;
-      if (f.asyncSched === true || f.asyncSched === false) out.async_scheduling = f.asyncSched;
-      if (f.worldSize != null) out.world_size = f.worldSize;
-      if (f.kvTokens != null) out.kv_tokens = f.kvTokens;
-      if (f.maxConc != null) out.max_conc = f.maxConc;
-      if (f.kvAvailGiB != null) out.kv_avail_gib = f.kvAvailGiB;
-      if (f.weightsGb && f.weightsGb.length) out.weights_gb = f.weightsGb;
-      if (f.npuHbmGiB != null) out.npu_hbm_gib = f.npuHbmGiB;
-      else if (f.memLines && f.memLines.length) out.npu_hbm_gib = f.memLines[0].hbmTotal;   // 819 行兜底
-      if (f.weightsTakeGiB != null) out.weights_take_gib = f.weightsTakeGiB;
-      if (f.nonTorchGiB != null) out.non_torch_gib = f.nonTorchGiB;
-      if (f.memLines && f.memLines.length) out.mem_lines = f.memLines;
-      return out;
-    } catch (e) { return null; }
-  }
-
-  // 查询层(kv-calculator 桥 PA.memory.apply)复用同一份日志参数构造。
-  // Gradio 动态注入脚本时 defer 不保证顺序,host.js 可能后执行并重建 PA.host,
-  // 因此除装载时挂一次外,每次 sendKvInit(iframe load / pae-query 事件)都重挂。
-  function patchKvHost() {
-    try {
-      window.PA = window.PA || {};
-      window.PA.host = window.PA.host || {};
-      window.PA.host.kvLogPayload = kvLogPayload;
-    } catch (e) {}
-  }
-
+  /** 通知显存 iframe 刷新预填。日志由 iframe 自己 PA.query.get('servicelog')；
+   *  Profiling 摘要仍随消息推送(本次不改 Profiling 通道)。 */
   function sendKvInit() {
     var frame = document.getElementById('frame-kv');
     if (!frame || !frame.contentWindow) return;
-    patchKvHost();
-    var log = kvLogPayload() || {};
-    var hasLog = Object.keys(log).length > 0;
-    var msg;
-    if (!profilingCtx && !hasLog) {
-      msg = { type: 'pae-memory-init', action: 'cleared' };
+    var msg = { type: 'pae-memory-init', action: 'refresh' };
+    if (profilingCtx) {
+      Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
     } else {
-      msg = { type: 'pae-memory-init' };
-      if (profilingCtx) Object.keys(profilingCtx).forEach(function (k) { msg[k] = profilingCtx[k]; });
-      // 日志参数后置覆盖(服务化日志为权威基准);来源标注混合形态,页内提示可分辨
-      Object.keys(log).forEach(function (k) { msg[k] = log[k]; });
-      if (!profilingCtx) msg.source = 'servicelog';
-      else if (hasLog) msg.source = 'servicelog+profiling';
+      msg.clearProfiling = true;
     }
     try { frame.contentWindow.postMessage(msg, window.location.origin); } catch (e) {}
   }
-  patchKvHost();
 
   function ensureKv() {
     var frame = document.getElementById('frame-kv');
@@ -462,7 +403,7 @@
     if (d.type === 'pae-query' || d.type === 'pae-profiling') applyProfilingCtx(d);
   });
   // 调度源(服务化日志等)挂载/清除/切组 → scheduler_host 发 pae-query 窗口事件,
-  // kv-calculator 的日志参数预填随之刷新(幂等:重新走 applyData)
+  // 显存 iframe 收到 refresh 后自行 get('servicelog')
   window.addEventListener('pae-query', function () { sendKvInit(); });
 
   document.addEventListener('click', function (e) {

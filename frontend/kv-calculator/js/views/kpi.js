@@ -23,11 +23,11 @@
   function render(kv) {
     const c = kv.combinations[0];
     // 服务化日志实测锚点:存在时 KPI tile 用实测值(标注「日志实测」)
-    const prof = (KVC.app && KVC.app.state && KVC.app.state.profiling) || null;
+    const log = (KVC.app && KVC.app.state && KVC.app.state.servicelog) || null;
     const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
-    const mAvail = prof ? num(prof.kv_avail_gib) : null;
-    const mTokens = prof ? num(prof.kv_tokens) : null;
-    const mConc = prof ? num(prof.max_conc) : null;
+    const mAvail = log ? num(log.kv_avail_gib) : null;
+    const mTokens = log ? num(log.kv_tokens) : null;
+    const mConc = log ? num(log.max_conc) : null;
     const tiles = [];
     const budgetPct = c.vllm_budget_gb > 0 ? c.available_kv_gb / c.vllm_budget_gb : 0;
     const hero = mAvail !== null

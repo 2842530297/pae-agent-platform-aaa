@@ -50,10 +50,11 @@ def main() -> None:
         )
         _ok(client.get("/shell/shell.css"), "/shell/shell.css", "#nav-workload-analysis", "home-visit-stats")
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
-        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "notifyScheduler", "applyGroup")
+        _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "servicelog_map", "notifyScheduler", "applyGroup")
         _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
         _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal")
-        _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'")
+        _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'", "register('servicelog'")
+        _ok(client.get("/query/servicelog_map.js"), "/query/servicelog_map.js", "mapFoundToParams", "contextFromSnapshot")
         _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
         assert "/query/core.js" in home.text
         assert "/query/host.js" in home.text
@@ -113,7 +114,7 @@ def main() -> None:
             "pae-embed",
         )
         _ok(client.get("/query/profiling.js"), "/query/profiling.js", "get_hot_ops")
-        _ok(client.get("/query/kv_calculator.js"), "/query/kv_calculator.js", "get_context", "estimate")
+        _ok(client.get("/query/kv_calculator.js"), "/query/kv_calculator.js", "get_context", "estimate", "servicelog")
         _ok(client.get("/query/vllm_scheduler.js"), "/query/vllm_scheduler.js", "get_context", "simulate", "当前数据组未挂载请求分布图")
 
         _ok(
@@ -164,6 +165,7 @@ def main() -> None:
             "frame-workload",
             "workload-analysis",
             "kv-calculator",
+            "get_servicelog_context",
             "vllm-scheduler",
             "profiling",
             "devicePhases",
@@ -174,7 +176,7 @@ def main() -> None:
         cat = client.get("/skills/catalog.json")
         _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "vllm-scheduler", "#workload-analysis")
         _ok(client.get("/skills/profiling-query/SKILL.md"), "/skills/profiling-query/SKILL.md", "get_hot_ops")
-        _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory")
+        _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory", "get_servicelog_context")
         _ok(client.get("/skills/vllm-scheduler/SKILL.md"), "/skills/vllm-scheduler/SKILL.md", "simulate_scheduler", "pd_mixed.md", "pd_disagg.md")
         _ok(client.get("/skills/vllm-scheduler/references/pd_mixed.md"), "/skills/vllm-scheduler/references/pd_mixed.md", "max-num-seqs", "leftover")
         _ok(client.get("/skills/vllm-scheduler/references/pd_disagg.md"), "/skills/vllm-scheduler/references/pd_disagg.md", "kv_producer", "kv_consumer")

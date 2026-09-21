@@ -88,6 +88,14 @@
     };
   }
 
+  function readServicelog(app) {
+    if (app && typeof app.readServicelog === "function") {
+      try { return app.readServicelog() || { ready: false, params: null }; }
+      catch (e) { return { ready: false, params: null }; }
+    }
+    return { ready: false, params: null };
+  }
+
   function expose() {
     var app = global.KVC && global.KVC.app;
     var evaluate = global.KVC && global.KVC.evaluate;
@@ -110,6 +118,14 @@
           error: st.error || null,
           hasResult: !!st.result,
           profiling: st.profiling || null,
+          servicelog: (function () {
+            var ctx = readServicelog(app);
+            if (ctx && ctx.ready) return ctx;
+            if (st.servicelog) {
+              return { ready: true, params: st.servicelog, name: st.servicelog.name || null, slot: st.servicelog.slot || null };
+            }
+            return ctx || { ready: false, params: null };
+          })(),
         };
       },
       estimate: function (args) {
@@ -131,7 +147,8 @@
        *     input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
        *     gpu_memory_utilization、num_speculative_tokens)
        *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,
-       *     叠加最近一次壳转发的 Profiling 摘要(pae-memory-init 已存入 app.state.profiling) */
+       *     叠加最近一次壳转发的 Profiling 摘要(已存入 app.state.profiling)
+       *   - args.from === 'servicelog' 时叠加 PA.query.get('servicelog').get_context() */
       apply: function (args) {
         var st = app.state || {};
         args = (args && typeof args === "object") ? args : {};
@@ -148,16 +165,14 @@
           data.pp_layer_partition = prof.pp_layer_partition;
           data.source = prof.source || "profiling";
         }
-        // 服务化日志源:从宿主(shell)复用同一份日志参数构造,日志基准叠加后再叠显式 args
         if (args.from === "servicelog" || args.source === "servicelog") {
-          try {
-            var phost = (typeof window !== "undefined" && window.parent && window.parent !== window
-              && window.parent.PA && window.parent.PA.host) || (globalThis.PA && globalThis.PA.host);
-            if (phost && typeof phost.kvLogPayload === "function") {
-              var lp = phost.kvLogPayload();
-              if (lp) Object.keys(lp).forEach(function (k) { data[k] = lp[k]; });
-            }
-          } catch (e) { /* 宿主不可达(独立打开)时忽略 */ }
+          var logCtx = readServicelog(app);
+          if (logCtx && logCtx.ready && logCtx.params) {
+            Object.keys(logCtx.params).forEach(function (k) { data[k] = logCtx.params[k]; });
+            if (logCtx.name) data.name = logCtx.name;
+            if (logCtx.slot) data.slot = logCtx.slot;
+            data.source = (useProfiling && prof) ? "servicelog+profiling" : "servicelog";
+          }
         }
         Object.keys(args).forEach(function (k) { data[k] = args[k]; });
         var modelHit = true;

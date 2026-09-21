@@ -67,11 +67,8 @@
 
   function loadSchedHost() {
     if (schedHostP) return schedHostP;
-    schedHostP = loadScript('/query/scheduler_host.js').then(function () {
-      if (root.PA && root.PA.host && root.PA.schedHost) {
-        root.PA.host.notifyScheduler = function () { root.PA.schedHost.notify(); };
-        root.PA.host.currentScheduler = function () { return root.PA.schedHost.current(); };
-      }
+    schedHostP = loadScript('/query/servicelog_map.js').then(function () {
+      return loadScript('/query/scheduler_host.js');
     });
     return schedHostP;
   }
@@ -129,11 +126,10 @@
     currentMeta = meta;
     fire(meta.action || 'activated', meta);
     try { window.dispatchEvent(new CustomEvent('pae-query', { detail: meta })); } catch (e) {}
-    ['frame-workload', 'frame-kv'].forEach(function (id) {
-      var frame = document.getElementById(id);
-      if (!frame || !frame.contentWindow) return;
+    var frame = document.getElementById('frame-workload');
+    if (frame && frame.contentWindow) {
       try { frame.contentWindow.postMessage(meta, window.location.origin); } catch (e) {}
-    });
+    }
     var agent = root.PA && root.PA.agent;
     if (agent && agent.setReady) agent.setReady(!!(meta && meta.ready));
     if (agent && agent.setScope) agent.setScope(groupLabel() || (meta && meta.label) || '');
@@ -152,8 +148,6 @@
         profile: null
       };
     });
-    var bus = root.PA.query;
-    if (bus && typeof bus.register === 'function') bus.register('profiling', api);
   }
 
   function rankDirOf(rec, key) {
@@ -520,8 +514,7 @@
   }
 
   root.PA = root.PA || {};
-  // 合并而非整体替换:Gradio 动态注入的脚本不保证顺序,shell.js 可能先执行并在
-  // PA.host 上挂 kvLogPayload 等扩展,这里覆盖会把它冲掉
+  // 合并而非整体替换:Gradio 动态注入的脚本不保证顺序,shell.js 可能先执行
   root.PA.host = Object.assign(root.PA.host || {}, {
     loadEngine: loadEngine,
     mountProfiling: mountProfiling,

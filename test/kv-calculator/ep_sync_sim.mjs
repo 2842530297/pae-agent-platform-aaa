@@ -204,9 +204,10 @@ app.applyData({ num_npus: 8 });
 check(fakeEl("f-tp").value, tpBefore, "仅改卡数 → TP 不动");
 check(fakeEl("f-dp").value, dpBefore, "仅改卡数 → DP 不动(不反推)");
 
-// ---- 场景 11:服务化日志挂载 → 预填(与 shell.js kvLogPayload 同映射)----
+// ---- 场景 11:服务化日志挂载 → 预填(与 PA.servicelogMap 同映射)----
 console.log("场景 11:服务化日志参数预填(模型/并行/mml/mns/mnbt/util/block/MTP/三态 + 锚点)");
 const VPP = require(path.join(root, "..", "vllm-scheduler", "js", "parser.js"));
+const servicelogMap = require(path.join(root, "..", "query", "servicelog_map.js"));
 const dsv4Log = [
   "(APIServer pid=1) INFO 09-18 15:46:46 [api_utils.py:273] non-default args: {'model_tag': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'model': '/home/weights/DeepSeek-V4-Flash-w8a8-mtp', 'max_model_len': 133120, 'quantization': 'ascend', 'pipeline_parallel_size': 4, 'tensor_parallel_size': 2, 'enable_expert_parallel': True, 'gpu_memory_utilization': 0.88, 'enable_prefix_caching': False, 'max_num_batched_tokens': 8192, 'max_num_seqs': 64, 'async_scheduling': True, 'speculative_config': {'num_speculative_tokens': 3, 'method': 'mtp'}}",
   "(APIServer pid=1) WARNING 09-18 15:46:48 [utils.py:1261] For deepseek_v4 model, block size should be 32, 64 or 128. Setting block size to 32 for better performance.",
@@ -219,27 +220,7 @@ const dsv4Log = [
   "(EngineCore pid=2) INFO 09-18 15:51:31 [kv_cache_utils.py:2220] Maximum concurrency for 133,120 tokens per request: 40.82x",
 ].join("\n");
 const f = VPP.parseServiceLog(dsv4Log).found;
-// —— shell.js kvLogPayload 的同构映射(日志=权威服务化基准)——
-const payload = {};
-if (f.model) payload.modelId = String(f.model).split("/").pop();
-if (f.dp != null) payload.dp = f.dp;
-if (f.tp != null) payload.tp = f.tp;
-if (f.pp != null) payload.pp = f.pp;
-if (f.ep != null && f.enableEP !== false) payload.ep = f.ep;
-if (f.mml != null) payload.max_model_len = f.mml;
-if (f.mns != null) payload.max_num_seqs = f.mns;
-if (f.mnbt != null) payload.max_num_batched_tokens = f.mnbt;
-if (f.gpuMemUtil != null) payload.gpu_memory_utilization = f.gpuMemUtil;
-if (f.blockSize != null) payload.block_size = f.blockSize;
-if (f.specTokens != null) payload.num_speculative_tokens = f.specTokens;
-if (f.prefixCaching === true || f.prefixCaching === false) payload.prefix_caching = f.prefixCaching;
-if (f.asyncSched === true || f.asyncSched === false) payload.async_scheduling = f.asyncSched;
-if (f.worldSize != null) payload.world_size = f.worldSize;
-if (f.kvTokens != null) payload.kv_tokens = f.kvTokens;
-if (f.maxConc != null) payload.max_conc = f.maxConc;
-if (f.kvAvailGiB != null) payload.kv_avail_gib = f.kvAvailGiB;
-if (f.weightsGb && f.weightsGb.length) payload.weights_gb = f.weightsGb;
-payload.source = "servicelog";
+const payload = Object.assign({}, servicelogMap.mapFoundToParams(f), { source: "servicelog" });
 const hit = app.applyData(payload);
 check(hit, true, "日志 modelId 命中内置库(DeepSeek-V4-Flash-w8a8-mtp)");
 check(fakeEl("model-select").value, "DeepSeek-V4-Flash", "模型选择(去后缀模糊命中)");
@@ -258,10 +239,10 @@ check(fakeEl("f-prefix_caching").value, "2", "prefix 三态=强制关");
 check(fakeEl("f-async_scheduling").value, "1", "async 三态=强制开");
 const c11 = evalOk("日志预填后引擎计算");
 check(c11 && c11.label.includes("DP1TP2PP4EP2"), true, "引擎 label=DP1TP2PP4EP2");
-check(app.state.profiling.kv_tokens, 5434307, "锚点 kv_tokens");
-check(app.state.profiling.max_conc, 40.82, "锚点 max_conc");
-check(app.state.profiling.kv_avail_gib, 15.88, "锚点 kv_avail_gib");
-check(app.state.profiling.weights_gb.length, 2, "锚点 weights_gb(逐 worker)");
+check(app.state.servicelog.kv_tokens, 5434307, "锚点 kv_tokens");
+check(app.state.servicelog.max_conc, 40.82, "锚点 max_conc");
+check(app.state.servicelog.kv_avail_gib, 15.88, "锚点 kv_avail_gib");
+check(app.state.servicelog.weights_gb.length, 2, "锚点 weights_gb(逐 worker)");
 
 // ---- 场景 12:模型名宽松命中(glm5.1 ↔ GLM-5.1)与未命中警告 ----
 console.log("场景 12:去连字符宽松匹配 + 未命中提示");
@@ -272,7 +253,7 @@ check(app.state.profiling.source, "profiling", "缺省来源");
 app.applyData({ modelId: "NotInLib-abc-123", tp: 4, source: "servicelog" });
 check(app.state.prefillMiss, "NotInLib-abc-123", "未命中 → prefillMiss 记录");
 check(fakeEl("model-select").value, "GLM-5.1", "未命中 → 模型保持当前选择");
-check(app.state.profiling.source, "servicelog", "servicelog 来源透传");
+check(app.state.servicelog.source, "servicelog", "servicelog 来源透传");
 // 手动切换模型 → 警告清除
 fakeEl("model-select").value = "Qwen3.5-27B"; app.selectModel();
 check(app.state.prefillMiss, null, "手动选择 → 警告清除");

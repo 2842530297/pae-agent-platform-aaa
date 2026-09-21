@@ -31,9 +31,9 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 │  壳导航 · 工作台数据组 · 负载分析 · 显存页 · 调度仿真 what-if     │
 ├────────────────────────────────────────────────────────────────────┤
 │ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler │
-│         PA.query.get('profiling' | 'memory' | 'scheduler')         │
+│         PA.query.get('profiling' | 'memory' | 'scheduler' | 'servicelog') │
 ├────────────────────────────────────────────────────────────────────┤
-│ query 层：core 总线 · 数据组 · host/pipeline · profiling · memory · scheduler │
+│ query 层：core 总线 · 数据组 · host/pipeline · profiling · memory · scheduler · servicelog │
 ├────────────────────────────────────────────────────────────────────┤
 │ 数据层：IndexedDB（数据组 + Profiling + 调度三源）· KVC.evaluate · VPE.simulate │
 └────────────────────────────────────────────────────────────────────┘
@@ -59,9 +59,9 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
-| `#home` | 工作台（数据组 + 组内 Profiling / 调度三源） | — | `profiling` / `scheduler`（当前组） | — |
+| `#home` | 工作台（数据组 + 组内 Profiling / 调度三源） | — | `profiling` / `scheduler` / `servicelog`（当前组） | — |
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
-| `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory` | `kv-calculator` |
+| `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory`（表单预填另读 `servicelog`） | `kv-calculator` |
 | `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
@@ -101,7 +101,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 | 调度仿真 | `vllm-scheduler` | `get_scheduler_context`、`simulate_scheduler`、`skill_detect` | `PA.query.get('scheduler')` → `VPE.simulate`（与屏幕同一套引擎） |
 | 网页抓取 | `web-fetch` | `fetch_url`、`read_fetch` | 同源 `POST /api/v1/web-fetch` → backend；全文 session 暂存，instructions「最近抓取」+ 分页 `read_fetch` |
 
-问显存不必先打开中间页：`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。问调度同样：`simulate_scheduler` 会先 `paeEnsureScheduler()`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`；TTFT/TPOT 只引用 `simulate_scheduler` 的 `metrics`。公网网页内容只引用 `fetch_url` / `read_fetch` / 提示「最近抓取」。
+问显存不必先打开中间页：当前组已挂服务化日志时 `get_servicelog_context` 已启用（不必 `activate_skill`），直接读壳上日志源；`estimate_memory` / `get_memory_context` 会先 `paeEnsureKv()` 载入空白 `#frame-kv`。问调度同样：`simulate_scheduler` 会先 `paeEnsureScheduler()`。算子耗时只引用查询 tool / 快照；GiB 只引用 `estimate_memory` 返回的 `gib` / `pool` / `concurrency`；服务化参数与日志 KV 锚点只引用 `get_servicelog_context` / `get_memory_context.servicelog`；TTFT/TPOT 只引用 `simulate_scheduler` 的 `metrics`。公网网页内容只引用 `fetch_url` / `read_fetch` / 提示「最近抓取」。
 
 `catalog.json` 的 `hint`（如 `#workload-analysis`）给 `skill_detect` 指路，不算数。
 
@@ -109,7 +109,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 壳窗口上的 `PA.query` 是**注册表**，不是负载分析那套 `get_hot_ops`。脚本 `frontend/query/core.js` 进 HEAD。
 
-Profiling 在**当前数据组内挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。调度三源同样写入当前组的 `pa:g:{id}:sched:*`，再 `pae-query source=scheduler` 转给 `#frame-scheduler`。无当前组时工作台不提供挂载入口。负载分析页与调度页在 embed 里只负责可视化，不再提供导入。显存页加载 [`kv_calculator.js`](../frontend/query/kv_calculator.js) 后 `register('memory')`。
+Profiling 在**当前数据组内挂载**后，由 [`host.js`](../frontend/query/host.js) 读 IndexedDB 并 [`profiling.js`](../frontend/query/profiling.js) `register('profiling')`。调度三源同样写入当前组的 `pa:g:{id}:sched:*`，再 `pae-query source=scheduler` 转给 `#frame-scheduler`。[`scheduler_host.js`](../frontend/query/scheduler_host.js) 同时 `register('servicelog')`：`get_context()` 把当前组 `found` 映射成 KV 预填 `params`（无日志则 `{ ready: false, params: null }`）。无当前组时工作台不提供挂载入口。负载分析页与调度页在 embed 里只负责可视化，不再提供导入。显存页加载 [`kv_calculator.js`](../frontend/query/kv_calculator.js) 后 `register('memory')`；表单与 `apply({from:'servicelog'})` 都读 `PA.query.get('servicelog')`。
 
 ```
 工作台新建数据组 → 组内选目录 → query/pipeline.js 写入 IndexedDB（pa-prof-agent）
@@ -137,20 +137,21 @@ Profiling 在**当前数据组内挂载**后，由 [`host.js`](../frontend/query
 | `activate_skill` | 始终 | `GET /skills/<id>/SKILL.md`，写入 `activeSkills`，按 catalog `tools` 打开开关 |
 | `read_skill_file` | 已激活任一 Skill | 只读该 Skill 下 `references/`，禁止 `..` |
 | `get_overview` 等查询 | 已激活 `profiling-query` 且 catalog 声明了该名 | `PA.query.get('profiling').<name>(args)` |
-| `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.query.get('memory').get_context()`，不算 GiB |
+| `get_servicelog_context` | 当前组已挂服务化日志（`get_context().ready`） | `PA.query.get('servicelog').get_context()`，不打开显存页，不必 `activate_skill` |
+| `get_memory_context` | 已激活 `kv-calculator` | `paeEnsureKv()` 后 `PA.query.get('memory').get_context()`（含 `servicelog` 块），不算 GiB |
 | `estimate_memory` | 已激活 `kv-calculator` | `PA.query.get('memory').estimate(overrides)`，可覆盖 tp / 卡数 / 长度 / 量化 |
 | `get_scheduler_context` | 已激活 `vllm-scheduler` | `paeEnsureScheduler()` 后 `PA.query.get('scheduler').get_context()` |
 | `simulate_scheduler` | 已激活 `vllm-scheduler` | `PA.query.get('scheduler').simulate(overrides)`，可覆盖 mnbt / mns / KV / 到达模式 |
 | `skill_detect` | 已激活且 catalog 声明了它的 Skill | 返回该 Skill 的 `hint` / `handler` / `description` |
 
-catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。
+catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，模型要么看不见，要么 `isEnabled` 永远为 false。例外：`get_servicelog_context` 不进 catalog，由当前组是否已挂服务化日志决定是否可见。
 
 每一轮还会附 **当前快照**（`buildSnapshot()`）：当前数据组 id / 名 / 已挂类型，以及该组 Profiling 的概览与 Top8。无当前组时 `ready: false`，查询 tool 返回「请先新建并选择数据组」。简单问题可以不调 tool。`get_overview` 与快照重复，SKILL.md 要求不要再调。快照不够时（指定 chunk、搜算子名、整体 `scope=file`、显存 GiB）再 `activate_skill` 后调对应 tool。
 
 典型顺序：
 
 1. 问热算子 → `activate_skill("profiling-query")` → （可选）`get_hot_ops`；已有快照则可直接答
-2. 问显存 → `activate_skill("kv-calculator")` → `get_memory_context` 看预填 → `estimate_memory` 取 GiB
+2. 问服务化日志参数 → 组内已挂日志则可直接 `get_servicelog_context`；问显存 GiB → `activate_skill("kv-calculator")` → `get_memory_context` 看预填 → `estimate_memory` 取 GiB
 3. 问调度 / TTFT / mns → `activate_skill("vllm-scheduler")` → `get_scheduler_context` → `simulate_scheduler` 取 metrics
 4. 需要 SKILL 里点名的长文档 → `read_skill_file`
 
@@ -158,7 +159,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 
 ## 页间只走壳，不走后端
 
-两页之间不传 CSV。工作台在当前数据组内挂载成功后发 `pae-query`；切组时重发（无 Profiling 则 `cleared` / 空 `pae-memory-init`，禁止沿用上一组预填）。可视化页选中范围仍可发 `pae-profiling`。壳缓存后再转 `pae-memory-init` 给计算器，用来预填模型与并行度。
+两页之间不传 CSV。工作台在当前数据组内挂载成功后发 `pae-query`；切组时重发（无 Profiling 则 `cleared` / 空 `pae-memory-init`，禁止沿用上一组预填）。可视化页选中范围仍可发 `pae-profiling`。壳把 Profiling 摘要转 `pae-memory-init`（`action: refresh|cleared`）给计算器预填模型与并行度；**服务化日志不进消息体**，iframe 与助手都 `PA.query.get('servicelog').get_context()`。
 
 - Flash / Pro 映射为计算器里的同名模型
 - DP / TP 来自 rank 目录索引个数

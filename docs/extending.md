@@ -98,11 +98,11 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 **显存计算（`kv-calculator`）**
 
-1. catalog：`tools` 含 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`），`hint` 为 `#kv-calculator`
+1. catalog：`tools` 含 `get_memory_context` / `estimate_memory`（可兼留 `skill_detect`），`hint` 为 `#kv-calculator`。`get_servicelog_context` 不进 catalog：当前组挂上服务化日志后即 `isEnabled`
 2. 页在 `frontend/kv-calculator/`，公式与模型 config 离线内置
-3. `frontend/query/memory.js` 暴露 `PA.memory`（`get_context` / `estimate`）并 `register('memory')`。主题与预填在显存页 `app.js`。助手读 `PA.query.get('memory')`，先 `paeEnsureKv()`
-4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编
-5. 不要把 Profiling CSV 发到计算器；预填只走壳上的 `pae-query` / `pae-profiling` → `pae-memory-init`
+3. `frontend/query/kv_calculator.js` 暴露 `PA.memory`（`get_context` / `estimate` / `apply`）并 `register('memory')`。服务化日志由 [`scheduler_host.js`](../frontend/query/scheduler_host.js) `register('servicelog')`；表单 `refreshPrefill` 与 `apply({from:'servicelog'})` 都 `PA.query.get('servicelog').get_context()`。助手 `get_servicelog_context` **不**打开显存 iframe。主题与 Profiling 预填在显存页 `app.js`
+4. GiB 只能来自 `estimate_memory` 的 `gib` / `pool` / `concurrency`。失败返回 `error`，禁止手编。日志参数 / KV 锚点只能来自 `get_servicelog_context` 或 `get_memory_context.servicelog`
+5. 不要把 Profiling CSV 发到计算器；Profiling 预填走壳上的 `pae-query` / `pae-profiling` → `pae-memory-init`（不含日志字段）
 
 **调度仿真（`vllm-scheduler`）**
 
@@ -140,6 +140,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
   → frontend/agent/src/main.js   白名单 tool()
        → PA.query.get('profiling').*     负载分析源，本地 CSV 聚合
        → PA.query.get('memory').*        显存源，页内 KVC.evaluate
+       → PA.query.get('servicelog').*    服务化日志 found→params，工作台注册
        → 或 skill_detect / read_skill_file
 ```
 

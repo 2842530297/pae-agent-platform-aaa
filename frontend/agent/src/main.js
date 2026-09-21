@@ -24,7 +24,7 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
-  '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
+  '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
@@ -242,6 +242,30 @@ function waitMemory(ms) {
     };
     tick();
   });
+}
+
+function waitServicelog(ms) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      const api = querySource('servicelog');
+      if (api && typeof api.get_context === 'function') return resolve(api);
+      if (Date.now() - t0 > (ms || 5000)) return resolve(null);
+      setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
+function servicelogMounted() {
+  const api = querySource('servicelog');
+  if (!api || typeof api.get_context !== 'function') return false;
+  try {
+    const ctx = api.get_context();
+    return !!(ctx && ctx.ready);
+  } catch (e) {
+    return false;
+  }
 }
 
 function schedulerApi() {
@@ -474,6 +498,7 @@ function systemWithSnap(snap) {
   let extra = '';
   const page = currentPage();
   extra += '\n当前页面：' + page + '。';
+  if (servicelogMounted()) extra += '当前组已挂服务化日志，get_servicelog_context 已启用，不必 activate_skill。';
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，按 precision.pdMode 读 pd_mixed.md 或 pd_disagg.md，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。hybrid 时可再激活 profiling-query。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
@@ -581,8 +606,26 @@ function makeTools() {
   ];
   const mem = [
     tool({
+      name: 'get_servicelog_context',
+      description: '读取当前数据组服务化日志映射后的 KV 预填参数（模型/DP/TP/PP/EP、mml/mns、KV 锚点）。不打开显存页。无日志时 ready=false。',
+      parameters: z.object({}),
+      execute: async () => {
+        const miss = groupGuard();
+        if (miss) return JSON.stringify(miss);
+        const api = await waitServicelog();
+        if (!api || typeof api.get_context !== 'function') {
+          return JSON.stringify({ ready: false, params: null });
+        }
+        try { return JSON.stringify(api.get_context()); }
+        catch (e) {
+          return JSON.stringify({ ready: false, params: null, error: String(e && e.message ? e.message : e) });
+        }
+      },
+      isEnabled: () => servicelogMounted(),
+    }),
+    tool({
       name: 'get_memory_context',
-      description: '读取显存页当前状态：已选模型、设备、卡数、TP、长度，以及是否已从 Profiling 预填。不算 GiB。',
+      description: '读取显存页当前状态：已选模型、设备、卡数、TP、长度，以及 profiling / servicelog 预填。不算 GiB。',
       parameters: z.object({}),
       execute: async () => {
         const api = await waitMemory();

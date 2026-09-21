@@ -90,7 +90,7 @@
       logP: disagg ? bundle.logP : null,
       logD: disagg ? bundle.logD : null,
       // 形态无关视图:挂载时的形态与当前不一致时,日志会被上面的形态过滤藏进
-      // 另一形态的槽(setPdMode 不迁移槽位),预填(kvLogPayload)用本字段兜底
+      // 另一形态的槽(setPdMode 不迁移槽位),servicelog 源 get_context 用本字段兜底
       logAny: (disagg ? (bundle.logD || bundle.logP || bundle.log)
                       : (bundle.log || bundle.logD || bundle.logP)) || null,
       plot: bundle.plot,
@@ -429,12 +429,19 @@
     return loadGroup(activeGroupId());
   }
 
-  function patchHost() {
-    var h = root.PA && root.PA.host;
-    if (!h) return;
-    h.notifyScheduler = function () { notify(); };
-    h.currentScheduler = function () { return snapshot(); };
+  function servicelogGetContext() {
+    try {
+      var map = root.PA && root.PA.servicelogMap;
+      if (!map || typeof map.contextFromSnapshot !== 'function') {
+        return { ready: false, params: null };
+      }
+      return map.contextFromSnapshot(snapshot());
+    } catch (e) {
+      return { ready: false, params: null };
+    }
   }
+
+  var servicelogApi = { get_context: servicelogGetContext };
 
   root.PA = root.PA || {};
   root.PA.schedHost = {
@@ -448,5 +455,8 @@
     ingestStats: ingestStats,
     clearSlot: clearSlot
   };
-  patchHost();
+  root.PA.servicelog = servicelogApi;
+  if (root.PA.query && typeof root.PA.query.register === 'function') {
+    root.PA.query.register('servicelog', servicelogApi);
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : window);

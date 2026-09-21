@@ -13,7 +13,8 @@
     customConfig: null,   // 用户粘贴/上传的 model_config(替换所选模型的)
     result: null,
     error: null,
-    profiling: null,      // 壳转发的 Profiling 摘要(不含 CSV)
+    profiling: null,      // Profiling 并行摘要(不含日志锚点)
+    servicelog: null,     // 服务化日志锚点(get('servicelog') 映射后)
   };
 
   // ---------- 表单字段定义 ----------
@@ -333,19 +334,23 @@
       node.classList.add("warn");
       node.textContent = "⚠ 预填模型「" + state.prefillMiss + "」未命中内置库," +
         "模型/量化/设备保持当前选择;可手动选择模型,或在下方粘贴该模型 config.json";
-    } else if (state.profiling && state.profiling.modelId) {
+    } else {
+      const log = state.servicelog;
+      const prof = state.profiling;
+      const modelId = (log && log.modelId) || (prof && prof.modelId);
+      if (!modelId) { node.hidden = true; return; }
       node.hidden = false;
       node.classList.remove("warn");
-      const srcMap = { servicelog: "服务化日志", "servicelog+profiling": "挂载数据+服务化日志" };
-      const src = srcMap[state.profiling.source] || "挂载数据";
-      let text = "已按" + src + "预填(" + state.profiling.modelId + ")";
+      let src;
+      if (log && prof) src = "挂载数据+服务化日志";
+      else if (log) src = "服务化日志";
+      else src = "挂载数据";
+      let text = "已按" + src + "预填(" + modelId + ")";
       if (state.deviceInferred) {
         text += ";设备按日志 HBM " + state.deviceInferred.hbm + " GiB 推断为 " +
           state.deviceInferred.device + (state.deviceInferred.device === "A2" ? "(若为 A3 双 die 请手动切换)" : "");
       }
       node.textContent = text;
-    } else {
-      node.hidden = true;
     }
   }
 
@@ -431,32 +436,46 @@
   // 当前设备 die 数(A3=2),applyData 由 dp×tp×pp 反推卡数时用
   function diesNow() { return el("f-device_type").value === "A3" ? 2 : 1; }
 
-  /** 外部数据预填(壳 postMessage 与查询层 apply 共用):
-   *  按 Profiling 摘要 + 服务化日志参数 + 显式参数填充表单并重算。返回模型是否命中内置库。
-   *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
-   *  支持:modelId/model、dp+tp(卡数=dp×tp×pp)、num_npus、pp、ep、quantization、device_type、
-   *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
-   *  gpu_memory_utilization、num_speculative_tokens、block_size、
-   *  prefix_caching/async_scheduling(布尔→三态)、pp_layer_partition;
-   *  另收 world_size/kv_tokens/max_conc/kv_avail_gib/weights_gb 实测锚点存 state.profiling。 */
-  function applyData(data) {
-    if (!data || typeof data !== "object") return false;
-    if (data.action === "cleared") {
-      state.profiling = null;
-      state.prefillMiss = null;
-      state.deviceInferred = null;
-      fillFormFromModel();
-      scheduleRecompute();
-      return false;
+  function queryBus() {
+    try {
+      if (window.parent && window.parent !== window && window.parent.PA && window.parent.PA.query) {
+        return window.parent.PA.query;
+      }
+    } catch (e) { /* 跨域或独立打开 */ }
+    return (window.PA && window.PA.query) || null;
+  }
+
+  function readServicelog() {
+    const q = queryBus();
+    if (!q || typeof q.get !== "function") return { ready: false, params: null, available: false };
+    const api = q.get("servicelog");
+    if (!api || typeof api.get_context !== "function") return { ready: false, params: null, available: false };
+    try {
+      const ctx = api.get_context() || { ready: false, params: null };
+      ctx.available = true;
+      return ctx;
+    } catch (e) {
+      return { ready: false, params: null, available: true };
     }
-    state.profiling = {
+  }
+
+  function hasLogPayload(data) {
+    const src = data && data.source;
+    if (src === "servicelog" || src === "servicelog+profiling") return true;
+    return data.kv_tokens != null || data.max_conc != null || data.kv_avail_gib != null
+      || data.npu_hbm_gib != null || data.weights_take_gib != null || data.non_torch_gib != null
+      || (Array.isArray(data.weights_gb) && data.weights_gb.length)
+      || (Array.isArray(data.mem_lines) && data.mem_lines.length)
+      || data.world_size != null;
+  }
+
+  function extractServicelogState(data) {
+    return {
       modelId: data.modelId || data.model || null,
-      dp: data.dp,
-      tp: data.tp,
-      pp: data.pp,
-      ep: data.ep,
-      source: data.source || "profiling",
-      // 服务化日志携带的实测锚点(对拍用;缺失为 undefined)
+      dp: data.dp, tp: data.tp, pp: data.pp, ep: data.ep,
+      source: "servicelog",
+      name: data.name || null,
+      slot: data.slot || null,
       world_size: data.world_size,
       kv_tokens: data.kv_tokens,
       max_conc: data.max_conc,
@@ -467,11 +486,60 @@
       non_torch_gib: data.non_torch_gib,
       mem_lines: Array.isArray(data.mem_lines) ? data.mem_lines : undefined,
     };
+  }
+
+  function extractProfilingState(data) {
+    return {
+      modelId: data.modelId || data.model || null,
+      dp: data.dp, tp: data.tp, pp: data.pp, ep: data.ep,
+      source: "profiling",
+      pp_layer_partition: data.pp_layer_partition,
+      layers: data.layers,
+      form: data.form,
+    };
+  }
+
+  function hasProfFields(msg) {
+    if (!msg) return false;
+    return !!(msg.modelId || msg.model || msg.dp != null || msg.tp != null
+      || msg.pp != null || msg.ep != null || msg.layers != null);
+  }
+
+  /** 外部数据预填(壳 refresh 信号与查询层 apply 共用):
+   *  按 Profiling 摘要 + 服务化日志参数 + 显式参数填充表单并重算。返回模型是否命中内置库。
+   *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
+   *  支持:modelId/model、dp+tp(卡数=dp×tp×pp)、num_npus、pp、ep、quantization、device_type、
+   *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
+   *  gpu_memory_utilization、num_speculative_tokens、block_size、
+   *  prefix_caching/async_scheduling(布尔→三态)、pp_layer_partition;
+   *  日志实测锚点存 state.servicelog；Profiling 并行摘要存 state.profiling。 */
+  function applyData(data) {
+    if (!data || typeof data !== "object") return false;
+    if (data.action === "cleared") {
+      state.profiling = null;
+      state.servicelog = null;
+      state.prefillMiss = null;
+      state.deviceInferred = null;
+      fillFormFromModel();
+      scheduleRecompute();
+      return false;
+    }
+    const src = data.source || null;
+    const logish = hasLogPayload(data);
+    if (logish) state.servicelog = extractServicelogState(data);
+    else state.servicelog = null;
+    if (src === "servicelog") {
+      state.profiling = null;
+    } else if (src === "servicelog+profiling" || src === "profiling" || !logish) {
+      state.profiling = extractProfilingState(data);
+    } else {
+      state.profiling = null;
+    }
+    const modelId = (state.servicelog && state.servicelog.modelId)
+      || (state.profiling && state.profiling.modelId);
     let modelHit = true;
-    if (state.profiling.modelId) modelHit = selectByName(state.profiling.modelId);
-    // 未命中库的模型名保留展示(模型/量化/设备会停在当前选择,需要用户感知)
-    state.prefillMiss = (state.profiling.modelId && !modelHit)
-      ? String(state.profiling.modelId) : null;
+    if (modelId) modelHit = selectByName(modelId);
+    state.prefillMiss = (modelId && !modelHit) ? String(modelId) : null;
     const tp = Number(data.tp);
     const dp = Number(data.dp);
     const ppRaw = data.pipeline_parallel_size != null ? data.pipeline_parallel_size : data.pp;
@@ -541,8 +609,46 @@
     return modelHit;
   }
 
+  /** 日志只来自 PA.query.get('servicelog')；Profiling 仍可走消息体非日志字段。 */
+  function refreshPrefill(msg) {
+    msg = (msg && typeof msg === "object") ? msg : {};
+    if (msg.action === "cleared") return applyData({ action: "cleared" });
+    const logCtx = readServicelog();
+    const logReady = !!(logCtx && logCtx.ready && logCtx.params);
+    let keepProf = state.profiling;
+    if (msg.clearProfiling) keepProf = null;
+    else if (hasProfFields(msg)) keepProf = extractProfilingState(msg);
+    const data = {};
+    if (keepProf) {
+      if (keepProf.modelId) data.modelId = keepProf.modelId;
+      if (keepProf.dp != null) data.dp = keepProf.dp;
+      if (keepProf.tp != null) data.tp = keepProf.tp;
+      if (keepProf.pp != null) data.pp = keepProf.pp;
+      if (keepProf.ep != null) data.ep = keepProf.ep;
+      if (keepProf.pp_layer_partition) data.pp_layer_partition = keepProf.pp_layer_partition;
+      if (keepProf.layers != null) data.layers = keepProf.layers;
+      if (keepProf.form) data.form = keepProf.form;
+    }
+    if (logReady) {
+      Object.keys(logCtx.params).forEach((k) => { data[k] = logCtx.params[k]; });
+      if (logCtx.name) data.name = logCtx.name;
+      if (logCtx.slot) data.slot = logCtx.slot;
+      data.source = keepProf ? "servicelog+profiling" : "servicelog";
+    } else if (logCtx.available) {
+      data.source = keepProf ? "profiling" : null;
+      if (!keepProf) return applyData({ action: "cleared" });
+    } else if (keepProf) {
+      data.source = "profiling";
+    } else if (state.servicelog) {
+      return applyData(Object.assign({ source: "servicelog" }, state.servicelog));
+    } else {
+      return applyData({ action: "cleared" });
+    }
+    return applyData(data);
+  }
+
   /** 兼容旧名:壳 postMessage(pae-memory-init)转发。 */
-  function applyProfiling(msg) { return applyData(msg); }
+  function applyProfiling(msg) { return refreshPrefill(msg); }
 
   function initMisc() {
     // 主题无页内切换:嵌入态由壳下发(iframe 初始 ?theme= 参数 + pae-theme 消息),
@@ -550,11 +656,12 @@
     const qTheme = new URLSearchParams(location.search).get("theme");
     if (qTheme === "light" || qTheme === "dark") document.body.dataset.theme = qTheme;
     el("btn-reset").addEventListener("click", () => {
-      // 有工作台挂载数据时,重置 = 回到挂载预填状态(模型/DP/TP/EP,applyData 内含
-      // selectByName→fillFormFromModel 的模型默认基底 + 预填叠加 + 重算);否则回模型默认
+      // 有工作台挂载数据时,重置 = 回到挂载预填状态;否则回模型默认
+      const log = state.servicelog;
       const prof = state.profiling;
-      if (prof && (prof.modelId || Number(prof.dp) > 0 || Number(prof.tp) > 0)) {
-        applyData(prof);
+      if ((log && (log.modelId || Number(log.dp) > 0 || Number(log.tp) > 0))
+          || (prof && (prof.modelId || Number(prof.dp) > 0 || Number(prof.tp) > 0))) {
+        refreshPrefill(prof ? Object.assign({ action: "refresh" }, prof) : { action: "refresh" });
         return;
       }
       fillFormFromModel();
@@ -568,8 +675,13 @@
       if (d.type === "pae-theme" && d.theme) {
         document.body.dataset.theme = d.theme === "dark" ? "dark" : "light";
       }
-      if (d.type === "pae-memory-init") applyProfiling(d);
+      if (d.type === "pae-memory-init") refreshPrefill(d);
     });
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.addEventListener("pae-query", () => refreshPrefill({ action: "refresh" }));
+      }
+    } catch (e) { /* 独立打开 */ }
   }
 
   function init() {
@@ -581,7 +693,7 @@
   }
 
   KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange,
-    selectByName, applyProfiling, applyData };
+    selectByName, applyProfiling, applyData, refreshPrefill, readServicelog };
 })(globalThis);
 
 document.addEventListener("DOMContentLoaded", () => KVC.app.init());

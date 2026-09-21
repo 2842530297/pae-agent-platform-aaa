@@ -4,8 +4,8 @@
 
 - 嵌入：`/kv-calculator/?embed=1&theme=light|dark`
 - 助手：`frontend/query/kv_calculator.js` → `PA.query.get('memory')`（`get_context` / `estimate` / `apply`）
-- 联动：父页 `postMessage({ type: 'pae-memory-init', modelId, dp, tp, … })`，由 `app.js` 预填表单
-- **服务化日志预填**：工作台挂载服务化日志后，shell 把解析出的服务化参数（模型/TP/DP/PP/EP/mml/mns/mnbt/util/block_size/MTP/前缀缓存/异步调度，日志为权威基准、覆盖 Profiling 同名字段）并入 `pae-memory-init`；助手侧 `PA.memory.apply({from:'servicelog'})` 同源。**设备推断**：日志含 `# NPU memory: total=X GiB` 时按容量映射（112/128→950PR、96/144→950DT、64→A2；64G 双 die=A3 日志不可判，默认 A2 并提示手动切换）。**实测口径渲染**：日志锚点存在时，KPI 三个 tile 与「KV Cache Memory 估算」面板切到 vLLM 记账实测口径——优先用 `worker.py:819` 显存分解行全组件实测（NPU HBM 名义（设备表）− OS 预留（=名义−设备可见总量，如 64−60.96=3.04）= 设备可见总量 × util → vLLM 预算 − 权重/峰值激活/non-torch = 可用 KV，链路精确自洽；NPU graph 预算外未计入；PP/TP 逐 stage 实测表、绑定 rank（可用 KV 最小）标注）；无 819 行时回退 Available KV/权重反解口径；关键行附引擎估算对照；无锚点时维持名义估算口径。模型名支持去后缀模糊命中（`DeepSeek-V4-Flash-w8a8-mtp` → DeepSeek-V4-Flash），未命中时模型选择下方红字警告
+- 联动：父页 `postMessage({ type: 'pae-memory-init', action: 'refresh'|'cleared', …Profiling 非日志字段 })`，页内 `refreshPrefill` 预填表单
+- **服务化日志预填**：工作台挂载服务化日志后，壳 [`scheduler_host.js`](../query/scheduler_host.js) 注册 `PA.query.get('servicelog')`；`get_context()` 把 `found` 映射为 KV 字段（模型/TP/DP/PP/EP/mml/mns/mnbt/util/block_size/MTP/前缀缓存/异步调度及 kv_tokens 等锚点）。表单与 `PA.memory.apply({from:'servicelog'})` 都读这一源，日志为权威基准、覆盖 Profiling 同名字段。助手 `get_servicelog_context` 同源且不必打开显存 iframe。**设备推断**：日志含 `# NPU memory: total=X GiB` 时按容量映射（112/128→950PR、96/144→950DT、64→A2；64G 双 die=A3 日志不可判，默认 A2 并提示手动切换）。**实测口径渲染**：日志锚点存在时，KPI 三个 tile 与「KV Cache Memory 估算」面板切到 vLLM 记账实测口径——优先用 `worker.py:819` 显存分解行全组件实测（NPU HBM 名义（设备表）− OS 预留（=名义−设备可见总量，如 64−60.96=3.04）= 设备可见总量 × util → vLLM 预算 − 权重/峰值激活/non-torch = 可用 KV，链路精确自洽；NPU graph 预算外未计入；PP/TP 逐 stage 实测表、绑定 rank（可用 KV 最小）标注）；无 819 行时回退 Available KV/权重反解口径；关键行附引擎估算对照；无锚点时维持名义估算口径。模型名支持去后缀模糊命中（`DeepSeek-V4-Flash-w8a8-mtp` → DeepSeek-V4-Flash），未命中时模型选择下方红字警告
 - 数据桥：`PA.memory.apply(args)` 读取数据(显式参数 / Profiling 上下文)传输给计算器预填表单并执行 kvcache 分析,同步返回精简结果;`estimate` 只算不动表单
 - 回归：`node test/kv-calculator/unit.mjs`（仓库根，不访问网络）
 

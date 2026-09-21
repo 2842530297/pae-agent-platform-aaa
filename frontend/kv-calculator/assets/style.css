@@ -171,17 +171,22 @@ details[open] summary { margin-bottom: 8px; }
 }
 
 /* ---------- KPI tiles ---------- */
-.kpi-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.kpi-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 10px; }
 .kpi {
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
-.kpi .kpi-label { font-size: 12px; color: var(--text-muted); }
-.kpi .kpi-value { font-size: 20px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.kpi .kpi-value.hero { font-size: 28px; color: var(--accent); }
+.kpi:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(42, 120, 214, .10); }
+.kpi .kpi-label { font-size: 12px; color: var(--text-muted); margin-bottom: 2px; }
+.kpi-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.kpi .kpi-value { font-size: 17px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.kpi .kpi-value.mid { font-size: 19px; }
+.kpi .kpi-value.hero { font-size: 22px; }
+.kpi-row.sub { margin-top: 2px; padding-top: 4px; border-top: 1px dashed var(--border); }
 .kpi .kpi-sub { font-size: 11px; color: var(--text-faint); }
 .kpi.muted .kpi-value { color: var(--text-faint); }
-.kpi .meter { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 4px; }
+.kpi .meter { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 6px; }
 .kpi .meter > div { height: 100%; background: var(--seq-1); }
 
 /* ---------- tables ---------- */
@@ -236,11 +241,25 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .prefill-hint.warn { color: var(--danger); }
 
 /* 实测/推算标记:KPI tile 与显存预算链表(日志实测口径) */
-.kpi-tag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; vertical-align: middle; }
+.kpi-tag { font-size: 10px; line-height: 1.5; border-radius: 4px; padding: 0 5px; white-space: nowrap; align-self: center; }
+.kpi-tag.log { color: var(--accent); border: 1px solid var(--accent); }
+.kpi-tag.est { color: var(--accent); border: 1px solid var(--accent); }
 .m-tag { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .m-calc { font-size: 11px; color: var(--text-faint); }
 /* 预估明细公式列:符号公式 muted,与"代入"列区分 */
 .f-sym { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
+
+/* 数据来源:状态行 chips(日志=蓝/挂载=绿/默认=灰)+ 字段右上角小徽标 */
+.prefill-hint .src-label { font-size: 11px; color: var(--text-faint); margin-right: 4px; }
+.src-chip {
+  display: inline-block; font-size: 11px; line-height: 1.4;
+  padding: 1px 7px; margin-right: 4px; border-radius: 8px;
+  border: 1px solid var(--border, rgba(128, 128, 128, .4)); color: var(--text-muted);
+  vertical-align: middle; white-space: nowrap;
+}
+.src-chip.log { color: var(--accent); border-color: var(--accent); }
+.src-chip.prof { color: var(--pie-act); border-color: var(--pie-act); }
+.src-note { font-size: 11px; color: var(--text-faint); display: block; margin-top: 2px; }
 
 /* 环形图 hover 凸显:悬停/联动扇区上浮(整体升起 + 底部投影 + 轻微提亮),
    其余扇区退隐;位移/淡出均带 0.16s 过渡。:has 不可用时仅保留扇区自身上浮。 */

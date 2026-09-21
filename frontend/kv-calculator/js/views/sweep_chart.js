@@ -1,4 +1,4 @@
-/* sweep_chart.js — C2 前缀命中率 × 有效并发曲线(内联 SVG + crosshair tooltip)。
+/* sweep_chart.js — C2 前缀命中率 × 最大并发曲线(内联 SVG + crosshair tooltip)。
    规范:单系列无图例(标题即名);2px 线圆角;r≥4 端点带 2px 表面色环;
    hairline 参考线(max_num_seqs);tooltip 用 textContent,值为主、标签为辅。 */
 ;(function (global) {
@@ -59,7 +59,7 @@
     }
 
     host.innerHTML =
-      `<div class="chart-root" id="sweep-root"><svg id="sweep-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="前缀命中率与有效并发曲线">
+      `<div class="chart-root" id="sweep-root"><svg id="sweep-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="前缀命中率与最大并发曲线">
         <style>
           .tick { font-size: 10px; fill: var(--text-faint); }
         </style>
@@ -124,8 +124,7 @@
         r.appendChild(kl); r.appendChild(vv);
         tip.appendChild(r);
       };
-      addRow("有效并发", String(best.effective_concurrency));
-      addRow("raw", F.fmtNum(dget(best, "raw_concurrency", null), 2));
+      addRow("最大并发", String(best.effective_concurrency));
       if ("shared_prefix_blocks" in best) addRow("共享前缀 blocks", String(best.shared_prefix_blocks));
       if ("private_len" in best) addRow("私有长度 L'", String(best.private_len));
       if ("steady_blocks" in best) addRow("每请求 blocks", String(best.steady_blocks));

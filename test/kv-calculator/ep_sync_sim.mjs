@@ -18,10 +18,16 @@ const registry = new Map();
 function fakeEl(id) {
   if (registry.has(id)) return registry.get(id);
   const listeners = {};
+  const classes = new Set();
   const e = {
     id, value: "", checked: false, textContent: "", innerHTML: "",
     style: {}, dataset: {},
-    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    classList: {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, on) => { if (on === undefined) { classes.has(c) ? classes.delete(c) : classes.add(c); } else if (on) classes.add(c); else classes.delete(c); },
+      contains: (c) => classes.has(c),
+    },
     addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
     removeEventListener() {},
     dispatch: (t) => { (listeners[t] || []).forEach((fn) => fn({ target: e })); },
@@ -282,14 +288,23 @@ app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 
   npu_hbm_gib: 62.75, source: "servicelog" });
 fakeEl("deploy-config").firstChild = { textContent: "" };   // deploy_config 渲染需要的桩
 app.recompute();
-check(fakeEl("prefill-hint").textContent.includes("A3 双 die"), true, "提示行含 A3 手动切换说明");
+check(fakeEl("prefill-hint").innerHTML.includes("A3 双 die"), true, "提示行含 A3 手动切换说明");
 const kpiHtml = fakeEl("kpi-tiles").innerHTML, memHtml = fakeEl("kv-memory").innerHTML;
-check(kpiHtml.includes("15.88 GiB") && kpiHtml.includes("日志实测"), true, "KPI: 可用 KV 实测 15.88");
-check(kpiHtml.includes("5,434,307"), true, "KPI: KV Cache Size 实测完整数字");
-check(kpiHtml.includes("40.82x"), true, "KPI: 并发实测 40.82x");
-check(memHtml.includes("37.41"), true, "显存面板: 权重实测(绑定 rank 最大)");
-check(memHtml.includes("推算"), true, "显存面板: 推算行标注");
-check(memHtml.includes("62.75"), true, "显存面板: HBM 实测 62.75");
+check(kpiHtml.includes("15.88 GiB") && kpiHtml.includes("日志"), true, "KPI: 可用 KV 日志行 15.88");
+check(kpiHtml.includes("预估"), true, "KPI: 预估行带标签");
+check(kpiHtml.includes("5,434,307"), true, "KPI: KV Cache Size 日志行");
+check(kpiHtml.includes("5,232,640"), true, "KPI: KV Cache Size 预估行");
+check(kpiHtml.includes("40.82") === false, true, "KPI: 并发不再显示日志值");
+// Max Concurrency = min(命中率0% 并发, max_num_seqs)(从本次渲染结果推导期望值)
+{
+  const ec13 = app.state.result.combinations[0].effective_concurrency;
+  const hr0 = ec13 && ec13.sweep && ec13.sweep.length ? ec13.sweep[0].effective_concurrency : null;
+  const concExp = Math.min(hr0, app.state.result.max_num_seqs);
+  check(kpiHtml.includes(">" + concExp + "</span>"), true, "KPI: 并发=min(命中率0%, max_num_seqs)=" + concExp);
+}
+check(memHtml.includes("37.41"), true, "显存面板: 权重来自日志");
+check(memHtml.includes("日志"), true, "显存面板: 行标签统一为日志");
+check(memHtml.includes("62.75"), true, "显存面板: HBM 62.75(日志兜底)");
 check(memHtml.includes("设备表") === false, true, "HBM 来自日志(非设备表)");
 // 自洽链:vLLM 预算 62.75×0.88=55.22;激活+nt = 55.22−37.41−15.88 = 1.93
 check(memHtml.includes("1.93"), true, "显存面板: 激活+non-torch 反解 1.93(自洽)");
@@ -297,7 +312,7 @@ check(memHtml.includes("1.93"), true, "显存面板: 激活+non-torch 反解 1.9
 app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2,
   kv_avail_gib: 15.88, kv_tokens: 5434307, source: "servicelog+profiling" });
 app.recompute();
-check(fakeEl("prefill-hint").textContent.includes("挂载数据+服务化日志"), true, "混合来源提示可见");
+check(fakeEl("prefill-hint").innerHTML.includes("服务化日志") && fakeEl("prefill-hint").innerHTML.includes("Profiling"), true, "混合来源 chips 可见(日志+Profiling)");
 
 // ---- 场景 14:worker.py:819 全组件实测链(OS 预留=名义−设备可见总量) ----
 console.log("场景 14:memLines 全实测链(64−60.96=3.04 / 逐 stage / 绑定 rank)");
@@ -319,8 +334,30 @@ check(mem14.includes("53.64"), true, "vLLM 预算实测 53.64");
 check(mem14.includes("36.35") && mem14.includes("0.92") && mem14.includes("0.49"), true, "权重/激活/non-torch 全实测");
 check(mem14.includes("NPU graph") === false, true, "NPU graph 已删除(不计)");
 check(mem14.includes("15.88"), true, "可用 KV 实测 15.88");
-check(mem14.includes("绑定"), true, "逐 stage 表标注绑定 rank(PP3)");
-check(mem14.includes("13.96"), true, "绑定 rank KV 13.96 可见");
+check(mem14.includes("逐 stage") === false && mem14.includes("绑定") === false, true, "逐 stage 表已删除");
+check((mem14.match(/m-tag/g) || []).length >= 9, true, "各行标签统一为日志");
+
+// ---- 场景 15:数据来源标注(chips,无逐字段角标)----
+console.log("场景 15:数据来源标注(未挂载提示 / chips / 设备推断注)");
+// 未挂载:提示「模型参考默认」
+app.applyData({ action: "cleared" });
+app.recompute();
+check(fakeEl("prefill-hint").innerHTML.includes("模型参考默认"), true, "未挂载 → 模型参考默认 chip");
+check(fakeEl("prefill-hint").innerHTML.includes("未挂载服务化日志"), true, "未挂载 → 提示文字");
+// 挂载日志:chips 不带文件名;HBM 推断注独立成行(名义 64,非设备可见 60.96)
+app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
+  max_model_len: 133120, block_size: 32, gpu_memory_utilization: 0.88,
+  num_speculative_tokens: 3, npu_hbm_gib: 60.96, name: "server.log", source: "servicelog" });
+app.recompute();
+const hint15 = fakeEl("prefill-hint").innerHTML;
+check(hint15.includes("服务化日志") && !hint15.includes("server.log"), true, "日志 chip(不带文件名)");
+check(hint15.includes("设备 HBM 64 GiB"), true, "设备注显示名义 HBM 64");
+check(!hint15.includes("60.96"), true, "日志设备可见显存 60.96 不出现在提示行");
+check(!hint15.includes("日志") || hint15.indexOf("src-chip") >= 0, true, "chip 结构保留");
+// 仅 Profiling 挂载 → 只有 Profiling chip
+app.applyData({ modelId: "GLM-5.2", tp: 8, dp: 1, input_len: 16384, output_len: 1024, source: "profiling" });
+app.recompute();
+check(fakeEl("prefill-hint").innerHTML.includes("Profiling") && !fakeEl("prefill-hint").innerHTML.includes("服务化日志"), true, "仅 Profiling → 只有 Profiling chip");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

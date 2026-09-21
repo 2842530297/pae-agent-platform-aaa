@@ -109,50 +109,29 @@
       const bRow = (name, val, t) =>
         `<tr><td style="text-align:left">${name}${t ? " " + tag(t) : ""}</td><td>${val}</td></tr>`;
       const rows = [
-        bRow("NPU HBM(名义)", F.fmtGiB(nominal), "设备表"),
-        bRow("− OS 预留", "−" + F.fmtGiB(osRes), "推算(名义−设备总量)"),
-        bRow("= 设备可见总量", F.fmtGiB(m.hbmTotal), "实测"),
-        bRow("× gpu_memory_utilization", "×" + F.fmtNum(m.util, 2), "日志配置"),
-        bRow("= vLLM 预算", F.fmtGiB(m.budget), "实测(日志)"),
-        bRow("− 权重(每卡)", "−" + F.fmtGiB(m.weights), "实测"),
-        bRow("− 峰值激活", "−" + F.fmtGiB(m.act), "实测"),
-        bRow("− non-torch", "−" + F.fmtGiB(m.nonTorch), "实测"),
+        bRow("NPU HBM(名义)", F.fmtGiB(nominal), "日志"),
+        bRow("− OS 预留", "−" + F.fmtGiB(osRes), "日志"),
+        bRow("= 设备可见总量", F.fmtGiB(m.hbmTotal), "日志"),
+        bRow("× gpu_memory_utilization", "×" + F.fmtNum(m.util, 2), "日志"),
+        bRow("= vLLM 预算", F.fmtGiB(m.budget), "日志"),
+        bRow("− 权重(每卡)", "−" + F.fmtGiB(m.weights), "日志"),
+        bRow("− 峰值激活", "−" + F.fmtGiB(m.act), "日志"),
+        bRow("− non-torch", "−" + F.fmtGiB(m.nonTorch), "日志"),
         bRow("= 可用 KV(每卡)", F.fmtGiB(m.kv) +
-          ` <span class="m-calc">(${F.fmtGiB(c.available_kv_gb)} 估算)</span>`, "实测"),
+          ` <span class="m-calc">(${F.fmtGiB(c.available_kv_gb)} 估算)</span>`, "日志"),
       ];
       if (tokens !== null) {
         rows.push(bRow("KV Cache Size", F.fmtTokens(tokens) +
-          ` <span class="m-calc">(${F.fmtTokens(c.kv_cache_size)} 估算)</span>`, "实测"));
-      }
-      // PP/TP 多 worker:逐 stage 实测表(绑定 = 可用 KV 最小的 rank)
-      let stageTable = "";
-      const stages = [];
-      for (const l of memLines) {
-        const st = (l.worker || "").replace(/^Worker_/, "").replace(/_TP\d+(_EP\d+)?$/, "");
-        let row = stages.find((s) => s.stage === st);
-        if (!row) { row = { stage: st, lines: [] }; stages.push(row); }
-        row.lines.push(l);
-      }
-      const minKv = Math.min(...memLines.map((l) => l.kv));
-      if (stages.length > 1 || memLines.length > 1) {
-        const trs = stages.map((s) => {
-          const l = s.lines[0];
-          const binding = l.kv === minKv ? ' <span class="m-tag">绑定</span>' : "";
-          return `<tr><td style="text-align:left">${esc(s.stage)} ×${s.lines.length} rank${binding}</td>` +
-            `<td>w ${F.fmtNum(l.weights, 2)} · act ${F.fmtNum(l.act, 2)} · nt ${F.fmtNum(l.nonTorch, 2)}` +
-            ` · KV ${F.fmtNum(l.kv, 2)} GiB</td></tr>`;
-        }).join("");
-        stageTable = `<table class="data"><thead><tr><th style="text-align:left">逐 stage 实测(worker.py:819)</th>` +
-          `<th>权重 / 激活 / non-torch / 可用 KV(GiB)</th></tr></thead><tbody>${trs}</tbody></table>`;
+          ` <span class="m-calc">(${F.fmtTokens(c.kv_cache_size)} 估算)</span>`, "日志"));
       }
       html = donutHtmlMeasured({
-        hbm: m.hbmTotal, hbmSrc: "实测", weight: m.weights, avail: m.kv,
+        hbm: m.hbmTotal, hbmSrc: "日志", weight: m.weights, avail: m.kv,
         actNt: null, act: m.act, nonTorch: m.nonTorch,
         rest: Math.max(0, m.hbmTotal - m.weights - m.kv - m.act - m.nonTorch),
       }) +
-        `<p class="hint">口径:服务化日志 worker.py:819 全组件实测(OS 预留=名义−设备可见总量);链取首个上报 worker,PP 逐 stage 见下表,绑定 rank 决定池容量。</p>` +
+        `<p class="hint">口径:服务化日志实测(OS 预留=名义 HBM−设备可见总量),链取首个上报 worker。</p>` +
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
-        `<tbody>${rows.join("")}</tbody></table>` + stageTable;
+        `<tbody>${rows.join("")}</tbody></table>`;
     } else if (avail !== null && weightMeas !== null) {
       const hbmLog = log ? num(log.npu_hbm_gib) : null;
       const nonTorch = log ? num(log.non_torch_gib) : null;
@@ -163,31 +142,31 @@
       const actNt = Math.max(0, budget - weightMeas - avail - (nonTorch !== null ? nonTorch : 0));
       const rest = Math.max(0, hbm - weightMeas - avail - actNt - (nonTorch !== null ? nonTorch : 0));
       const tokens = log ? num(log.kv_tokens) : null;
-      const m = { hbm, hbmSrc: hbmLog !== null ? "实测" : "设备表", util, weight: weightMeas,
-        weightSrc: wTake !== null ? "实测" : "实测(绑定 rank)", nonTorch, avail, actNt, rest, budget };
+      const m = { hbm, hbmSrc: "日志", util, weight: weightMeas,
+        weightSrc: "日志", nonTorch, avail, actNt, rest, budget };
       const tag = (t) => `<span class="m-tag">${t}</span>`;
       const bRow = (name, val, t) =>
         `<tr><td style="text-align:left">${name}${t ? " " + tag(t) : ""}</td><td>${val}</td></tr>`;
       const rows = [
         bRow("NPU HBM", F.fmtGiB(m.hbm), m.hbmSrc),
-        bRow("× gpu_memory_utilization", "×" + F.fmtNum(util, 2), "日志配置"),
-        bRow("= vLLM 预算", F.fmtGiB(budget), "推算"),
+        bRow("× gpu_memory_utilization", "×" + F.fmtNum(util, 2), "日志"),
+        bRow("= vLLM 预算", F.fmtGiB(budget), "日志"),
         bRow("− 权重(每卡)", "−" + F.fmtGiB(m.weight), m.weightSrc),
       ];
       if (nonTorch !== null) {
-        rows.push(bRow("− non-torch", "−" + F.fmtGiB(nonTorch), "实测"));
-        rows.push(bRow("− 峰值激活", "−" + F.fmtGiB(actNt), "推算"));
+        rows.push(bRow("− non-torch", "−" + F.fmtGiB(nonTorch), "日志"));
+        rows.push(bRow("− 峰值激活", "−" + F.fmtGiB(actNt), "日志"));
       } else {
-        rows.push(bRow("− 峰值激活 + non-torch", "−" + F.fmtGiB(actNt), "推算"));
+        rows.push(bRow("− 峰值激活 + non-torch", "−" + F.fmtGiB(actNt), "日志"));
       }
       rows.push(bRow("= 可用 KV(每卡)", F.fmtGiB(m.avail) +
-        ` <span class="m-calc">(${F.fmtGiB(c.available_kv_gb)} 估算)</span>`, "实测"));
+        ` <span class="m-calc">(${F.fmtGiB(c.available_kv_gb)} 估算)</span>`, "日志"));
       if (tokens !== null) {
         rows.push(bRow("KV Cache Size", F.fmtTokens(tokens) +
-          ` <span class="m-calc">(${F.fmtTokens(c.kv_cache_size)} 估算)</span>`, "实测"));
+          ` <span class="m-calc">(${F.fmtTokens(c.kv_cache_size)} 估算)</span>`, "日志"));
       }
       html = donutHtmlMeasured(m) +
-        `<p class="hint">口径:服务化日志实测(vLLM 记账;PP 部署取首个上报 worker,权重取最大 rank);「推算」行由实测值反解,链路自洽。</p>` +
+        `<p class="hint">口径:服务化日志实测(vLLM 记账;PP 部署取首个上报 worker,权重取最大 rank)。</p>` +
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
         `<tbody>${rows.join("")}</tbody></table>`;
     } else {

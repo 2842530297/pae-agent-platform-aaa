@@ -309,6 +309,7 @@
     }
     state.result = result;
     state.error = error;
+    updatePrefillHint();   // 在 result 之后(设备推断注取 result.npu_hbm_gb 名义值)
     KVC.deployConfig.render(input);   // 错误时也展示(记录本次尝试的配置)
     if (error) {
       el("error-bar").hidden = false;
@@ -332,26 +333,35 @@
     if (state.prefillMiss) {
       node.hidden = false;
       node.classList.add("warn");
-      node.textContent = "⚠ 预填模型「" + state.prefillMiss + "」未命中内置库," +
+      node.innerHTML = "⚠ 预填模型「" + F.escapeHtml(String(state.prefillMiss)) + "」未命中内置库," +
         "模型/量化/设备保持当前选择;可手动选择模型,或在下方粘贴该模型 config.json";
-    } else {
-      const log = state.servicelog;
-      const prof = state.profiling;
-      const modelId = (log && log.modelId) || (prof && prof.modelId);
-      if (!modelId) { node.hidden = true; return; }
+      return;
+    }
+    const log = state.servicelog;
+    const prof = state.profiling;
+    const chip = (cls, text) => `<span class="src-chip ${cls}">${F.escapeHtml(text)}</span>`;
+    if (!log && !prof) {
+      // 未挂载任何数据源:给出提示(参数为模型参考默认值)
       node.hidden = false;
       node.classList.remove("warn");
-      let src;
-      if (log && prof) src = "挂载数据+服务化日志";
-      else if (log) src = "服务化日志";
-      else src = "挂载数据";
-      let text = "已按" + src + "预填(" + modelId + ")";
-      if (state.deviceInferred) {
-        text += ";设备按日志 HBM " + state.deviceInferred.hbm + " GiB 推断为 " +
-          state.deviceInferred.device + (state.deviceInferred.device === "A2" ? "(若为 A3 双 die 请手动切换)" : "");
-      }
-      node.textContent = text;
+      node.innerHTML = chip("def", "模型参考默认") +
+        `<span class="src-note">未挂载服务化日志 / Profiling,以下参数为所选模型的参考部署默认值</span>`;
+      return;
     }
+    const chips = [];
+    if (log) chips.push(chip("log", "服务化日志"));
+    if (prof) chips.push(chip("prof", "Profiling"));
+    let html = `<span class="src-label">数据来源</span>${chips.join("")}`;
+    if (state.deviceInferred) {
+      // HBM 名义值(设备表,如 A2=64)与日志设备可见显存(60.96)是两个口径;第二行展示
+      const nominal = (state.result && state.result.npu_hbm_gb)
+        || KVC.DATA.memoryDefaults.npu_hbm_gb;
+      html += `<span class="src-note">设备 HBM ${nominal} GiB,推断为 ` +
+        state.deviceInferred.device + (state.deviceInferred.device === "A2" ? "(若为 A3 双 die 请手动切换)" : "") + `</span>`;
+    }
+    node.hidden = false;
+    node.classList.remove("warn");
+    node.innerHTML = html;
   }
 
   function updateDerived() {
@@ -493,6 +503,9 @@
       modelId: data.modelId || data.model || null,
       dp: data.dp, tp: data.tp, pp: data.pp, ep: data.ep,
       source: "profiling",
+      // 挂载名(壳把数据组/目录名放 source/label;区分 'profiling'/'refresh' 等控制值)
+      name: data.name || (data.source && data.source !== "profiling" && data.source !== "refresh"
+        ? String(data.source) : null),
       pp_layer_partition: data.pp_layer_partition,
       layers: data.layers,
       form: data.form,

@@ -8,6 +8,7 @@ test/
   verify_api.py                 FastAPI 代理契约 + 访问量落盘
   verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /query /skills）
   verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
+  verify_web_fetch_url.py       web_fetch URL 校验（SSRF / allowlist，无网络）
   query/
     core.js                     查询总线 register / get / list（含 profiling.js 不得覆盖总线）
     group.js                    数据组 CRUD、切组隔离、旧挂载迁移
@@ -37,6 +38,7 @@ node test/vllm-scheduler/engine.js
 PYTHONPATH=. python3 test/verify_api.py
 PYTHONPATH=. python3 test/verify_frontend.py
 PYTHONPATH=. python3 test/verify_static_cache.py
+PYTHONPATH=. python3 test/verify_web_fetch_url.py
 ```
 
 或一次性：

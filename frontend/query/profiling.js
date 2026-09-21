@@ -16,7 +16,10 @@
   try {
     if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
       var bus = window.parent.PA && window.parent.PA.query;
-      if (bus && typeof bus.register === 'function') bus.register('profiling', api);
+      // 壳上 host 已经 register 并 bind 了当前数据集；iframe 再注册会换成未打开数据的副本，chunk 查询变空。
+      if (bus && typeof bus.register === 'function' && !(typeof bus.has === 'function' && bus.has('profiling'))) {
+        bus.register('profiling', api);
+      }
     }
   } catch (e) { /* 独立打开或宿主尚未加载 */ }
 })(typeof globalThis !== 'undefined' ? globalThis
@@ -37,8 +40,15 @@ function () {
     { key: 'SWA', label: 'SWA 注意' },
     { key: 'C4A', label: 'C4A 注意' },
     { key: 'C128A', label: 'C128A 注意' },
+    { key: 'Dense', label: 'Dense 层' },
+    { key: 'DSA', label: 'DSA 注意' },
+    { key: 'SFA', label: 'SFA 注意' },
+    { key: 'LA', label: 'LA 线性注意' },
+    { key: 'FA', label: 'FA 全注意' },
+    { key: 'SA', label: 'SA 稀疏注意' },
     { key: 'attn?', label: '注意(未知)' },
     { key: 'MoE', label: 'MoE 阶段' },
+    { key: 'FFN', label: 'FFN 阶段' },
     { key: 'gap', label: '窗间/未归属' },
     { key: 'pre', label: '前处理' },
     { key: 'post', label: '后处理' }
@@ -101,8 +111,7 @@ function () {
       if (!(mu[key] > 0)) return;
       var def = null;
       for (var i = 0; i < MOD_DEFS.length; i++) if (MOD_DEFS[i].key === key) { def = MOD_DEFS[i]; break; }
-      if (!def) return;
-      out.push({ key: key, label: def.label, us: mu[key], dur: us(mu[key]), n: (mn && mn[key]) || 0 });
+      out.push({ key: key, label: def ? def.label : key, us: mu[key], dur: us(mu[key]), n: (mn && mn[key]) || 0 });
     });
     out.sort(function (a, b) { return b.us - a.us; });
     var total = 0;
@@ -138,14 +147,175 @@ function () {
     };
   }
 
+  function datasetApi() {
+    return nodeMod('dataset.js') || (g.PA && g.PA.dataset);
+  }
+  function segGet(segs, key) {
+    if (!segs || key == null) return null;
+    return typeof segs.get === 'function' ? segs.get(key) : segs[key];
+  }
+  function modelPassIdx(seg) {
+    var out = [];
+    if (!seg || !seg.passes) return out;
+    for (var i = 0; i < seg.passes.length; i++) {
+      if (seg.passes[i] && !seg.passes[i].sampling) out.push(i);
+    }
+    return out;
+  }
+  function layerType(model, j) {
+    if (model && model._expanded && model._expanded[j]) return model._expanded[j].type;
+    return null;
+  }
+  function isFfnHalf(w) {
+    return !!(w && w.kind === 'moe' && w.ffn && !w.moe);
+  }
+  function windowKey(model, gj, w, order) {
+    if (w && w.kind === 'moe') return isFfnHalf(w) ? 'FFN' : 'MoE';
+    var ty = layerType(model, gj);
+    if (w && w.kind === 'attn') return ty || 'attn?';
+    if (!w || !model) return 'attn?';
+    return ty ? (order === 1 ? 'MoE' : ty) : 'attn?';
+  }
+  function busyOn(seg, wins) {
+    var per = [], i;
+    var csv = csvApi();
+    for (i = 0; i < wins.length; i++) per.push(0);
+    if (!seg || !seg.rows || seg.rows.length < 2 || !wins.length || !seg.map || !csv) return per;
+    var map = seg.map, minStart = seg.minStart || 0, n = wins.length, idx = 0;
+    for (i = 1; i < seg.rows.length; i++) {
+      var row = seg.rows[i];
+      if (!row || typeof map.get !== 'function') continue;
+      var v = csv.num(map.get(row, 'start'));
+      if (v === null) continue;
+      var s = v - minStart;
+      var dur = csv.num(map.get(row, 'dur'));
+      if (dur === null || dur <= 0) continue;
+      while (idx > 0 && idx < n && s < wins[idx].s) idx--;
+      while (idx < n && s >= wins[idx].e) idx++;
+      if (idx < n && s >= wins[idx].s) per[idx] += dur;
+    }
+    return per;
+  }
+  function addBucket(mu, mn, key, dur, cnt) {
+    if (!(dur > 0)) return;
+    if (!(key in mu)) { mu[key] = 0; mn[key] = 0; }
+    mu[key] += dur;
+    mn[key] += cnt;
+  }
+  /** 壳上 bind 不带 ui.js 画像时，用已解析 seg 自己汇总各 chunk 模块。 */
+  function deriveProfile(st) {
+    var D = datasetApi();
+    var rec = st && st.rec;
+    if (!D || !rec || !st.segs) return null;
+    var model = rec.model;
+    var modUs = {}, modN = {};
+    var chunks = [];
+    function scan(seg, passIdx, gBase, cMod, cN) {
+      if (!seg || !seg.passes || !seg.passes[passIdx] || !seg.windows) return false;
+      var ws = D.modelWindowsOfPass(seg, seg.passes[passIdx]);
+      if (!ws.length) return false;
+      var packed = D.unitsOfWindows(ws);
+      var units = packed.units || [];
+      var wl = [], gl = [], ol = [];
+      units.forEach(function (u, j) {
+        var gj = gBase + j;
+        wl.push(u.w0); gl.push(gj); ol.push(0);
+        if (u.w1) { wl.push(u.w1); gl.push(gj); ol.push(1); }
+      });
+      var per = busyOn(seg, wl);
+      var any = false;
+      for (var i = 0; i < wl.length; i++) {
+        if (!(per[i] > 0)) continue;
+        any = true;
+        var key = windowKey(model, gl[i], wl[i], ol[i]);
+        addBucket(modUs, modN, key, per[i], 1);
+        if (cMod) addBucket(cMod, cN, key, per[i], 1);
+      }
+      return any;
+    }
+    if (rec.form !== 'run') {
+      var rk = rec.ranks && rec.ranks[0] && rec.ranks[0].key;
+      var seg = segGet(st.segs, rk);
+      var mpis = modelPassIdx(seg);
+      var gBase = (rec.ppPrefix && rec.ppPrefix.tail && rec.ppPrefix.total && rec.ppPrefix.layers)
+        ? (rec.ppPrefix.total - rec.ppPrefix.layers + 1) : 1;
+      for (var ci = 0; ci < mpis.length; ci++) {
+        var cMod = {}, cN = {};
+        if (!scan(seg, mpis[ci], gBase, cMod, cN)) continue;
+        var ph = (seg.passes[mpis[ci]] || {}).phase || null;
+        chunks.push({ k: ci + 1, phase: ph, modUs: cMod, modN: cN });
+      }
+    } else {
+      var stSets = [];
+      (rec.stages || []).forEach(function (stage) {
+        if (!stage.repKey || !stage.layerRange || stage.layerRange[0] <= 0) return;
+        var sg = segGet(st.segs, stage.repKey);
+        var mpis = modelPassIdx(sg);
+        if (!sg || !mpis.length) return;
+        stSets.push({ stage: stage, sg: sg, mpis: mpis });
+      });
+      var kMax = 0;
+      stSets.forEach(function (sc) { if (sc.mpis.length > kMax) kMax = sc.mpis.length; });
+      for (var ck = 1; ck <= kMax; ck++) {
+        var cMod = {}, cN = {}, ph1 = null, any = false;
+        stSets.forEach(function (sc) {
+          if (ck > sc.mpis.length) return;
+          if (scan(sc.sg, sc.mpis[ck - 1], sc.stage.layerRange[0], cMod, cN)) any = true;
+          if (!ph1) ph1 = (sc.sg.passes[sc.mpis[ck - 1]] || {}).phase || null;
+        });
+        if (any) chunks.push({ k: ck, phase: ph1, modUs: cMod, modN: cN });
+      }
+    }
+    if (!chunks.length && !Object.keys(modUs).length) return null;
+    return { whole: rec.form !== 'run', modUs: modUs, modN: modN, chunks: chunks };
+  }
+  function profileOf(st) {
+    var p = st && st.profile;
+    if (p && (p.modUs || (p.chunks && p.chunks.length))) return p;
+    return deriveProfile(st) || p || null;
+  }
+  function timingItemsFromSegs(st) {
+    var rec = st && st.rec;
+    if (!rec || !st.segs) return [];
+    var items = [];
+    if (rec.form !== 'run') {
+      var rk = rec.ranks && rec.ranks[0] && rec.ranks[0].key;
+      var seg = segGet(st.segs, rk);
+      modelPassIdx(seg).forEach(function (pi, i) {
+        var p = seg.passes[pi];
+        items.push({ k: i + 1, phase: p.phase || null, us: p.d > 0 ? p.d : null });
+      });
+      return items;
+    }
+    var stage = null;
+    (rec.stages || []).some(function (s) {
+      if (s && s.repKey) { stage = s; return true; }
+      return false;
+    });
+    if (!stage) return [];
+    var seg = segGet(st.segs, stage.repKey);
+    var idxs = modelPassIdx(seg);
+    var phases = stage.passPhases || [];
+    var n = Math.max(idxs.length, phases.length);
+    for (var k = 0; k < n; k++) {
+      var p = idxs[k] != null && seg ? seg.passes[idxs[k]] : null;
+      items.push({
+        k: k + 1,
+        phase: (p && p.phase) || phases[k] || null,
+        us: p && p.d > 0 ? p.d : null
+      });
+    }
+    return items;
+  }
+
   /** Prefill/Decode chunk 耗时（负载分析相位）。混部 Prefill 标签可能含 decode 算子。 */
   function get_phase_timings(args, stIn) {
     var st = stateOf(stIn);
     var miss = needRec(st);
     if (miss) return miss;
     var rec = st.rec;
-    var items = [];
-    if (rec.passes && rec.passes.length) {
+    var items = timingItemsFromSegs(st);
+    if (!items.length && rec.passes && rec.passes.length) {
       rec.passes.forEach(function (p) {
         if (p.sampling) return;
         items.push({ k: p.k, phase: p.phase || null, us: p.d > 0 ? p.d : null });
@@ -226,7 +396,7 @@ function () {
     var st = stateOf(stIn);
     var miss = needRec(st);
     if (miss) return miss;
-    var p = st.profile;
+    var p = profileOf(st);
     if (!p) return { error: '模块汇总尚未就绪（算子明细仍在解析或该数据集无分层结构）。' };
     var chunkK = args.chunkK != null ? +args.chunkK : null;
     if (chunkK && p.chunks) {
@@ -385,7 +555,7 @@ function () {
     var st = stateOf(stIn);
     var miss = needRec(st);
     if (miss) return miss;
-    var p = st.profile;
+    var p = profileOf(st);
     if (!p || !p.chunks || p.chunks.length < 2) {
       return { error: '当前数据集没有可比较的多个 chunk。' };
     }

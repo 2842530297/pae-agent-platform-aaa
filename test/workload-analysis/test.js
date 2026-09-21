@@ -2944,7 +2944,7 @@ sec('query: overview / hot_ops / compare_chunks', function () {
   eq(ov.form, 'run', 'overview form');
   eq(ov.model, 'DeepSeek-V4-Flash', 'overview model');
   eq(ov.chunks, 3, 'overview chunks');
-  ok(ov.phases && ov.phases.nPrefill === 0 && ov.phases.nDecode === 0, 'fixture chunks 无相位 → phases 计数 0');
+  ok(ov.phases && ov.phases.nPrefill === 3 && ov.phases.nDecode === 0, 'seg 上 3 个模型 chunk 记为 Prefill');
   var timed = query.get_phase_timings({}, {
     rec: {
       form: 'whole', name: 'ph',
@@ -2975,6 +2975,14 @@ sec('query: overview / hot_ops / compare_chunks', function () {
   var mb = query.get_module_breakdown({ chunkK: 2 }, st);
   eq(mb.chunkK, 2, 'module chunk 2');
   ok(mb.items && mb.items[0] && mb.items[0].key === 'MoE', 'chunk2 MoE 最高');
+  var bare = {
+    rec: rec, segs: segs, sem: SEM,
+    sel: { rk: 'pp0r0', kind: 'file' },
+    label: 'file'
+  };
+  var mbBare = query.get_module_breakdown({ chunkK: 1 }, bare);
+  ok(!mbBare.error, '无画像时仍能从 seg 汇总 chunk');
+  ok(mbBare.items && mbBare.items.length >= 1, 'chunk 1 模块非空');
   var cmp = query.compare_chunks({ a: 1, b: 2 }, st);
   eq(cmp.a, 1, 'compare a');
   eq(cmp.b, 2, 'compare b');

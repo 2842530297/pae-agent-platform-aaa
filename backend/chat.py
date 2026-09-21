@@ -37,7 +37,8 @@ def _validate(body: dict) -> None:
 
 
 @router.get("/profiling-openai/status")
-def chat_status(_: str = Depends(require_session)):
+def chat_status():
+    # 仅报告是否已配网关，不含密钥；不要求会话，避免助手探测时被 401 误判成「未配置」。
     return {"ok": True, "configured": _configured(), "model": settings.openai_model if _configured() else ""}
 
 

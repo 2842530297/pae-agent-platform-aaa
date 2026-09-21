@@ -31,9 +31,10 @@ def main():
         h = client.get("/api/v1/health")
         assert h.status_code == 200 and h.json()["ok"], h.text
 
-        assert client.get("/api/v1/profiling-openai/status").status_code == 401
-        st = client.get("/api/v1/profiling-openai/status", headers=S1)
+        st = client.get("/api/v1/profiling-openai/status")
         assert st.status_code == 200 and st.json()["configured"] is False, st.text
+        st2 = client.get("/api/v1/profiling-openai/status", headers=S1)
+        assert st2.status_code == 200 and st2.json()["configured"] is False, st2.text
 
         no_cfg = client.post(
             "/api/v1/profiling-openai/chat/completions",

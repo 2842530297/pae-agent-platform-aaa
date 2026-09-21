@@ -34,7 +34,30 @@ let catalog = [];
 const activeSkills = {};
 
 function sid() {
-  return (window.paeReadSid && window.paeReadSid()) || '';
+  if (window.paeReadSid) {
+    try {
+      const s = window.paeReadSid();
+      if (s) return s;
+    } catch (e) { /* fall through */ }
+  }
+  try {
+    let s = sessionStorage.getItem('paeSid') || window.__paeSid || '';
+    if (!/^[a-f0-9]{32}$/.test(s)) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      s = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      sessionStorage.setItem('paeSid', s);
+    }
+    window.__paeSid = s;
+    return s;
+  } catch (e) {
+    if (!window.__paeSid || !/^[a-f0-9]{32}$/.test(window.__paeSid)) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      window.__paeSid = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return window.__paeSid;
+  }
 }
 
 let chatHistory = [];
@@ -837,11 +860,22 @@ function mount() {
 
   async function checkCfg() {
     try {
-      const r = await fetch('/api/v1/profiling-openai/status', {
-        headers: { 'X-PAE-Session': sid() },
-      });
+      const headers = { 'X-PAE-Session': sid() };
+      let r = await fetch('/api/v1/profiling-openai/status', { headers });
+      if (r.status === 401) {
+        r = await fetch('/api/v1/profiling-openai/status', { headers: { 'X-PAE-Session': sid() } });
+      }
       const d = await r.json();
-      configured = !!(r.ok && d.configured);
+      if (r.ok) {
+        configured = !!d.configured;
+      } else if (r.status === 401) {
+        configured = null;
+        hint.textContent = '会话未就绪，请刷新页面后再试对话。';
+        syncInput();
+        return;
+      } else {
+        configured = false;
+      }
     } catch (e) {
       configured = false;
     }

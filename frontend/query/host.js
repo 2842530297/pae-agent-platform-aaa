@@ -460,7 +460,7 @@
       if (!ls || !ls.length) {
         var empty = document.createElement('p');
         empty.className = 'home-mount-empty';
-        empty.textContent = '本组尚未挂载 Profiling。选择本机昇腾 Profiling 输出目录。';
+        empty.textContent = '本组尚未挂载 Profiling。选含 ASCEND_PROFILER_OUTPUT 的整模型目录；多卡时选含多个 dp*_pp*_tp*_…_rank*_…_ascend_pt 子目录的那一层。';
         box.appendChild(empty);
         return;
       }

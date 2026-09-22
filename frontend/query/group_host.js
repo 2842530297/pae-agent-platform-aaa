@@ -5,10 +5,22 @@
   root.__paeGroupHost = true;
 
   var SOURCES = [
-    { id: 'profiling', label: 'Profiling 目录', hint: '本机昇腾 Profiling 输出目录', file: false },
-    { id: 'log', label: '服务化日志', hint: '启动日志（.log / .txt）', file: 'fileSchedLog' },
-    { id: 'plot', label: '请求分布图', hint: 'aisbench 导出的 Plotly HTML', file: 'fileSchedPlot' },
-    { id: 'stats', label: '实测结果', hint: 'aisbench 实测（.log / .md / .txt）', file: 'fileSchedStats' }
+    {
+      id: 'profiling', label: 'Profiling 目录', file: false,
+      hint: '选含 ASCEND_PROFILER_OUTPUT 的整模型目录；多卡时选含多个 dp*_pp*_tp*_…_rank*_…_ascend_pt 子目录的那一层（不要选更上一层无关父目录，也不要选进 ASCEND_PROFILER_OUTPUT 里面）。'
+    },
+    {
+      id: 'log', label: '服务化日志', file: 'fileSchedLog',
+      hint: 'vLLM / vLLM-Ascend 启动完整日志（.log / .txt，需含 max_num_batched_tokens 等行）。PD 分离时在形态切换后分别挂 P/D 节点日志。'
+    },
+    {
+      id: 'plot', label: '请求分布图', file: 'fileSchedPlot',
+      hint: 'aisbench 导出的 Plotly HTML（.html / .htm）。截图或图片无法解析。'
+    },
+    {
+      id: 'stats', label: '实测结果', file: 'fileSchedStats',
+      hint: 'aisbench 打屏 / 汇总文本（.log / .md / .txt）。不要用图片。'
+    }
   ];
   var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
   var modalOnClose = null;

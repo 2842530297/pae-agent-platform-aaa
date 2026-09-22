@@ -120,7 +120,7 @@
             <div class="home-dz" id="dropSchedLog">
               <button type="button" class="dzClear" id="clearSchedLog" hidden title="清除已挂载的服务化日志">✕ 清除</button>
               <b>服务化日志</b>
-              <div class="hint">拖放或点击 · PD混部启动日志（.log / .txt）</div>
+              <div class="hint">拖放或点击 · vLLM / vLLM-Ascend 启动完整日志（.log / .txt，需含 max_num_batched_tokens 等行）</div>
               <div class="dzFile" id="dzFileSchedLog" hidden></div>
             </div>
             <input type="file" id="fileSchedLog" hidden>
@@ -129,14 +129,14 @@
             <div class="home-dz" id="dropSchedLogP">
               <button type="button" class="dzClear" id="clearSchedLogP" hidden title="清除已挂载的 P 节点日志">✕ 清除</button>
               <b>P 节点日志</b>
-              <div class="hint">拖放或点击 · Prefill 节点启动日志</div>
+              <div class="hint">拖放或点击 · Prefill 节点启动完整日志（.log / .txt）</div>
               <div class="dzFile" id="dzFileSchedLogP" hidden></div>
             </div>
             <input type="file" id="fileSchedLogP" hidden>
             <div class="home-dz" id="dropSchedLogD">
               <button type="button" class="dzClear" id="clearSchedLogD" hidden title="清除已挂载的 D 节点日志">✕ 清除</button>
               <b>D 节点日志</b>
-              <div class="hint">拖放或点击 · Decode 节点启动日志</div>
+              <div class="hint">拖放或点击 · Decode 节点启动完整日志（.log / .txt）</div>
               <div class="dzFile" id="dzFileSchedLogD" hidden></div>
             </div>
             <input type="file" id="fileSchedLogD" hidden>
@@ -144,14 +144,14 @@
           <div class="home-dz" id="dropSchedPlot">
             <button type="button" class="dzClear" id="clearSchedPlot" hidden title="清除已挂载的请求分布图">✕ 清除</button>
             <b>请求分布图</b>
-            <div class="hint">拖放或点击 · aisbench 请求分布图（.html）</div>
+            <div class="hint">拖放或点击 · aisbench 导出的 Plotly HTML（不是截图）</div>
             <div class="dzFile" id="dzFileSchedPlot" hidden></div>
           </div>
           <input type="file" id="fileSchedPlot" hidden accept=".html,.htm">
           <div class="home-dz" id="dropSchedStats">
             <button type="button" class="dzClear" id="clearSchedStats" hidden title="清除已挂载的实测结果">✕ 清除</button>
             <b>实测结果</b>
-            <div class="hint">拖放或点击 · aisbench 实测结果（.log / .md / .txt）</div>
+            <div class="hint">拖放或点击 · aisbench 打屏 / 汇总文本（.log / .md / .txt），不要用图片</div>
             <div class="dzFile" id="dzFileSchedStats" hidden></div>
           </div>
           <input type="file" id="fileSchedStats" hidden accept=".txt,.log,.md,.markdown,.csv">

@@ -309,7 +309,7 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
   position:absolute; inset:0; background:rgba(15,23,42,.45);
 }
 .home-modal-box {
-  position:relative; z-index:1; width:min(420px, 100%);
+  position:relative; z-index:1; width:min(640px, 100%);
   background:var(--bg1); color:var(--fg); border:1px solid var(--bd);
   border-radius:16px; padding:18px 18px 16px;
   box-shadow:0 16px 48px rgba(15,23,42,.24);
@@ -333,8 +333,11 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
 }
 .home-modal-choice button:hover { border-color:var(--acc); }
 .home-modal-choice button:disabled { opacity:.5; cursor:not-allowed; }
-.home-modal-choice b { display:block; font-size:13.5px; color:var(--heading); }
-.home-modal-choice span { display:block; margin-top:2px; font-size:12px; color:var(--fg3); line-height:1.45; }
+.home-modal-choice b { display:block; font-size:16px; font-weight:700; color:var(--heading); line-height:1.3; }
+.home-modal-choice span {
+  display:block; margin-top:6px; font-size:11px; font-weight:400;
+  color:var(--fg3); line-height:1.55;
+}
 .home-modal-actions {
   display:flex; justify-content:flex-end; gap:8px; margin-top:14px;
 }
@@ -559,9 +562,11 @@ html.pae-theme-dark .home-mount-row.is-on { background:rgba(77,163,255,.08); }
   background:var(--bg0); transition:border-color .15s, background .15s;
 }
 .home-dz:hover, .home-dz.over { border-color:var(--acc); background:var(--bg2); }
-.home-dz b { display:block; color:var(--heading); font-size:13px; font-weight:700; }
-.home-dz .hint { font-size:12px; color:var(--fg3); margin-top:3px; line-height:1.45; }
-.home-dz .dzFile { margin-top:6px; font-size:12px; font-weight:600; color:var(--ok); }
+.home-dz b { display:block; color:var(--heading); font-size:16px; font-weight:700; line-height:1.3; }
+.home-dz .hint { font-size:11px; font-weight:400; color:var(--fg3); margin-top:4px; line-height:1.55; }
+.home-dz .dzFile {
+  margin-top:8px; font-size:13px; font-weight:600; font-family:var(--mono); color:var(--ok);
+}
 .home-dz .dzClear {
   position:absolute; top:8px; right:8px; border:1px solid var(--bd);
   background:var(--bg1); color:var(--fg2); border-radius:6px; font-size:11px;
@@ -871,6 +876,25 @@ html.nav-collapsed #pae-html > #pae-shell {
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md td,
 .gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md span {
   color: var(--fg) !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-modal-choice b,
+.gradio-container .prose #pae-html #pae-shell .home-dz b {
+  color: var(--heading) !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-modal-choice span,
+.gradio-container .prose #pae-html #pae-shell .home-dz .hint,
+.gradio-container .prose #pae-html #pae-shell .home-mount-empty {
+  color: var(--fg3) !important;
+  font-size: 11px !important;
+  font-weight: 400 !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-dz .dzFile {
+  color: var(--ok) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  font-family: var(--mono) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .pae-chat-form textarea:placeholder-shown {
   color: var(--placeholder) !important;

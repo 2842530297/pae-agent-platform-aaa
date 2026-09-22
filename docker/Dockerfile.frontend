@@ -18,9 +18,7 @@ RUN pip install --no-cache-dir -r /app/frontend/requirements.txt
 COPY frontend /app/frontend
 COPY --from=agentbuild /src/dist/agent.bundle.js /app/frontend/agent/dist/agent.bundle.js
 COPY --from=agentbuild /src/dist/agent.bundle.js /opt/pae/agent.bundle.js
-COPY docker/frontend-entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
 
 EXPOSE 3000
-ENTRYPOINT ["/entrypoint.sh"]
+ENTRYPOINT ["sh", "-c", "if [ ! -s /app/frontend/agent/dist/agent.bundle.js ]; then mkdir -p /app/frontend/agent/dist && cp /opt/pae/agent.bundle.js /app/frontend/agent/dist/agent.bundle.js; fi; exec \"$@\"", "--"]
 CMD ["python", "frontend/app.py"]

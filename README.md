@@ -39,6 +39,33 @@ docker compose up -d --build
 - 意见收集展示：`http://<服务器IP>:3000/api/v1/feedback`
 - 意见收集 JSON：`http://<服务器IP>:3000/api/v1/feedback/summary`
 
+### Windows 本地
+
+用 Docker Desktop，在 PowerShell 里执行。助手包由前端镜像里的 `npm ci && npm run build` 生成，不用先在本机打包。本机 3000、8000 往往已被占用，所以叠一份 `docker-compose.windows.yml`：页面映射到 **13000**，后端映射到 **18000**。容器内部仍监听 3000 和 8000，Linux 上的 `docker compose up` 不受影响。
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d --build
+```
+
+- 界面：`http://127.0.0.1:13000`
+- 对话代理健康检查：`http://127.0.0.1:18000/api/v1/health`
+- 访问量与意见收集：把上一节地址里的端口换成 `13000`
+
+`./frontend` 会挂进容器。目录里没有 `frontend/agent/dist/agent.bundle.js` 时，镜像启动时用构建好的包补上。
+
+Docker Hub 拉基础镜像失败（`registry-1.docker.io` 返回 EOF）时，先从镜像站拉取并打成 Dockerfile 里的名字，再执行上面的 compose：
+
+```powershell
+docker pull docker.m.daocloud.io/library/node:18-bookworm-slim
+docker tag docker.m.daocloud.io/library/node:18-bookworm-slim node:18-bookworm-slim
+docker pull docker.m.daocloud.io/library/python:3.12-slim
+docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
+```
+
+构建时 BuildKit 仍会按 Dockerfile 里的 `node:18-bookworm-slim`、`python:3.12-slim` 访问 Docker Hub。这次请求若再失败，本地 tag 不会被用上，需要等 Hub 恢复后再构建。
+
+对话要在环境变量或项目根 `.env` 里配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面可以看图。
+
 ## 使用
 
 1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真**

@@ -12,20 +12,6 @@
 
 ## 启动
 
-本机开发（需 Python 3.12）：
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r backend/requirements.txt -r frontend/requirements.txt
-
-# 终端 1 — 对话代理（密钥只放这里）
-PYTHONPATH=. uvicorn backend.main:app --host 0.0.0.0 --port 8000
-
-# 终端 2 — Gradio 壳（页面与原先相同）
-PYTHONPATH=. API_BASE_URL=http://127.0.0.1:8000 python frontend/app.py
-```
-
 Docker：
 
 ```bash

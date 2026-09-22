@@ -222,7 +222,7 @@ skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试
 ```
 
-改 `frontend/agent/src` 后必须 `cd frontend/agent && npm run build`。测试入口见 [../test/README.md](../test/README.md)。
+`frontend/agent/dist/agent.bundle.js` 不进 git，由前端镜像在构建时 `npm ci && npm run build` 生成。本机 `docker-compose` 挂载了 `./frontend`，改 `frontend/agent/src` 后在该目录执行 `npm ci && npm run build`，挂载目录里才会换成新包。测试入口见 [../test/README.md](../test/README.md)。
 
 ## 约束
 

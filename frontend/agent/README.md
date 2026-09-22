@@ -4,9 +4,13 @@
 
 ## 构建
 
+`dist/agent.bundle.js` 不进 git。依赖以 `package-lock.json` 为准，安装用 `npm ci`。
+
+前端镜像在构建时执行 `npm ci && npm run build`。`docker-compose` 会把 `./frontend` 挂进容器；挂载目录里没有这份包时，启动脚本用镜像里打好的补上。本机改了 `src/` 之后，在挂载生效的环境里执行：
+
 ```bash
 cd frontend/agent
-npm install
+npm ci
 npm run build
 ```
 

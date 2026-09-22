@@ -10,4 +10,5 @@ tests/fixtures
 *.db
 *.db-wal
 *.db-shm
+frontend/agent/node_modules
 性能Agent(1).tar

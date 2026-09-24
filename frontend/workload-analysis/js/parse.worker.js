@@ -55,7 +55,7 @@ function slimSeg(seg) {
                specPostS: w.specPostS != null ? w.specPostS : null,
                specPostE: w.specPostE != null ? w.specPostE : null,
                idx: !!w.idx, comp: !!w.comp, sa: !!w.sa,          // hc 层型证据
-               dsa: !!w.dsa, sfa: !!w.sfa,                       // GLM5.2 层型证据
+               dsa: !!w.dsa, sfa: !!w.sfa,                       // GLM5.2 / A5-Step 层型证据
                moeForm: w.moeForm || null };                       // hc/GLM MoE 实测形态
     }),
     passes: seg.passes.map(function (p) {

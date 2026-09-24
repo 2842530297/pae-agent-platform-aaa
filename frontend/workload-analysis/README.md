@@ -157,7 +157,8 @@ Name 子串包含；仅 hc 方案生效，旧工具链数据无证据时一切�
   下一主 chunk 起点 = `IndexAiCore_Index` 后的 `_compute_slot_mapping_kernel`（投机 FA+FFN
   不得并入下一 chunk）；
 - **前处理** = `IndexAiCore_Index` ~ 首个 `GemmaRmsNorm`（缺 Index 回退 Cast）；
-- **方案优先级**：HcPre/HcPost > **MiniMax（GemmaRmsNorm+AddRmsNormBias+SA 证据齐备）** >
+- **方案优先级**：HcPre/HcPost > **A5-Step（fused_add_rms_norm_cast + rope/SFA 证据）** >
+  **MiniMax（GemmaRmsNorm+AddRmsNormBias+SA 证据齐备）** >
   Qwen（GemmaRmsNorm+AddRmsNormBias 齐备）> GLM ——
   两代 Gemma 工具链同用 GemmaRmsNorm/AddRmsNormBias，MiniMax 以 SA 证据算子
   （split_qkv_rmsnorm_rope / MsaIndexScore / SparseAttentionScore）区分；SA 证据缺 →
@@ -352,7 +353,18 @@ Recurrent×30，混合迭代归 Prefill）。
   60 格 > 48 层 → 架构图 2 行网格 `repeat(30,1fr)`。实测：decode（64k cc16 3s）29 主 chunk
   ×(3 FA + 57 SA 对 + tail + 3 MTP 投机) + 87 采样 chunk；prefill 128k PP2 = **28+32 非均分**
   （pp0 4 chunk × 28 层无采样头前缀段 / pp1 32 层 + 3 MTP 末段段）。
-- 每模型另有 `chain: 'hc' | 'glm' | 'qwen' | 'mm3'`（链族）——供**单卡 PP 前缀分片回退**门控：
+- 内置：`A5-Step`（**47 层 = 11×(DSA×3+SFA)+DSA×3**，块边界 `[0,44,47]`；
+  `{repeat:11, parts:[['DSA',3],['SFA',1]]}` + `{repeat:3, parts:[['DSA',1]]}`，
+  `chain:'step'`、`unitForm:'pair'`）。DSA 层 = 全注意（`FusedInferAttentionScore`）+
+  Dense FFN（`_swiglustep_kernel` + `MatMulV3` + `hcom_allReduce`）；SFA 层 =
+  稀疏注意（`_indexer_qkz_kv_norm_rope_kernel` / `_csa_prefill_*` / `_sparse_attn_prefill_kernel`）
+  + MoE（`MoeGatingTopK` / `GroupedMatmul` / `MoeInitRoutingV3` / `MoeFinalizeRouting` +
+  `hcom_reduceScatter`）。层窗来自 **step 模块链**：首层 Q 的 `RmsNorm` 起链，其后模块界 =
+  `_fused_add_rms_norm_cast_kernel`（层 2 起 Q-norm 与进入 FFN/MoE 共用，严格交替
+  注意/后半）。前处理 = 连续 `_compute_slot_mapping_kernel` ~ 首个 `RmsNorm`；后处理 =
+  第 47 层结束后至下一 `slot_mapping`（同一 chunk）。`typeHints.DSA/SFA/FFN/MoE` 作
+  模型专属条带配色。UI：架构注记「11×(DSA×3+SFA)+DSA×3 · DSA=注意+FFN，SFA=注意+MoE」。
+- 每模型另有 `chain: 'hc' | 'glm' | 'qwen' | 'mm3' | 'step'`（链族）——供**单卡 PP 前缀分片回退**门控：
   回退只尝试与本卡解析出的链方案同族的候选模型（见 §2 whole 口径），层数碰撞时不出跨族
   误报；改模型名（如 GLM5.1 → GLM5.2）也只需改 `id` 一处（缓存记录打开时按 id 重链）。
 - 新模型：复制条目改 `id/layers/blocks`（repeat 结构，注意交替收尾层需与真实层序一致），
@@ -646,6 +658,7 @@ probe.js / probe-report.*   阶段 0 样本校准
 | B30 | Prefill 投机粘连：Index+slot 出现在 MTP 之前时保持 afterMain，投机标 spec 后再硬断下一主 chunk（78+3≠81）；Qwen3.5-27B 的 `split_qkv_rmsnorm_mrope` 不再命中 MiniMax SA（GDN 优先于 mm3），避免被切成约 61 层未知。左树 Prefill/Decode 子项统一为 `Chunk k/n`。ENGINE_VER bump → 16 | test.js（GLM slotThenMtp 仍 78；Qwen mrope 仍 qwen/48）+ accept-smoke Chunk k/n 标签 |
 | B31 | Qwen3.5-35B：结构 10×(3×(GDN+MoE)+1×(GQA+MoE))=40 层；`_compute_slot_mapping_kernel` 单独即切下一 Prefill chunk 或 Decode；Decode 层窗数与 Prefill 同量级不得因耗时短被标采样；Prefill/Decode = 算子名（Chunk* 优先 / Recurrent*）+ 时长兜底（Decode 前处理+主模型+后处理明显短于 Prefill）；GQA = FusedInferAttentionScore（Prefill/Decode 同算子）。ENGINE_VER bump → 17 | test.js（35B 周期展开 / FIA 为 GQA / 无 Index 双 Prefill 各 40 层 / Prefill+短 Decode 相位与不当采样） |
 | B32 | Prefill/Decode 含主模型+投机推理：全 spec 的 MTP 并入上一主 chunk，左树挂在所属 Chunk 下（不再与 Prefill 平级「投机推理」组）；切界仍是 `_compute_slot_mapping_kernel`。Decode 另按 Input Shapes 第一维小（≤16 或同文件大/小维差 ≥8×）判定，三族共用；时长兜底仍覆盖含投机后的 Prefill ≫ Decode。ENGINE_VER bump → 18 | test.js（GLM/Qwen/DeepSeek MTP 并入主 chunk；形状首维 Prefill/Decode）+ accept-smoke 树标签仍见 MTP 步、DSV 1 个主 chunk |
+| B33 | A5-Step 结构识别（47 层全对窗）：`11×(DSA×3+SFA)+DSA×3` = DSA×36+SFA×11；step 模块链（首层 `RmsNorm` + `_fused_add_rms_norm_cast_kernel` 交替注意/FFN·MoE）优先于 MiniMax/Qwen/GLM；DSA = `FusedInferAttentionScore`+Dense FFN，SFA = `sparse_attn_prefill`/indexer+MoE；前处理 = 连续 `slot_mapping` ~ 首个 RmsNorm；后处理 = 末层至下一 slot_mapping；链族门控 `chain:'step'`；周期不符拒配；PP 前缀 12 层（3 周期）分片推断。ENGINE_VER bump → 29 | test.js（模型库展开 / 谓词 / 整模型 exact+slot 前处理 / 双 chunk / 周期拒配 / PP12 分片 / slim） |
 | C1 | 重启秒开（缓存结构树）→ 懒解析算子 | 浏览器手动 |
 | C2 | A2 全流程、prof_0728 退化视图（noMarkers）不崩 | test.js real 数据 + 浏览器手动 |
 | C3 | 删除级联、配额提示 | store.js 单测 + 手动 |

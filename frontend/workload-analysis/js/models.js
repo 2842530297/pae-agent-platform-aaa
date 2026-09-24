@@ -29,7 +29,7 @@
    * typeHints 仅供「未知模型」时对层窗 body 内算子做类型灰字猜测，不参与结构断言 */
   var PA_MODELS = [
     /* chain：该模型的层窗来自哪条算子链（seg.scheme 同族词）——'hc'（HcPre/HcPost）
-     * / 'glm'（GLM 算子链）/ 'qwen'（GemmaRmsNorm 模块链）。PP 前缀分片匹配
+     * / 'glm'（GLM 算子链）/ 'qwen'（GemmaRmsNorm 模块链）/ 'mm3' / 'step'（A5-Step）。PP 前缀分片匹配
      * （dataset.ppPrefixMatch）按此门控：单卡分片层数撞别的族时不算命中
      * （如 20 层 GLM 分片 = ceil(78/4)，也落在 DeepSeek-Pro 的 ceil(61/3) 区间内）。
      * GLM5.1 与 GLM5.2 同 78 层同 glm 链：5.1 = 3 单窗+75 对窗，5.2 = 78 对窗
@@ -260,6 +260,31 @@
         SA: ['MsaIndexScore', 'SparseAttentionScore', 'split_qkv_rmsnorm_rope'],
         MoE: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Experts']
       }
+    },
+    /* A5-Step：47 层 = 11×(DSA×3 + SFA×1) + DSA×3。全对窗（unitForm:'pair'）。
+     *   DSA 层 = 全注意（FusedInferAttentionScore）+ Dense FFN（swiglustep + MatMulV3 + allReduce）；
+     *   SFA 层 = 稀疏注意（indexer/csa/sparse_attn_prefill）+ MoE（GatingTopK / GroupedMatmul /
+     *     MoeInitRouting / MoeFinalizeRouting + reduceScatter）。
+     * 层窗来自 step 链（首层 RmsNorm 起链，其后模块界 = _fused_add_rms_norm_cast_kernel
+     * 交替注意/FFN·MoE；见 SEMANTICS.markers.step）。前处理 = 连续
+     * _compute_slot_mapping_kernel ~ 首个 RmsNorm；后处理 = 第 47 层结束后至下一
+     * slot_mapping（同一 chunk）。链族门控 chain:'step'，与 GLM 的 DSA/SFA 周期互不干扰。 */
+    {
+      id: 'A5-Step',
+      chain: 'step',
+      layers: 47,
+      blocks: [
+        { repeat: 11, parts: [['DSA', 3], ['SFA', 1]] },
+        { repeat: 3,  parts: [['DSA', 1]] }
+      ],
+      unitForm: 'pair',
+      typeHints: {
+        DSA: ['FusedInferAttentionScore'],
+        SFA: ['sparse_attn_prefill', 'indexer_qkz', 'csa_prefill', 'indexer_logits'],
+        FFN: ['swiglustep', 'MatMulV3'],
+        MoE: ['MoeGatingTopK', 'MoeInitRoutingV3', 'GroupedMatmul', 'MoeTokenUnpermute',
+              'MoeFinalizeRouting', 'DynamicMxQuant']
+      }
     }
   ];
 
@@ -416,6 +441,36 @@
         faHint:  { kind: 'contains', value: 'FusedInferAttentionScore' },
         saHints: ['split_qkv_rmsnorm_rope', 'MsaIndexScore', 'SparseAttentionScore'],
         moeHints: ['MoeGatingTopK', 'MoeTokenUnpermute', 'DispatchFFNCombine', 'MegaMoE', 'Dispatch', 'Combine']
+      },
+      /* A5-Step 工具链层结构标记（markers.step；Name 子串包含）：
+       *   fused：_fused_add_rms_norm_cast_kernel —— 模块边界（层 2 起 Q 的 RmsNorm
+       *     与进入 FFN/MoE 共用此融合算子，严格交替注意/后半）；
+       *   layerNorm：首层 Q 的 RmsNorm（须排除 fused / AddRmsNorm / Gemma，以免
+       *     融合核或别族 norm 当层起）；PP 中段分片无首层 RmsNorm 时以 fused 起链；
+       *   rope：_split_qkv_norm_rope_192_kernel —— 方案判别证据（DSA/SFA 共有）；
+       *   dsaAttn：FusedInferAttentionScore —— DSA 全注意（与 Qwen FA 同名，无
+       *     Gemma/ANB 时不入 qwen 链）；
+       *   sfaHints：SFA 注意证据（indexer_qkz / csa_prefill / indexer_logits /
+       *     sparse_attn_prefill）；注意窗内出现 → 层型 SFA，与 DSA 互斥；
+       *   ffnHints：Dense FFN 激活 _swiglustep_kernel（DSA 后半）；
+       *   moeHints：SFA 后半 MoE（MoeGatingTopK / MoeInitRoutingV3 / GroupedMatmul /
+       *     MoeTokenUnpermute / MoeFinalizeRouting / DynamicMxQuant）。 */
+      step: {
+        fused:   { kind: 'contains', value: 'fused_add_rms_norm_cast' },
+        rope:    { kind: 'contains', value: 'split_qkv_norm_rope_192' },
+        dsaAttn: { kind: 'contains', value: 'FusedInferAttentionScore' },
+        sfaAttn: { kind: 'contains', value: 'sparse_attn_prefill' },
+        sfaHints: ['indexer_qkz', 'csa_prefill', 'indexer_logits', 'sparse_attn_prefill'],
+        ffnHints: ['swiglustep'],
+        moeHints: ['MoeGatingTopK', 'MoeInitRoutingV3', 'GroupedMatmul', 'MoeTokenUnpermute',
+                   'MoeFinalizeRouting', 'DynamicMxQuant'],
+        moeForms: {
+          mega:        ['MegaMoE', 'MegaMoe'],
+          unpermute:   ['MoeTokenUnpermute', 'MoeFinalizeRouting'],
+          dispatchFfn: ['DispatchFFNCombine'],
+          dispatch:    ['Dispatch'],
+          combine:     ['Combine']
+        }
       }
     },
     splitProfile: {
@@ -482,7 +537,8 @@
      * 稀疏注意算子，prefill 优先规则会将其归为 prefill——届时按实测修订此处）。 */
     phaseHints: {
       prefill: ['ChunkGatedDeltaRule', 'ChunkFwdO', 'PromptFlashAttention',
-                'SparseFlashAttention', 'SparseAttnSharedkv', 'LightningIndexer'],
+                'SparseFlashAttention', 'SparseAttnSharedkv', 'LightningIndexer',
+                'sparse_attn_prefill'],
       decode: ['RecurrentGatedDeltaRule', 'PagedAttention']
     },
     headers: {
@@ -588,7 +644,7 @@
 
   /* 预展开 + 块边界（Flash: [0,2,42,43]；Pro: [0,2,60,61]）+ 单位形态表
    * _unitKinds：声明 singleTypes 的模型（如 GLM5.1 = 3 单窗 Dense + 75 对窗 DSA）
-   * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5 系列 / GLM5.2，
+   * 逐层给出 'single'|'pair'；声明 unitForm:'pair' 的模型（Qwen3.5 系列 / GLM5.2 / A5-Step，
    * 每层恒注意+FFN/MoE 对窗）给出全 'pair'；供 dataset.matchModel 形态校验；未声明者保持
    * null（仅按层数匹配，兼容整模型单窗/对窗两种实测形态）。 */
   for (var i = 0; i < PA_MODELS.length; i++) {

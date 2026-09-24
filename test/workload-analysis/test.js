@@ -3286,6 +3286,190 @@ sec('MiniMax-M3: SA 证据缺失退化（mm3 不成立 → 退 Qwen 模块链）
   eq(seg.mode, 'layered', '仍按 Qwen 链切层窗');
 });
 
+/* ================= D3c. A5-Step 算子链 fixture（RmsNorm / fused / FIA / sparse_attn / MoE） ================= */
+var A5_FUSED = '_fused_add_rms_norm_cast_kernel';
+var A5_ROPE = '_split_qkv_norm_rope_192_kernel';
+var A5_MM = 'aclnnMatmul_MatMulV3Common_MatMulV3';
+var A5_FIA = 'FusedInferAttentionScore';
+var A5_SWI = '_swiglustep_kernel';
+var A5_AR = 'hcom_allReduce';
+var A5_IDX = '_indexer_qkz_kv_norm_rope_kernel';
+var A5_CSA1 = '_csa_prefill_fill_direct_kernel';
+var A5_CSA2 = '_csa_prefill_update_ordered_kernel';
+var A5_LOGIT = '_indexer_logits_kernel';
+var A5_TOPK = 'aclnnTopk_TopkV2AiCoreForDavid_TopKV2';
+var A5_SFA = '_sparse_attn_prefill_kernel';
+var A5_RS = 'hcom_reduceScatter';
+var A5_AG = 'hcom_allGather';
+var A5_GATE = 'MoeGatingTopK';
+var A5_INIT = 'aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3';
+var A5_GMM = 'aclnnGroupedMatmulV4_GroupedMatmul_GroupedMatmul';
+var A5_MX = 'DynamicMxQuant';
+var A5_UNP = 'aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2';
+
+function a5Type(i) {
+  if (i > 44) return 'DSA';
+  return ((i - 1) % 4) < 3 ? 'DSA' : 'SFA';
+}
+function a5AddLayer(rows, i, s, allDsa) {
+  var ty = allDsa ? 'DSA' : a5Type(i);
+  if (i === 1) addKernel(rows, HEAD, 'RmsNorm', s, 8);
+  else addKernel(rows, HEAD, A5_FUSED, s, 8);
+  addKernel(rows, HEAD, A5_MM, s + 20, 30);
+  addKernel(rows, HEAD, A5_ROPE, s + 60, 20);
+  if (ty === 'DSA') {
+    addKernel(rows, HEAD, A5_FIA, s + 90, 80);
+    addKernel(rows, HEAD, A5_MM, s + 180, 30);
+    addKernel(rows, HEAD, A5_AR, s + 220, 20);
+    addKernel(rows, HEAD, A5_FUSED, s + 250, 8);
+    addKernel(rows, HEAD, A5_MM, s + 270, 40);
+    addKernel(rows, HEAD, A5_SWI, s + 320, 15);
+    addKernel(rows, HEAD, A5_MM, s + 340, 40);
+    addKernel(rows, HEAD, A5_AR, s + 390, 20);
+    return s + 420;
+  }
+  addKernel(rows, HEAD, A5_IDX, s + 90, 20);
+  addKernel(rows, HEAD, A5_CSA1, s + 120, 15);
+  addKernel(rows, HEAD, A5_CSA2, s + 140, 15);
+  addKernel(rows, HEAD, A5_LOGIT, s + 160, 20);
+  addKernel(rows, HEAD, A5_TOPK, s + 190, 15);
+  addKernel(rows, HEAD, A5_SFA, s + 220, 100);
+  addKernel(rows, HEAD, A5_MM, s + 330, 30);
+  addKernel(rows, HEAD, A5_RS, s + 370, 20);
+  addKernel(rows, HEAD, A5_FUSED, s + 400, 8);
+  addKernel(rows, HEAD, A5_MM, s + 420, 30);
+  addKernel(rows, HEAD, A5_AG, s + 460, 20);
+  addKernel(rows, HEAD, A5_GATE, s + 490, 15);
+  addKernel(rows, HEAD, A5_INIT, s + 510, 20);
+  addKernel(rows, HEAD, A5_GMM, s + 540, 40);
+  addKernel(rows, HEAD, A5_SWI, s + 590, 15);
+  addKernel(rows, HEAD, A5_MX, s + 610, 10);
+  addKernel(rows, HEAD, A5_GMM, s + 630, 40);
+  addKernel(rows, HEAD, A5_UNP, s + 680, 25);
+  addKernel(rows, HEAD, A5_RS, s + 720, 20);
+  return s + 750;
+}
+function a5FileRows(opts) {
+  opts = opts || {};
+  var nLayers = opts.nLayers == null ? 47 : opts.nLayers;
+  var nPass = opts.nPass == null ? 1 : opts.nPass;
+  var nSlot = opts.nSlot == null ? 2 : opts.nSlot;
+  var rows = [HEAD.slice()];
+  rows.push(rowAt(HEAD, { 'Name': 'RooflineFillOp', 'Start Time(us)': FILL_T, 'Duration(us)': 20 }));
+  var slot0 = CAST_T;
+  for (var si = 0; si < nSlot; si++) addKernel(rows, HEAD, Q_SLOT, slot0 + si * 8, 6);
+  var info = { minStart: FILL_T, slot: slot0, firstNorm: PRE0, arg: [] };
+  var s = PRE0;
+  for (var p = 0; p < nPass; p++) {
+    if (p > 0) {
+      s = s + BIG_GAP;
+      addKernel(rows, HEAD, Q_SLOT, s - 90, 20);
+    }
+    for (var i = 1; i <= nLayers; i++) s = a5AddLayer(rows, i, s, !!opts.allDsa);
+    if (p === 0) info.lastE = s;
+    var a1 = { s: s + 200, d: 100, e: s + 300 };
+    addKernel(rows, HEAD, G_ARG, a1.s, a1.d);
+    info.arg.push(a1);
+    s = a1.e;
+  }
+  return { rows: rows, info: info };
+}
+function parseA5(f) {
+  return S.parse(f.rows, C.buildHeaderMap(f.rows[0], ST.headerWanted(SEM)), SEM, {});
+}
+
+sec('A5-Step: 模型库展开与谓词', function () {
+  var m = null;
+  MODELS.forEach(function (x) { if (x.id === 'A5-Step') m = x; });
+  ok(!!m, '模型库含 A5-Step');
+  eq(m.layers, 47, '47 层');
+  eq(m.chain, 'step', 'chain step');
+  eq(m.blockBoundaries, [0, 44, 47], '块边界 11×4 + 3 DSA');
+  var exp = models.expandModel(m);
+  eq(exp[1].type, 'DSA', '层1 DSA');
+  eq(exp[3].type, 'DSA', '层3 DSA');
+  eq(exp[4].type, 'SFA', '层4 SFA');
+  eq(exp[5].type, 'DSA', '层5 DSA');
+  eq(exp[44].type, 'SFA', '层44 SFA（周期末）');
+  eq(exp[45].type, 'DSA', '层45 DSA');
+  eq(exp[47].type, 'DSA', '层47 DSA');
+  var nD = 0, nS = 0;
+  for (var i = 1; i <= 47; i++) exp[i].type === 'DSA' ? nD++ : nS++;
+  eq([nD, nS], [36, 11], 'DSA×36 + SFA×11');
+  ok(m._unitKinds.every(function (k) { return k === 'pair'; }), '全对窗');
+  ok(S.isStepFusedName(A5_FUSED, SEM) && !S.isStepLayerNormName(A5_FUSED, SEM),
+     'fused 是模块界，不是首层 RmsNorm');
+  ok(S.isStepLayerNormName('RmsNorm', SEM) && !S.isStepLayerNormName('GemmaRmsNorm', SEM),
+     '首层 RmsNorm 命中；Gemma 排除');
+  ok(S.isStepRopeName(A5_ROPE, SEM) && S.isStepDsaName(A5_FIA, SEM), 'rope / FIA 谓词');
+  ok(S.isStepSfaName(A5_SFA, SEM) && S.isStepSfaName(A5_IDX, SEM) && !S.isStepSfaName(A5_FIA, SEM),
+     'SFA 证据命中 sparse_attn/indexer，FIA 不是 SFA');
+  ok(S.isStepFfnName(A5_SWI, SEM) && S.isStepMoeHintName(A5_GATE, SEM), 'FFN / MoE 谓词');
+  ok(!S.isStepFusedName('AddRmsNormBias', SEM), 'AddRmsNormBias 不是 step fused');
+});
+
+sec('A5-Step: 整模型 47 对窗 exact + slot 前处理', function () {
+  var f = a5FileRows();
+  var seg = parseA5(f);
+  eq(seg.scheme, 'step', '方案 step（非 glm/qwen/hc）');
+  eq(seg.mode, 'layered', 'layered');
+  eq(seg.passes.length, 1, '1 chunk（后处理并入，无第二 slot）');
+  var rec = D.buildWhole({ key: 'a5', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.confidence, 'exact', 'confidence exact');
+  eq(rec.model && rec.model.id, 'A5-Step', '命中 A5-Step');
+  eq(rec.layers, 47, '47 层');
+  eq(rec.layerRefs.length, 47, 'layerRefs 47');
+  eq(rec.layerRefs[0].kind, 'pair', '层1 对窗');
+  eq(rec.layerRefs[3].kind, 'pair', '层4 对窗');
+  ok(rec.warnings.length === 0, '结构吻合无警告 — ' + rec.warnings.join('；'));
+  close(rec.summary.preUs, PRE0 - CAST_T, '前处理 = 首个 slot ~ 首 RmsNorm', 1e-6);
+  var w0 = seg.windows[0], w1 = seg.windows[1];
+  eq(w0.role, 'attn', '层1 前半 attn');
+  eq(w1.role, 'moe', '层1 后半 FFN（role=moe）');
+  ok(w0.dsa, '层1 注意窗 dsa（FIA）');
+  ok(w1.ffn && !w1.moe, '层1 后半 ffn 非 MoE');
+  var wSfa = seg.windows[6], wMoe = seg.windows[7];
+  eq(wSfa.role, 'attn', '层4 前半 attn');
+  ok(wSfa.sfa && !wSfa.dsa, '层4 SFA 证据、无 FIA');
+  ok(wMoe.moe, '层4 后半 MoE');
+  eq(rec.summary.moeForm, 'MoeTokenUnpermute', 'MoE 形态 MoeTokenUnpermute/Finalize');
+  ok(seg.probe.stepFused > 0 && seg.probe.stepRope > 0 && seg.probe.stepSfa > 0, 'probe step 三类>0');
+});
+
+sec('A5-Step: slot_mapping 切开 2 chunk + 连续 slot 片段合成一次', function () {
+  var f = a5FileRows({ nPass: 2, nSlot: 3 });
+  var seg = parseA5(f);
+  eq(seg.scheme, 'step', '方案 step');
+  eq(seg.passes.length, 2, '连续 slot 片段合成后仍 2 chunk');
+  eq(seg.passes[0].nWin >= 90, true, 'chunk1 约 94 窗 — ' + seg.passes[0].nWin);
+  var rec = D.buildWhole({ key: 'a5p', dir: 'd', seg: seg }, MODELS, SEM);
+  eq(rec.model && rec.model.id, 'A5-Step', '双 chunk 仍命中');
+  eq(rec.layers, 47, '按主 chunk 47 层');
+});
+
+sec('A5-Step: 全 DSA 周期不符拒配 + PP 前缀 12 层', function () {
+  var fAll = a5FileRows({ allDsa: true });
+  var recAll = D.buildWhole({ key: 'a5bad', dir: 'd', seg: parseA5(fAll) }, MODELS, SEM);
+  eq(recAll.model, null, '47 对窗但全是 DSA 证据（SFA 槽有 FIA）≠ A5-Step');
+  var f12 = a5FileRows({ nLayers: 12 });
+  var rec12 = D.buildWhole({ key: 'a5pp', dir: 'd', seg: parseA5(f12) }, MODELS, SEM);
+  eq(rec12.model && rec12.model.id, 'A5-Step', '12 层前缀命中 A5-Step');
+  ok(rec12.ppPrefix, 'PP 分片推断');
+  eq(rec12.ppPrefix && rec12.ppPrefix.layers, 12, '分片 12 层');
+  eq(rec12.layers, 47, '整模型层数仍 47');
+});
+
+sec('A5-Step: slim 透传 dsa/sfa/scheme', function () {
+  var f = a5FileRows();
+  var text = f.rows.map(function (r) { return r.join(','); }).join('\r\n');
+  var out = req('js/parse.worker.js').parseText(text, 'a5-dir');
+  ok(!out.err, 'parseText 无错误');
+  eq(out.seg.scheme, 'step', 'slim scheme=step');
+  ok(out.seg.windows[0].dsa, 'slim 保留 dsa');
+  ok(out.seg.windows[6].sfa, 'slim 保留 sfa（层4）');
+  ok(!out.seg.rows, '不带 rows');
+});
+
 sec('dataset: 整模型无 chunk（noMarkers）退化', function () {
   var rows = [HEAD.slice()];
   for (var i = 0; i < 20; i++) {

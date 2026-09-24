@@ -533,6 +533,14 @@ function () {
           var qPre = qIx || cs;
           out.t0 = qPre ? qPre.s : 0;
           out.t1 = first.s;
+        } else if (seg.scheme === 'step' && first) {
+          var sms = (seg.markers && seg.markers.slotMap) || [];
+          var sm = null;
+          for (var smi = 0; smi < sms.length; smi++) {
+            if (sms[smi].s <= first.s) sm = sms[smi];
+            else break;
+          }
+          if (sm) { out.t0 = sm.s; out.t1 = first.s; }
         } else if ((seg.scheme === 'hc' || seg.scheme === 'glm') && first) {
           // hc / GLM5.2 前处理带：首窗前最后一个 Index 锚点 ~ 首窗起点；
           // 无 Index 证据（旧工具链/GLM5.1）→ 保持 [0, first.s) 整段
@@ -1433,6 +1441,8 @@ function () {
     if (!parts.length) parts.push('注意结构未知');
     note.appendChild(document.createTextNode(parts.join(' · ') +
       (countBy['Dense'] ? ' · Dense 层为整层单窗，其余每层含注意+MoE 两阶段'
+        : rec.model && rec.model.id === 'A5-Step'
+          ? ' · 11×(DSA×3+SFA)+DSA×3 · DSA=注意+FFN，SFA=注意+MoE'
         : (countBy['SFA'] || countBy['DSA']) && rec.model && rec.model.id === 'GLM5.2'
           ? ' · 前 3 层 DSA+FFN，其后 SFA/DSA+MoE（Indexer+SFA 周期）'
         : (countBy['LA'] || countBy['FA']) ? (isDenseModel() ? ' · 每层含注意+FFN 两阶段' : ' · 每层含注意+MoE 两阶段')
@@ -1467,6 +1477,10 @@ function () {
         : c.ty === 'LA' ? ' · LA 线性注意（GDN）'
         : c.ty === 'FA' ? ' · FA 全注意（GQA）'
         : c.ty === 'SA' ? ' · SA 稀疏注意（MoE 层，SparseAttention）'
+        : c.ty === 'SFA' && rec.model && rec.model.id === 'A5-Step'
+          ? ' · SFA 稀疏注意+MoE（sparse_attn_prefill + indexer）'
+        : c.ty === 'DSA' && rec.model && rec.model.id === 'A5-Step'
+          ? ' · DSA 全注意+FFN（FusedInferAttentionScore）'
         : c.ty === 'SFA' ? ' · SFA 稀疏闪注（无 Indexer）'
         : c.ty === 'DSA' && rec.model && rec.model.id === 'GLM5.2'
           ? (c.g <= 3 ? ' · DSA+FFN（LightningIndexer + SparseFlashAttention）'

@@ -94,8 +94,11 @@ function () {
    *  27 = Qwen3.6-27B 与 3.5 同一套投机规则；chunk 前/后缀符合结构即可大胆标模型
    *      （对窗残层最多剥 16，不再卡在 6 层导致 64+MTP 未识别）。
    *  28 = 主链完整 FFN 后再见 GemmaRmsNorm（ArgMax 尚未到）视为投机起；连续 Gemma
-   *      并入同一注意窗（单独 Gemma 窗 + Gemma+MatMulV3 窗不再拆成层）。 */
-  var ENGINE_VER = 28;
+   *      并入同一注意窗（单独 Gemma 窗 + Gemma+MatMulV3 窗不再拆成层）。
+   *  29 = 模型库加入 A5-Step（11×(DSA×3+SFA)+DSA×3 = 47 层）；step 模块链
+   *      （首层 RmsNorm + fused_add_rms_norm_cast 交替注意/FFN·MoE）；前处理 =
+   *      slot_mapping ~ 首个 RmsNorm；后处理 = 末层至下一 slot_mapping。 */
+  var ENGINE_VER = 29;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -261,9 +264,12 @@ function () {
   function leftoverOk(xs, extra, maxBold, maxExtra, bold) {
     if (!xs.length) return true;
     if (xs.every(looksLikeSpecExtra)) return true;
-    if (bold && extra <= maxBold) return true; // 无形态时最多剥 6 层（防 47 对+1 单误贴 35B）
-    // 有结构的模型：残层仍是对窗（投机未打 spec 时常如此）→ 前/后缀吻合即可大胆标
-    return !!(bold && extra <= maxExtra && xs.every(function (u) { return u && u.kind === 'pair'; }));
+    // 裸单窗（无投机证据）不剥：否则 47 对+1 单会误贴 A5-Step（或 35B）。
+    // 有结构的模型：残层是对窗（投机未打 spec 时常如此）且层数不多 → 前/后缀吻合即可大胆标。
+    if (!bold) return false;
+    if (xs.some(function (u) { return u && u.kind === 'single' && !looksLikeSpecExtra(u); })) return false;
+    if (extra <= maxBold) return true;
+    return extra <= maxExtra && xs.every(function (u) { return u && u.kind === 'pair'; });
   }
   function matchMtpStrip(units, models, ffnForm, opts) {
     var maxExtra = 16;
@@ -308,7 +314,7 @@ function () {
    *  61/3 与 Flash 的 43/2 区内）→ 取 |L − layers/s| 最贴近均分者；同偏差保序，
    *  后缀候选先入列（末段卡优先尾形态）。
    *  链族门控：模型声明 chain 时须与 seg.scheme 同族（DeepSeek=hc / GLM=glm /
-   *  Qwen=qwen / MiniMax=mm3）——仅靠层数会跨族误报。中段 stage 不做猜测（无
+   *  Qwen=qwen / MiniMax=mm3 / A5-Step=step）——仅靠层数会跨族误报。中段 stage 不做猜测（无
    *  ArgMax 时只试前缀；全对窗中段与前缀形态不可区分）。返回
    *  { model, layers: 整模型层数, ppPrefix: { stage, layers, total, tail? } } 或 null。 */
   function ppPrefixMatch(units, models, ffnForm, opts) {
@@ -548,6 +554,49 @@ function () {
       ' 层（匹配按层数/形态保持，仅告警；明细见下）');
     warnings.push.apply(warnings, lines);
   }
+  /** A5-Step 层型/FFN 证据校验（仅告警，不降级）：DSA = FusedInferAttentionScore，
+   *  SFA = sparse_attn_prefill / indexer；DSA 后半应为 FFN，SFA 后半应为 MoE。 */
+  function stepStructureCheck(model, units, fromIdx, warnings) {
+    var exp = model._expanded;
+    if (!exp) return;
+    var any = false;
+    for (var i = 0; i < units.length; i++) {
+      if (units[i].w0 && (units[i].w0.dsa || units[i].w0.sfa)) { any = true; break; }
+    }
+    if (!any) return;
+    fromIdx = fromIdx || 0;
+    var bad = [];
+    for (var j = 0; j < units.length; j++) {
+      var spec = exp[fromIdx + j + 1];
+      if (!spec) continue;
+      var w0 = units[j].w0, w1 = units[j].w1;
+      var g = fromIdx + j + 1;
+      var evTy = w0 && w0.dsa ? 'DSA' : (w0 && w0.sfa ? 'SFA' : null);
+      if (evTy && spec.type !== evTy) {
+        bad.push({ g: g, exp: spec.type, ev: evTy, why: 'attn' });
+      }
+      if (w1 && spec.type === 'DSA' && w1.moe && !w1.ffn) {
+        bad.push({ g: g, exp: 'FFN', ev: 'MoE', why: 'ffn' });
+      }
+      if (w1 && spec.type === 'SFA' && w1.ffn && !w1.moe) {
+        bad.push({ g: g, exp: 'MoE', ev: 'FFN', why: 'moe' });
+      }
+    }
+    if (!bad.length) return;
+    var MAX = 10, lines = [];
+    for (var b = 0; b < Math.min(bad.length, MAX); b++) {
+      var x = bad[b];
+      var hint = x.why === 'ffn' ? '——DSA 层后半应为 Dense FFN（swiglustep，非 MoE）'
+        : x.why === 'moe' ? '——SFA 层后半应为 MoE（MoeGatingTopK / GroupedMatmul）'
+        : (x.exp === 'DSA' ? '——疑缺 FusedInferAttentionScore（或误判为 SFA）'
+          : '——检出 FIA，该层应为 SFA（sparse_attn_prefill / indexer）');
+      lines.push('层 ' + x.g + ' 预期 ' + x.exp + '，窗口证据为 ' + x.ev + hint);
+    }
+    if (bad.length > MAX) lines.push('…另有 ' + (bad.length - MAX) + ' 层不符（略）');
+    warnings.push('结构证据校验：与 ' + model.id + ' 层型序不符共 ' + bad.length +
+      ' 层（匹配按层数/形态保持，仅告警；明细见下）');
+    warnings.push.apply(warnings, lines);
+  }
   /** MoE 实测形态聚合（众数）：各卡 MoE 窗 moeForm 计数取最大（DeepSeek hc 链，
    *  seg 窗证据；无形态证据 → null，旧数据/非 hc 链不展示）。 */
   function dominantMoeForm(segs) {
@@ -679,6 +728,10 @@ function () {
       var offS = (ppPrefix && ppPrefix.tail) ? (matched.layers - best.units.length) : 0;
       hcStructureCheck(matched, best.units, offS, warnings);
     }
+    if (conf === 'exact' && matched && matched.chain === 'step' && matched._expanded) {
+      var offT = (ppPrefix && ppPrefix.tail) ? (matched.layers - best.units.length) : 0;
+      stepStructureCheck(matched, best.units, offT, warnings);
+    }
     if (conf === 'exact' && matched && matched.chain === 'glm' && matched._expanded) {
       var hasSfa = false;
       for (var ts = 1; ts <= matched._expanded.layers; ts++) {
@@ -723,6 +776,7 @@ function () {
     // 头；IndexCheck 名不含该子串不误判），缺则回退 Cast（合法版本差异，不告警）
     var anchorIdx = null;
     var useIdx = seg.scheme === 'hc' || seg.scheme === 'qwen' || (matched && matched.preIndex);
+    var useSlotPre = seg.scheme === 'step';
     if (useIdx) {
       var mIdx = mk.hcPreStart || [];
       for (var ii = 0; ii < mIdx.length; ii++) {
@@ -730,7 +784,15 @@ function () {
         else break;
       }
     }
-    var preAnchor = anchorIdx || anchorCast; // 起始锚点：Index 优先（hc），Cast 回退
+    var anchorSlot = null;
+    if (useSlotPre) {
+      var mSlot = mk.slotMap || [];
+      for (var si = 0; si < mSlot.length; si++) {
+        if (mSlot[si].s <= firstW.s) anchorSlot = mSlot[si];
+        else break;
+      }
+    }
+    var preAnchor = anchorSlot || anchorIdx || anchorCast; // step=slot；hc/qwen=Index；Cast 回退
     var mainStart = preAnchor ? preAnchor.s : firstW.s;
     var mainEnd = anchor ? anchor.e : lastW.e;
     if (preAnchor === null) {
@@ -762,6 +824,8 @@ function () {
         var tw = seg.windows[ti];
         if (tw && tw.tail && !tw.spec) { postLo = tw.s; break; }
       }
+    } else if (seg.scheme === 'step' && anchorSlot) {
+      preUs = Math.max(0, firstW.s - anchorSlot.s);
     } else if ((seg.scheme === 'hc' || (matched && matched.preIndex)) && anchorIdx) {
       preUs = Math.max(0, firstW.s - anchorIdx.s);
     }

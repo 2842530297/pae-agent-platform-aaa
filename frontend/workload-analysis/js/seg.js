@@ -31,7 +31,11 @@
  *     严格交替对窗（role='attn'/'moe'）；ArgMaxV2 断链；Index/_compute_slot_mapping_kernel
  *     起下一主 chunk（投机 FA+FFN 不并入）。
  *     窗带 role 字段供 dataset.js 形态感知配对；Hc 方案窗 role=null。
- *   - MiniMax 工具链（GemmaRmsNorm + AddRmsNormBias + SA 证据，优先于 Qwen 方案；mm3 状态机）：
+   *   - A5-Step 工具链（首层 RmsNorm + _fused_add_rms_norm_cast_kernel 模块链，
+   *     优先于 MiniMax/Qwen/GLM；step 状态机）：DSA 全注意+FFN 与 SFA 稀疏注意+MoE
+   *     对窗交替；模块界 = fused（层 2 起 Q-norm 与进入 FFN/MoE 共用）；
+   *     前处理 = 连续 slot_mapping ~ 首个 RmsNorm；chunk 止于下一 slot_mapping。
+   *   - MiniMax 工具链（GemmaRmsNorm + AddRmsNormBias + SA 证据，优先于 Qwen 方案；mm3 状态机）：
  *     FA 全注意力层 [Gemma 对(输入norm+q norm) → FusedInfer/SwiGLU 区间] 整层单窗
  *     （role='single'）；SA 稀疏注意力层对窗 —— attn 半层 [AddRmsNormBias → ANB]
  *     （含 split_qkv/MsaIndex/SparseAttentionScore）+ moe 半层 [ANB → ANB]
@@ -403,6 +407,56 @@ function () {
     }
     return false;
   }
+  /* ---------- A5-Step 工具链层结构标记（markers.step；Name 子串包含） ---------- */
+  function stepCfg(sem) { return (sem.markers && sem.markers.step) || null; }
+  function isStepFusedName(nm, sem) { // _fused_add_rms_norm_cast_kernel：模块界
+    var c = stepCfg(sem);
+    return !!c && !!nm && nm.indexOf(c.fused.value) >= 0;
+  }
+  function isStepLayerNormName(nm, sem) { // 首层 Q 的 RmsNorm（排除融合核 / AddRmsNorm / Gemma）
+    if (!nm || !stepCfg(sem)) return false;
+    if (nm.indexOf('RmsNorm') < 0) return false;
+    if (nm.indexOf('fused_add_rms_norm') >= 0) return false;
+    if (nm.indexOf('AddRmsNorm') >= 0) return false;
+    if (nm.indexOf('GemmaRmsNorm') >= 0) return false;
+    return true;
+  }
+  function isStepRopeName(nm, sem) { // _split_qkv_norm_rope_192_kernel：方案证据
+    var c = stepCfg(sem);
+    return !!c && !!nm && nm.indexOf(c.rope.value) >= 0;
+  }
+  function isStepDsaName(nm, sem) { // FusedInferAttentionScore：DSA 全注意
+    var c = stepCfg(sem);
+    return !!c && !!nm && nm.indexOf(c.dsaAttn.value) >= 0;
+  }
+  function isStepSfaName(nm, sem) { // SFA 注意证据（indexer / csa / sparse_attn_prefill）
+    var c = stepCfg(sem);
+    if (!c || !c.sfaHints || !nm) return false;
+    for (var i = 0; i < c.sfaHints.length; i++) {
+      if (nm.indexOf(c.sfaHints[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function isStepFfnName(nm, sem) { // _swiglustep_kernel：DSA Dense FFN
+    var c = stepCfg(sem);
+    if (!c || !c.ffnHints || !nm) return false;
+    for (var j = 0; j < c.ffnHints.length; j++) {
+      if (nm.indexOf(c.ffnHints[j]) >= 0) return true;
+    }
+    return false;
+  }
+  function isStepMoeHintName(nm, sem) { // SFA 后半 MoE 证据
+    var c = stepCfg(sem);
+    if (!c || !c.moeHints || !nm) return false;
+    for (var k = 0; k < c.moeHints.length; k++) {
+      if (nm.indexOf(c.moeHints[k]) >= 0) return true;
+    }
+    return false;
+  }
+  function stepMoeFormEv(nm, ev, sem) {
+    var c = stepCfg(sem);
+    moeFormEv(nm, ev, c && c.moeForms);
+  }
   /* ---------- DeepSeek 工具链层型证据标记（markers.hc；Name 子串包含） ----------
    * HcPre/HcPost 层窗（黑盒）内的层型/MoE 证据算子（DeepSeek-V4-Flash/Pro）：
    *   preStart   aclnnIndex_IndexAiCore_Index：前处理锚（IndexCheck 名不含该子串，
@@ -475,9 +529,11 @@ function () {
     attn: ['sparseattn', 'flashattention', 'fmha', 'pagedattention', 'attention',
            'transposebatchmatmul', 'compressor', 'partialrotary', 'mladecode',
            'rotary', 'c4attention', 'lightningindexer', 'sparseflashattention',
-           'fusedinferattention', 'chunkgate', 'gateddelta', 'causalconv1d', 'gdnupdate'],
+           'fusedinferattention', 'chunkgate', 'gateddelta', 'causalconv1d', 'gdnupdate',
+           'sparse_attn_prefill', 'indexer_qkz'],
     moe:  ['megamoe', 'moegating', 'experts', 'dequantswiglu', 'groupedmatmulswiglu',
-           'gatedffn', 'ffnexperts', 'moegatingtopk', 'dispatchffncombine']
+           'gatedffn', 'ffnexperts', 'moegatingtopk', 'dispatchffncombine',
+           'swiglustep', 'groupedmatmul']
   };
 
   /** 判定一个窗的类型：统计窗内 kernel 命中的 attn/moe 提示数 */
@@ -509,23 +565,29 @@ function () {
     if (probe.qbm3) found.push('QuantBatchMatmulV3×' + probe.qbm3);
     if (probe.tail) found.push('MatmulCommon_MatMulV2×' + probe.tail);
     if (probe.mm3Sa) found.push('SA证据(MsaIndex/SparseAttention…)×' + probe.mm3Sa);
+    if (probe.stepFused) found.push('fused_add_rms_norm_cast×' + probe.stepFused);
+    if (probe.stepSfa) found.push('SFA证据(sparse_attn/indexer_qkz)×' + probe.stepSfa);
+    if (probe.stepRope) found.push('split_qkv_norm_rope_192×' + probe.stepRope);
     var ws = [];
+    var schemeTxt = scheme === 'hc' ? 'HcPre/HcPost' : scheme === 'step' ? 'A5-Step 模块链'
+      : scheme === 'mm3' ? 'MiniMax 模块链' : scheme === 'qwen' ? 'Qwen 模块链' : 'GLM 算子链';
     ws.push(scheme
-      ? '已按' + (scheme === 'hc' ? 'HcPre/HcPost' : scheme === 'mm3' ? 'MiniMax 模块链' : scheme === 'qwen' ? 'Qwen 模块链' : 'GLM 算子链') +
-        '方案解析但未切出层窗（链序不完整或标记未配对），按无分层退化形态处理'
-      : '未找到 HcPre/HcPost 或 GLM/Qwen/MiniMax 层结构标记，按无分层退化形态处理');
+      ? '已按' + schemeTxt + '方案解析但未切出层窗（链序不完整或标记未配对），按无分层退化形态处理'
+      : '未找到 HcPre/HcPost 或 A5-Step/GLM/Qwen/MiniMax 层结构标记，按无分层退化形态处理');
     ws.push(found.length
       ? '标记普查（Name 子串命中行数）：' + found.join('、')
-      : '四套方案标记（HcPre/HcPost、GemmaRmsNorm、RmsNorm、AddRmsNormBias、MatmulCommon_MatMulV2）均未出现');
+      : '五套方案标记（HcPre/HcPost、fused_add_rms_norm_cast、GemmaRmsNorm、RmsNorm、AddRmsNormBias、MatmulCommon_MatMulV2）均未出现');
     if (!scheme) { // 近似命中：标记存在但组合不齐 → 指明哪条链差什么
+      if (probe.stepFused && !probe.stepSfa && !probe.stepRope) ws.push('fused_add_rms_norm_cast 有而 split_qkv_norm_rope_192 / SFA 证据缺 → A5-Step 模块链不成立');
       if (probe.gemma && probe.anb && !probe.mm3Sa) ws.push('GemmaRmsNorm+AddRmsNormBias 有而 SA 证据（split_qkv/MsaIndex/SparseAttentionScore）缺 → MiniMax 模块链不成立（退 Qwen 模块链）');
       if (probe.gemma && !probe.anb) ws.push('GemmaRmsNorm 有而 AddRmsNormBias 缺 → Qwen/MiniMax 模块链不成立');
       if (probe.norm && probe.anb && !probe.tail) ws.push('RmsNorm+AddRmsNormBias 有而尾算子 MatmulCommon_MatMulV2 缺 → GLM 算子链不成立');
     }
-    ws.push('分层规则（满足其一）：① HcPre/HcPost 成对；② GemmaRmsNorm+AddRmsNormBias+SA 证据齐（MiniMax 模块链）；' +
-      '③ GemmaRmsNorm+AddRmsNormBias 齐（Qwen3.5 模块链）；' +
-      '④ RmsNorm+AddRmsNormBias+MatmulCommon_MatMulV2 齐（GLM A2 算子链）；' +
-      '⑤ RmsNorm+相邻双 AddRmsNormBias（GLM A3 层链，见 markers.glm 注释）。算子名按 js/models.js ' +
+    ws.push('分层规则（满足其一）：① HcPre/HcPost 成对；② fused_add_rms_norm_cast + rope/SFA 证据齐（A5-Step 模块链）；' +
+      '③ GemmaRmsNorm+AddRmsNormBias+SA 证据齐（MiniMax 模块链）；' +
+      '④ GemmaRmsNorm+AddRmsNormBias 齐（Qwen3.5 模块链）；' +
+      '⑤ RmsNorm+AddRmsNormBias+MatmulCommon_MatMulV2 齐（GLM A2 算子链）；' +
+      '⑥ RmsNorm+相邻双 AddRmsNormBias（GLM A3 层链，见 markers.glm 注释）。算子名按 js/models.js ' +
       'SEMANTICS.markers 区分大小写子串匹配，不同版本工具链算子名不符时在该处校准');
     return ws;
   }
@@ -1021,6 +1083,82 @@ function () {
     return wins;
   }
 
+  /* ---------- A5-Step 模块链状态机（DSA+FFN / SFA+MoE 对窗） ----------
+   * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
+   * 产窗规则（对齐 A5-Step kernel 分层：11×(DSA×3+SFA)+DSA×3 = 47 层）：
+   *   链起 = 首个普通 RmsNorm（层 1 Q-norm）或 PP 中段首个 fused；
+   *   模块界 = _fused_add_rms_norm_cast_kernel，严格交替 attn / moe（FFN 或 MoE）；
+   *   DSA 注意 = FusedInferAttentionScore；SFA 注意 = sparse_attn_prefill / indexer_*；
+   *   DSA 后半 = swiglustep（ffn）；SFA 后半 = MoeGatingTopK 等（moe）；
+   *   ArgMaxV2 断主模型；chunk 切分仍只认 slot_mapping（连续片段合成一次）。
+   *   第 47 层结束后至下一 slot_mapping 的算子并入末模块或留在 chunk 后处理。 */
+  function stepChainWindows(rowN, rowS, rowD, sem, warnings) {
+    var wins = [];
+    var chain = false;
+    var cur = null;
+    var lastRole = null;
+    var pendingBrk = false;
+    var prevSlot = false;
+    var slotRunE = null;
+    function closeAt(endVal, riEnd) {
+      if (!cur) return;
+      var e = Math.min(cur.maxE, endVal);
+      if (e < cur.s) e = cur.s;
+      wins.push({ k: wins.length, s: cur.s, e: e, d: e - cur.s, short: false,
+                  kind: null, role: cur.role, fa: !!cur.fa, dsa: !!cur.dsa, sfa: !!cur.sfa,
+                  moe: !!cur.moe, ffn: !!cur.ffn, brk: !!cur.brk,
+                  preIdx: cur.ri, postIdx: riEnd });
+      cur = null;
+    }
+    function startMod(s, ri, e, role, brk) {
+      lastRole = role;
+      cur = { s: s, ri: ri, role: role, maxE: e, fa: false, dsa: false, sfa: false,
+              moe: false, ffn: false, brk: !!brk };
+    }
+    function onNewChunkPre(s, ri) {
+      if (cur) closeAt(s, ri);
+      chain = false;
+      lastRole = null;
+      pendingBrk = true;
+    }
+    for (var ri = 1; ri < rowN.length; ri++) {
+      var nm = rowN[ri];
+      if (!nm || isNaN(rowS[ri])) continue;
+      var s = rowS[ri], e = s + (rowD[ri] || 0);
+      if (isSlotMapName(nm, sem)) {
+        if (!slotMapContinues(s, prevSlot, slotRunE)) onNewChunkPre(s, ri);
+        slotRunE = Math.max(slotRunE == null ? e : slotRunE, e);
+        prevSlot = true;
+        continue;
+      }
+      prevSlot = false;
+      if (!chain && (isStepLayerNormName(nm, sem) || isStepFusedName(nm, sem))) {
+        chain = true;
+        startMod(s, ri, e, 'attn', pendingBrk);
+        pendingBrk = false;
+      } else if (chain && isStepFusedName(nm, sem)) {
+        if (cur) closeAt(s, ri);
+        startMod(s, ri, e, lastRole === 'attn' ? 'moe' : 'attn', false);
+      } else if (chain && isMainEndName(nm, sem)) {
+        if (cur) closeAt(s, ri);
+        chain = false;
+        lastRole = null;
+        pendingBrk = true;
+      } else if (cur) {
+        if (isStepDsaName(nm, sem)) { cur.dsa = true; cur.fa = true; }
+        if (isStepSfaName(nm, sem)) cur.sfa = true;
+        if (isStepMoeHintName(nm, sem)) cur.moe = true;
+        if (isStepFfnName(nm, sem)) cur.ffn = true;
+        if (e > cur.maxE) cur.maxE = e;
+      }
+    }
+    if (cur) closeAt(cur.maxE, cur.ri);
+    if (wins.length && wins.every(function (w) { return w.role === 'attn'; })) {
+      warnings.push('A5-Step 模块边界 fused_add_rms_norm_cast 缺失，注意模块未配对 FFN/MoE');
+    }
+    return wins;
+  }
+
   /* ---------- MiniMax-M3 模块链状态机（FA 整层单窗 + SA/MoE 对窗 + 投机单窗） ----------
    * 输入：行名/归零 start/时长表 + 语义常量（文件按时间序；逐行扫描）。
    * 产窗规则（对齐 MiniMax-M3 kernel_details.csv 实测语义，60 层 = 3 FA + 57 SA）：
@@ -1350,6 +1488,7 @@ function () {
      *   16=_compute_slot_mapping_kernel（Index 后的跨族 chunk 起点） */
     var evs = []; // {ri, s, k}
     var nHc = 0, nGlmNorm = 0, nGlmAddNorm = 0, nGlmTail = 0, nGemma = 0, nQwenAnb = 0, nQbm3 = 0, nMm3Sa = 0, nQwenLa = 0;
+    var nStepFused = 0, nStepSfa = 0, nStepRope = 0;
     for (var ri4 = 1; ri4 < rows.length; ri4++) {
       var nm4 = rowN[ri4];
       if (!nm4) continue;
@@ -1377,12 +1516,17 @@ function () {
       else if (isHcPreStartName(nm4, sem)) k4 = 13; // hc/GLM5.2 前处理锚
       if (isMm3SaName(nm4, sem)) nMm3Sa++; // MiniMax SA 证据（独立于 k 分类，mm3 机器自扫描行）
       if (isQwenLaName(nm4, sem)) nQwenLa++; // GDN 线性注意：有则优先 Qwen，避免 27B 投机 mrope 误入 mm3
+      if (isStepFusedName(nm4, sem)) nStepFused++;
+      if (isStepSfaName(nm4, sem)) nStepSfa++;
+      if (isStepRopeName(nm4, sem)) nStepRope++;
       if (k4 === 1 || k4 === 2) nHc++;
       if (k4) evs.push({ ri: ri4, s: s4, k: k4 });
     }
     evs.sort(function (a, b) { return a.s - b.s || a.k - b.k; });
 
     /* 方案选择：有 HcPre/HcPost → DeepSeek 工具链 LIFO 配对；
+     * 否则 fused_add_rms_norm_cast + rope/SFA 证据 → A5-Step 模块链（无 Gemma/ANB，
+     *   优先于 MiniMax/Qwen/GLM，避免首层 RmsNorm 误入 GLM）；
      * 否则 GemmaRmsNorm+AddRmsNormBias+SA 证据齐 → MiniMax 模块链（优先于 Qwen ——
      *   两工具链同用 GemmaRmsNorm/AddRmsNormBias，mm3 以 SA 证据算子区分）；
      * 否则 GemmaRmsNorm+AddRmsNormBias 齐 → Qwen 模块链（优先于 GLM ——
@@ -1391,8 +1535,9 @@ function () {
      *   实测每层 2 个 ANB）优先于 A2 算子链（RmsNorm + ANB + 尾算子）；
      * 均无 → noMarkers 退化。 */
     var useHc = nHc > 0;
-    var useMm3 = !useHc && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0 && nQwenLa === 0;
-    var useQwen = !useHc && !useMm3 && nGemma > 0 && nQwenAnb > 0;
+    var useStep = !useHc && nStepFused > 0 && (nStepSfa > 0 || nStepRope > 0);
+    var useMm3 = !useHc && !useStep && nGemma > 0 && nQwenAnb > 0 && nMm3Sa > 0 && nQwenLa === 0;
+    var useQwen = !useHc && !useStep && !useMm3 && nGemma > 0 && nQwenAnb > 0;
     // A3 判别：k8(ANB) 后未见 k7(RmsNorm) 又现 k8 = 双 ANB 层（A2 每层仅 1 个 ANB）；
     // GLM5.2 DSA+FFN 的 AddRmsNorm（k=14）亦作半层界，计入 anbOpen
     var nAnbPair = 0, anbOpen = false;
@@ -1401,11 +1546,12 @@ function () {
       if (kk === 7) anbOpen = false;
       else if (kk === 8 || kk === 14) { if (anbOpen) nAnbPair++; anbOpen = true; }
     }
-    var useGlmA3 = !useHc && !useMm3 && !useQwen && nGlmNorm > 0 && nGlmAddNorm > 0 && nAnbPair > 0;
-    var useGlm = !useHc && !useMm3 && !useQwen && !useGlmA3 && nGlmNorm > 0 && nGlmAddNorm > 0 && nGlmTail > 0;
+    var useGlmA3 = !useHc && !useStep && !useMm3 && !useQwen && nGlmNorm > 0 && nGlmAddNorm > 0 && nAnbPair > 0;
+    var useGlm = !useHc && !useStep && !useMm3 && !useQwen && !useGlmA3 && nGlmNorm > 0 && nGlmAddNorm > 0 && nGlmTail > 0;
     // 方案标记 + 普查（诊断用：noMarkers 时自报缺哪类标记；diag.js 同源复用）
-    var scheme = useHc ? 'hc' : (useMm3 ? 'mm3' : (useQwen ? 'qwen' : ((useGlmA3 || useGlm) ? 'glm' : null)));
-    var probe = { hc: nHc, gemma: nGemma, norm: nGlmNorm, anb: nGlmAddNorm, qbm3: nQbm3, tail: nGlmTail, anbPair: nAnbPair, mm3Sa: nMm3Sa, qwenLa: nQwenLa };
+    var scheme = useHc ? 'hc' : (useStep ? 'step' : (useMm3 ? 'mm3' : (useQwen ? 'qwen' : ((useGlmA3 || useGlm) ? 'glm' : null))));
+    var probe = { hc: nHc, gemma: nGemma, norm: nGlmNorm, anb: nGlmAddNorm, qbm3: nQbm3, tail: nGlmTail, anbPair: nAnbPair, mm3Sa: nMm3Sa, qwenLa: nQwenLa,
+                  stepFused: nStepFused, stepSfa: nStepSfa, stepRope: nStepRope };
 
     var wins = [];
     var stack = []; // LIFO：兼容嵌套与串行两种形态；串行时等价 FIFO
@@ -1447,6 +1593,9 @@ function () {
     // --- Qwen 模块链状态机（注意+FFN 对窗；ArgMax 断链/投机）---
     if (useQwen) wins = qwenChainWindows(rowN, rowS, rowD, sem, warnings);
 
+    // --- A5-Step 模块链状态机（DSA+FFN / SFA+MoE 对窗）---
+    if (useStep) wins = stepChainWindows(rowN, rowS, rowD, sem, warnings);
+
     // --- MiniMax 模块链状态机（FA 单窗 + SA/MoE 对窗 + 投机单窗）---
     if (useMm3) wins = mm3ChainWindows(rowN, rowS, rowD, sem, warnings);
 
@@ -1478,6 +1627,9 @@ function () {
       var gEv = (scheme === 'glm')
         ? { dsa: false, sfa: false, ffn: false, moe: false, mega: false, unp: false, dfc: false, disp: false, comb: false }
         : null;
+      var sEv = (scheme === 'step')
+        ? { dsa: false, sfa: false, ffn: false, moe: false, mega: false, unp: false, dfc: false, disp: false, comb: false }
+        : null;
       // 行号区间 [preIdx, postIdx] 的行即窗内容（文件按时间序时精确）
       var lo = Math.min(w.preIdx, w.postIdx), hi = Math.max(w.preIdx, w.postIdx);
       for (var rj = lo + 1; rj < hi && scanned < 400; rj++) {
@@ -1496,6 +1648,13 @@ function () {
           if (isGlmFfnHintName(n5, sem)) gEv.ffn = true;
           if (isGlmMoeHintName(n5, sem)) gEv.moe = true;
           glmMoeFormEv(n5, gEv, sem);
+        }
+        if (sEv) {
+          if (isStepDsaName(n5, sem)) sEv.dsa = true;
+          if (isStepSfaName(n5, sem)) sEv.sfa = true;
+          if (isStepFfnName(n5, sem)) sEv.ffn = true;
+          if (isStepMoeHintName(n5, sem)) sEv.moe = true;
+          stepMoeFormEv(n5, sEv, sem);
         }
         scanned++;
       }
@@ -1526,6 +1685,19 @@ function () {
         if (!w.kind) {
           if (w.moeForm || gEv.moe || (w.ffn && w.role === 'moe')) w.kind = 'moe';
           else if (gEv.dsa || gEv.sfa) w.kind = 'attn';
+        }
+      }
+      if (sEv) {
+        w.dsa = !!(w.dsa || sEv.dsa);
+        w.sfa = !!(w.sfa || sEv.sfa);
+        if (sEv.ffn) w.ffn = true;
+        if (sEv.moe) w.moe = true;
+        if (sEv.dsa) w.fa = true;
+        w.moeForm = sEv.mega ? 'MegaMoE' : sEv.unp ? 'MoeTokenUnpermute'
+          : sEv.dfc ? 'DispatchFFNCombine' : (sEv.disp && sEv.comb) ? 'Dispatch+Combine' : (w.moeForm || null);
+        if (!w.kind) {
+          if (w.moeForm || sEv.moe || (w.ffn && w.role === 'moe')) w.kind = 'moe';
+          else if (sEv.dsa || sEv.sfa) w.kind = 'attn';
         }
       }
     }
@@ -1656,7 +1828,7 @@ function () {
       }
 
       // 全方案：整个 chunk 窗均 spec → 强制采样 chunk，并透出步号供 UI 分组。
-      if (scheme === 'qwen' || scheme === 'hc' || scheme === 'glm' || scheme === 'mm3') {
+      if (scheme === 'qwen' || scheme === 'hc' || scheme === 'glm' || scheme === 'mm3' || scheme === 'step') {
         for (var piQ = 0; piQ < passes.length; piQ++) {
           var nSpec = 0, nAll = 0, stepQ = 0;
           for (var wlQ = passes[piQ].winLo; wlQ <= passes[piQ].winHi; wlQ++) {
@@ -1923,6 +2095,13 @@ function () {
     isQwenSlotMapName: isQwenSlotMapName,
     isSlotMapName: isSlotMapName,
     isMm3SaName: isMm3SaName,
+    isStepFusedName: isStepFusedName,
+    isStepLayerNormName: isStepLayerNormName,
+    isStepRopeName: isStepRopeName,
+    isStepDsaName: isStepDsaName,
+    isStepSfaName: isStepSfaName,
+    isStepFfnName: isStepFfnName,
+    isStepMoeHintName: isStepMoeHintName,
     isHcPreStartName: isHcPreStartName,
     isHcIndexerName: isHcIndexerName,
     isHcCompressorName: isHcCompressorName,

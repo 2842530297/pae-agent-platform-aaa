@@ -5,7 +5,7 @@
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
 - **调度仿真**：本地 vllm-ascend 请求调度 what-if（当前数据组挂载 aisbench 分布图 / 服务化日志 / 实测结果）
-- **Host分析**：上传 Host CPU trace（ftrace / perf script / tracing JSON），由前端进程调用 `trace_analyzer.py` 解析线程调度
+- **Host分析**：工作台本机精确选文件导入 Host CPU trace（ftrace / perf script / tracing JSON / 已解析 xlsx），由前端进程调用 `trace_analyzer.py` 解析线程调度
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
@@ -60,7 +60,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 3. 显存计算：同源本地计算器。当前数据组挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。切到无 Profiling 的组时不会沿用上一组预填。不访问外网
 4. 调度仿真：三源在当前数据组内挂载（分布图是仿真负载，日志填服务化基准，实测锚定 TTFT/TPOT/ISL/OSL，不必一次挂齐）。平台内调度页不导入；单独打开 `index.html` 时仍可在页内导入前三源。调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
 5. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）；问调度则 `activate_skill("vllm-scheduler")` 再用 `simulate_scheduler`；问 Host 线程 / ftrace 则 `activate_skill("host-analysis")` 再用 `get_host_context`
-6. Host分析：在该页上传 trace 文件。解析在前端进程完成，原文不落盘；不是数据组挂载。时长数字只能来自解析结果
+6. Host分析：在工作台数据组添加「Host CPU 文件」，精确选择 `cpu_trace_all` / ftrace / xlsx 等单个文件（不同于 Profiling 选目录）。时长数字只能来自解析结果
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 

@@ -187,7 +187,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
 | `/api/v1/web-fetch` | 同源网页抓取代理（backend 代拉 HTTPS） |
-| `/api/v1/host-analysis/parse` | 上传 Host trace，调用 `trace_analyzer.py`（不落盘） |
+| `/api/v1/host-analysis/parse` | 工作台本机精确选文件后上传 Host trace，调用 `trace_analyzer.py`（不落盘原文） |
 | `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
 | `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
 | `/api/v1/stats/pageview` | 同源上报打开次数（POST） |
@@ -223,7 +223,7 @@ frontend/agent/                      助手（src/ → npm run build → dist/ag
 frontend/workload-analysis/          可视化（embed 不导入）
 frontend/kv-calculator/              显存计算界面（公式在页内 engine）
 frontend/vllm-scheduler/             调度仿真（embed 只消费工作台 payload）
-frontend/host-analysis/              Host 线程分析（上传 trace → trace_analyzer.py）
+frontend/host-analysis/              Host 线程分析（本机选文件 → parse → trace_analyzer.py）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

@@ -99,6 +99,29 @@ def _slim(result: dict, cid: str, name: str) -> dict:
     }
 
 
+async def _analyze_file(path: Path, name: str, top_n: int):
+    n = max(1, min(int(top_n or 10), 50))
+    table = is_table_file(name)
+
+    def work():
+        if table:
+            return load_table(str(path), name)
+        return analyze_path(str(path), top_n=n, filename=name)
+
+    try:
+        result = await asyncio.to_thread(work)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"解析失败：{exc}"}, status_code=400)
+    if not isinstance(result, dict):
+        return JSONResponse({"ok": False, "error": "解析结果无效"}, status_code=400)
+    result["ok"] = True
+    result["file"] = name
+    cid = _put_result(result)
+    return _slim(result, cid, name)
+
+
 @router.post("/api/v1/host-analysis/parse")
 async def parse_trace(
     file: UploadFile = File(...),
@@ -110,7 +133,6 @@ async def parse_trace(
         raise HTTPException(status_code=400, detail="这是办公/图片文件，不是 CPU trace 或解析表。")
     if lower.endswith((".xls", ".xlsb")):
         raise HTTPException(status_code=400, detail="请另存为 .xlsx 或 .csv 后再导入。")
-    n = max(1, min(int(top_n or 10), 50))
     table = is_table_file(name)
     suffix = Path(name).suffix if Path(name).suffix else ".trace"
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
@@ -129,19 +151,9 @@ async def parse_trace(
         tmp.close()
         if total == 0:
             raise HTTPException(status_code=400, detail="空文件")
-
-        def work():
-            if table:
-                return load_table(tmp_path, name)
-            return analyze_path(tmp_path, top_n=n, filename=name)
-
-        result = await asyncio.to_thread(work)
+        return await _analyze_file(Path(tmp_path), name, top_n)
     except HTTPException:
         raise
-    except ValueError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"解析失败：{exc}"}, status_code=400)
     finally:
         try:
             tmp.close()
@@ -151,12 +163,6 @@ async def parse_trace(
             os.unlink(tmp_path)
         except OSError:
             pass
-    if not isinstance(result, dict):
-        return JSONResponse({"ok": False, "error": "解析结果无效"}, status_code=400)
-    result["ok"] = True
-    result["file"] = name
-    cid = _put_result(result)
-    return _slim(result, cid, name)
 
 
 @router.get("/api/v1/host-analysis/latest")

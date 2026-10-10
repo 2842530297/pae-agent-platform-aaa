@@ -1,6 +1,6 @@
 ---
 name: "host-analysis"
-description: "Host CPU 线程调度分析：上传 ftrace / perf script / tracing JSON 后查看 Top N 运行时长、被线程打断、资源受限、中断、切换与迁移。用户问 host trace、线程抢占、CPU 迁移时使用。数字只能来自 get_host_context，不要编造时长。"
+description: "Host CPU 线程调度分析：工作台本机精确选单个文件导入 ftrace / perf script / tracing JSON / 已解析 xlsx/csv 后查看 Top N 运行时长、被线程打断、资源受限、中断、切换与迁移。用户问 host trace、线程抢占、CPU 迁移时使用。数字只能来自 get_host_context，不要编造时长。"
 ---
 
 # Host 线程分析

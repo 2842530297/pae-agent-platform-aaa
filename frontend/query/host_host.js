@@ -1,5 +1,5 @@
-/* host_host.js — 工作台挂载 Host CPU：上传解析，浏览器只记 cacheId。
- * 原文不落盘；解析表缓存在前端进程。
+/* host_host.js — 工作台挂载 Host CPU：本机精确选 trace/xlsx 文件
+ * （不同于 Profiling 选目录），交给前端进程解析；只记 cacheId，原文不落盘。
  */
 (function (root) {
   "use strict";
@@ -242,6 +242,99 @@
     });
   }
 
+  function applyParseResult(pack, label) {
+    var data = pack.data;
+    if (!pack.httpOk || !data || data.ok === false || !data.cacheId) {
+      var msg = (data && (data.error || data.detail)) || "解析失败";
+      if (Array.isArray(msg)) msg = msg.map(function (x) { return x.msg || x; }).join("; ");
+      throw new Error(String(msg));
+    }
+    return persist({
+      name: label || data.file || "host-trace",
+      cacheId: data.cacheId,
+      summary: data.summary || {},
+      format: data.format,
+      threadCount: data.threadCount
+    });
+  }
+
+  function pickHostFile() {
+    /* 不限制扩展名：cpu_trace_all 等无后缀文件需可见；xlsx/csv/ftrace 同样可选 */
+    if (typeof window !== "undefined" && typeof window.showOpenFilePicker === "function") {
+      return window.showOpenFilePicker({
+        id: "pa-host-trace-file",
+        multiple: false
+      }).then(function (handles) {
+        var h = handles && handles[0];
+        if (!h) {
+          var err = new Error("AbortError");
+          err.name = "AbortError";
+          throw err;
+        }
+        return h.getFile();
+      });
+    }
+    return new Promise(function (resolve, reject) {
+      if (typeof document === "undefined") {
+        reject(new Error("当前环境无法选择文件"));
+        return;
+      }
+      var input = document.createElement("input");
+      input.type = "file";
+      input.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;";
+      var done = false;
+      function finish(fn, val) {
+        if (done) return;
+        done = true;
+        try { input.remove(); } catch (e) {}
+        fn(val);
+      }
+      function onCancel() {
+        var err = new Error("AbortError");
+        err.name = "AbortError";
+        finish(reject, err);
+      }
+      input.addEventListener("change", function () {
+        var f = input.files && input.files[0];
+        if (!f) {
+          onCancel();
+          return;
+        }
+        finish(resolve, f);
+      });
+      input.addEventListener("cancel", onCancel);
+      document.body.appendChild(input);
+      try {
+        if (typeof input.showPicker === "function") input.showPicker();
+        else input.click();
+      } catch (e) {
+        try { input.click(); } catch (e2) { finish(reject, e2); }
+      }
+    });
+  }
+
+  /** 精确选单个 trace / Excel 文件（任意 PC 打开页面均可选本机文件）。 */
+  function mount() {
+    if (!activeGroupId()) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
+    if (busy) return Promise.resolve();
+    setStatus("正在选择 Host trace / 解析表文件…");
+    return pickHostFile().then(function (file) {
+      if (!file) {
+        setStatus("未选择文件", "bad");
+        return null;
+      }
+      return ingest(file);
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") {
+        setStatus("");
+        return null;
+      }
+      var msg = (err && err.message) || String(err || "选择文件失败");
+      setStatus(msg, "bad");
+      return null;
+    });
+  }
+
   function ingest(file) {
     if (!file) return Promise.resolve();
     if (!activeGroupId()) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
@@ -251,9 +344,10 @@
       setStatus("请另存为 .xlsx 或 .csv 后再导入。", "bad");
       return Promise.resolve();
     }
+    var isTable = /\.(xlsx|xlsm|csv)$/.test(lower);
     setWork(true);
     var mb = file.size ? (file.size / (1024 * 1024)).toFixed(1) : "?";
-    var kind = /\.(xlsx|xlsm|csv)$/.test(lower) ? "解析表" : "Host trace";
+    var kind = isTable ? "解析表" : "Host trace";
     setStatus("正在解析" + kind + "「" + file.name + "」（" + mb + " MB）…");
     var fd = new FormData();
     fd.append("file", file, file.name);
@@ -265,19 +359,7 @@
         return { httpOk: resp.ok, data: null };
       });
     }).then(function (pack) {
-      var data = pack.data;
-      if (!pack.httpOk || !data || data.ok === false || !data.cacheId) {
-        var msg = (data && (data.error || data.detail)) || "解析失败";
-        if (Array.isArray(msg)) msg = msg.map(function (x) { return x.msg || x; }).join("; ");
-        throw new Error(String(msg));
-      }
-      return persist({
-        name: file.name,
-        cacheId: data.cacheId,
-        summary: data.summary || {},
-        format: data.format,
-        threadCount: data.threadCount
-      });
+      return applyParseResult(pack, file.name);
     }).catch(function (err) {
       setStatus("本地文件「" + file.name + "」：" + ((err && err.message) || err), "bad");
     }).finally(function () { setWork(false); });
@@ -407,13 +489,15 @@
     if (!fileEl || fileEl.getAttribute("data-pae-bound")) return;
     fileEl.setAttribute("data-pae-bound", "1");
     fileEl.addEventListener("change", function () {
-      if (fileEl.files && fileEl.files[0]) ingest(fileEl.files[0]);
+      var f = fileEl.files && fileEl.files[0];
       fileEl.value = "";
+      if (f) ingest(f);
     });
   }
 
   root.PA = root.PA || {};
   root.PA.hostTrace = {
+    mount: mount,
     ingest: ingest,
     ingestResult: persist,
     clear: clear,

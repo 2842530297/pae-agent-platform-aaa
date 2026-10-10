@@ -1,10 +1,11 @@
 # 平台架构
 
-平台只有三项能力，都在**浏览器里算完**：
+平台只有四项能力：
 
 - **AI负载分析**：本地解析昇腾 Profiling 目录，不上传 CSV
 - **显存计算**：同源 KV Cache 计算器，模型 config 离线内置
 - **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
+- **Host分析**：上传 Host CPU trace，由前端进程调用 `trace_analyzer.py` 解析（原文不落盘）
 
 右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 今日）。
 
@@ -28,10 +29,10 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ```
 ┌────────────────────────────────────────────────────────────────────┐
 │ 前端界面                                                             │
-│  壳导航 · 工作台数据组 · 负载分析 · 显存页 · 调度仿真 what-if     │
+│  壳导航 · 工作台数据组 · 负载分析 · 显存页 · 调度仿真 what-if · Host 线程分析     │
 ├────────────────────────────────────────────────────────────────────┤
-│ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler │
-│         PA.query.get('profiling' | 'memory' | 'scheduler' | 'servicelog') │
+│ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler / host-analysis │
+│         PA.query.get('profiling' | 'memory' | 'scheduler' | 'servicelog' | 'hostcpu') │
 ├────────────────────────────────────────────────────────────────────┤
 │ query 层：core 总线 · 数据组 · host/pipeline · profiling · memory · scheduler · servicelog │
 ├────────────────────────────────────────────────────────────────────┤
@@ -46,16 +47,17 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
          ├─ HEAD  /query/core.js + group.js + /query/host.js + group_host.js + shell.js + agent
-         ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler
+         ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler / #host-analysis
          ├─ 主区  按 hash 显示一个 .view
          │         ├─ 工作台  数据组 → 组内挂载 Profiling + 调度三源
          │         ├─ #frame-workload   → /workload-analysis/?embed=1
          │         ├─ #frame-kv         → /kv-calculator/?embed=1
-         │         └─ #frame-scheduler  → /vllm-scheduler/?embed=1
+         │         ├─ #frame-scheduler  → /vllm-scheduler/?embed=1
+         │         └─ #frame-host       → /host-analysis/?embed=1
          └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
 ```
 
-Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload` / `paeEnsureScheduler`）才赋值。`gr.HTML` 在进程启动时读入 `shell/index.html`；工作台若看不到新挂载块，重启前端进程。调度挂载框也会从 `/shell/index.html` 补进 DOM，不单依赖这份启动快照。
+Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `shell.js`，由 `app.py` 的 `HEAD` 加载。iframe 初始 `src=about:blank`，第一次进入该页（或 `paeEnsureKv` / `paeEnsureWorkload` / `paeEnsureScheduler` / `paeEnsureHost`）才赋值。`gr.HTML` 在进程启动时读入 `shell/index.html`；工作台若看不到新挂载块，重启前端进程。调度挂载框也会从 `/shell/index.html` 补进 DOM，不单依赖这份启动快照。
 
 | 侧栏 hash | 页面目录 | iframe | 查询源 id | Skill |
 |-----------|----------|--------|-----------|-------|
@@ -63,6 +65,7 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 | `#workload-analysis` | `frontend/workload-analysis/` | `#frame-workload` | `profiling` | `profiling-query` |
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory`（表单预填另读 `servicelog`） | `kv-calculator` |
 | `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
+| `#host-analysis` | `frontend/host-analysis/` | `#frame-host` | `hostcpu` | `host-analysis` |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
@@ -177,12 +180,14 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/workload-analysis/` | 负载分析 |
 | `/kv-calculator/` | 显存计算 |
 | `/vllm-scheduler/` | 调度仿真 |
+| `/host-analysis/` | Host 线程分析 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
 | `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
 | `/shell/` | `shell.js` / `shell.css` |
 | `/skills/` | `catalog.json` 与各 `SKILL.md` |
 | `/api/v1/profiling-openai/` | 同源对话代理 |
 | `/api/v1/web-fetch` | 同源网页抓取代理（backend 代拉 HTTPS） |
+| `/api/v1/host-analysis/parse` | 上传 Host trace，调用 `trace_analyzer.py`（不落盘） |
 | `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
 | `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
 | `/api/v1/stats/pageview` | 同源上报打开次数（POST） |
@@ -213,10 +218,12 @@ frontend/query/pipeline.js           读目录写入 IndexedDB（无 UI）
 frontend/query/profiling.js          profiling 源（get_hot_ops 等）
 frontend/query/kv_calculator.js      memory 源（get_context / estimate）
 frontend/query/vllm_scheduler.js     scheduler 源（get_context / simulate）
+frontend/query/host_analysis.js      hostcpu 源（get_context）
 frontend/agent/                      助手（src/ → npm run build → dist/agent.bundle.js）
 frontend/workload-analysis/          可视化（embed 不导入）
 frontend/kv-calculator/              显存计算界面（公式在页内 engine）
 frontend/vllm-scheduler/             调度仿真（embed 只消费工作台 payload）
+frontend/host-analysis/              Host 线程分析（上传 trace → trace_analyzer.py）
 skills/catalog.json                  Discovery
 skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试

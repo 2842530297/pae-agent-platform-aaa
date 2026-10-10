@@ -18,6 +18,7 @@ from urllib.parse import unquote
 
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
+HTML_NO_STORE = "no-store, no-cache"
 HASH_LEN = 12
 QUERY_KEY = "h"
 
@@ -32,6 +33,7 @@ _HTML_PREFIXES = (
     "/workload-analysis",
     "/kv-calculator",
     "/vllm-scheduler",
+    "/host-analysis",
     "/shell",
 )
 _STATIC_PREFIXES = _HTML_PREFIXES + ("/agent", "/query")
@@ -136,6 +138,22 @@ class StaticCache:
 
         return _ASSET_REF.sub(repl, html)
 
+    def html_disk_path(self, url_path: str) -> Path | None:
+        path = url_path or ""
+        for prefix, root in self.mounts:
+            if path != prefix and not path.startswith(prefix + "/"):
+                continue
+            rel = path[len(prefix):].lstrip("/")
+            if not rel or rel.endswith("/"):
+                cand = (root / rel / "index.html") if rel else (root / "index.html")
+            elif rel.endswith(".html"):
+                cand = root / rel
+            else:
+                continue
+            if cand.is_file():
+                return cand
+        return None
+
     def should_rewrite_html(self, url_path: str) -> bool:
         path = url_path or ""
         # Gradio mounts at "/" and rewrites the scope to "//"; its <head> is
@@ -147,9 +165,9 @@ class StaticCache:
 
     def cache_control(self, url_path: str, query_h: str | None, *, html: bool) -> str | None:
         path = url_path or ""
-        if html or path in ("/", "//") or path.endswith(".html"):
+        if html or path in ("/", "//") or path.endswith(".html") or path.endswith("/"):
             if any(path == p or path.startswith(p + "/") for p in _STATIC_PREFIXES) or path in ("/", "//"):
-                return NO_CACHE
+                return HTML_NO_STORE
             return None
         if _VITE_HASHED.search(path.rsplit("/", 1)[-1]):
             if any(path.startswith(p + "/") for p in _STATIC_PREFIXES):

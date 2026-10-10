@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="pae-theme-light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI可视化负载分析平台 · Host 线程分析</title>
+<script>
+(function () {
+  try {
+    var q = location.search || '';
+    var embed = /(?:\?|&)embed=1(?:&|$)/.test(q) || window !== window.top;
+    if (embed) document.documentElement.classList.add('pae-embed');
+    var theme = 'light';
+    var m = /(?:\?|&)theme=(dark|light)(?:&|$)/.exec(q);
+    if (m) theme = m[1];
+    else if (localStorage.getItem('paeTheme') === 'dark') theme = 'dark';
+    document.documentElement.classList.remove('pae-theme-light', 'pae-theme-dark');
+    document.documentElement.classList.add(theme === 'dark' ? 'pae-theme-dark' : 'pae-theme-light');
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    var cid = /(?:\?|&)cacheId=([^&]+)/.exec(q);
+    if (cid) {
+      window.__HA_PREFETCH = fetch('/api/v1/host-analysis/result/' + decodeURIComponent(cid[1])).then(function (resp) {
+        return resp.json().then(function (data) {
+          return { httpOk: resp.ok, data: data };
+        }).catch(function () {
+          return { httpOk: resp.ok, data: null };
+        });
+      });
+    }
+  } catch (e) {
+    document.documentElement.classList.add('pae-theme-light');
+  }
+})();
+</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="logo"><span class="ic">H</span><span>Host 线程调度分析</span></div>
+  <span id="fileName" class="tb-name"></span>
+  <div class="tb-right">
+    <label>列表
+      <select id="listLimit">
+        <option value="all" selected>全部线程</option>
+        <option value="10">前 10</option>
+        <option value="20">前 20</option>
+        <option value="50">前 50</option>
+      </select>
+    </label>
+    <label for="fileInput" class="primary hero-standalone" id="btnPick">选择文件</label>
+    <button id="btnClear" class="hero-standalone" type="button" disabled>清除</button>
+  </div>
+</header>
+<div id="statusbar"></div>
+<div id="hero">
+  <div class="dropzone" id="dropzone">
+    <input id="fileDrop" class="dropzone-file hero-standalone" type="file">
+    <h2 class="hero-standalone">导入 Host CPU 数据</h2>
+    <h2 class="hero-embed">当前数据组未挂载 Host CPU 数据</h2>
+    <p class="hero-standalone">可上传 Linux ftrace / perf script / tracing JSON（可无扩展名，如 <span class="mono">cpu_trace_all</span>），或直接导入已解析的 <span class="mono">.xlsx / .csv</span> 表。</p>
+    <p class="hero-standalone">原始 trace 由本机 <span class="mono">trace_analyzer.py</span> 解析成表后缓存，不落盘原文；浏览器只保留缓存编号。</p>
+    <p class="hero-embed">请回到工作台，在当前数据组中添加 Host CPU trace 或已解析的 xlsx / csv 表。</p>
+    <p id="heroProg" class="hero-prog" hidden></p>
+    <span class="big primary hero-standalone">选择文件</span>
+  </div>
+</div>
+<main id="app">
+  <aside id="left">
+    <div class="lhead"><b id="listTitle">vllm-ascend 线程</b><div id="listMeta">按运行时长排序</div></div>
+    <div class="ltools">
+      <input id="threadSearch" type="search" placeholder="搜索线程名" autocomplete="off">
+      <div class="field-wrap">
+        <button type="button" id="btnHideNoise">筛选</button>
+        <div id="noiseMenu" class="field-menu field-menu-left" hidden></div>
+      </div>
+      <button type="button" id="btnVllmHelp">线程说明</button>
+    </div>
+    <div id="threadList"></div>
+  </aside>
+  <section id="main">
+    <div id="vllmHelp" class="vllm-help" hidden></div>
+    <div class="conclude" id="concludeBox" hidden>
+      <div class="conclude-head">
+        <b>分析结论</b>
+        <span class="conclude-src">由分析助手根据当前解析指标识别性能瓶颈</span>
+        <button type="button" id="btnConclude">重新生成</button>
+      </div>
+      <div class="conclude-body" id="concludeBody"></div>
+    </div>
+    <div class="summ" id="summbar"></div>
+    <div class="jump-bar" id="jumpBar">
+      <span class="title" id="threadTitle">线程名（详细信息）</span>
+      <div class="field-wrap">
+        <button type="button" id="btnFields">显示字段</button>
+        <div id="fieldMenu" class="field-menu" hidden></div>
+      </div>
+      <span class="field-hint" id="fieldHint"></span>
+      <span class="sub" id="threadSub"></span>
+      <label class="cpu-pick">CPU
+        <select id="cpuSel">
+          <option value="all">全部核（统合）</option>
+        </select>
+      </label>
+      <p class="pct-note" id="pctNote">占比大于 <b>5%</b> 的项（<span class="swatch hi-blue">蓝色</span>）表示存在性能问题；大于 <b>10%</b>（<span class="swatch hi-red">红色</span>）更为严重。</p>
+    </div>
+    <div id="pidRows"></div>
+    <div class="chart-box chart-pid">
+      <div class="chart-head">
+        <h3 id="chartTitle">PID Metrics</h3>
+        <div id="chartPager" class="chart-pager" hidden>
+          <button type="button" id="chartPrev">‹</button>
+          <span id="chartPage"></span>
+          <button type="button" id="chartNext">›</button>
+        </div>
+      </div>
+      <canvas id="chartPid"></canvas>
+    </div>
+  </section>
+</main>
+<input id="fileInput" class="sr-file" type="file">
+<div id="toasts"></div>
+<script src="js/format.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/app.js"></script>
+<script src="../query/host_analysis.js"></script>
+</body>
+</html>

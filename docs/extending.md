@@ -112,6 +112,14 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 4. TTFT / TPOT 只能来自 `simulate_scheduler` 的 `metrics`。失败返回 `error`，禁止手编
 5. 三源在工作台挂载（日志 / aisbench HTML / 实测文本）；embed 页只消费 `pae-query`，单独打开仍可导入。不要把 ingest 写进调度页 `app.js`
 
+**Host分析（`host-analysis`）**
+
+1. catalog：`tools` 含 `get_host_context`，`hint` 为 `#host-analysis`
+2. 页在 `frontend/host-analysis/`；解析脚本 `tools/trace_analyzer.py`
+3. 浏览器 `POST /api/v1/host-analysis/parse`（前端进程，不落盘原文）。这是 Host trace，不是 Profiling CSV
+4. `frontend/query/host_analysis.js` 暴露 `PA.hostcpu` 并 `register('hostcpu')`
+5. 时长只能来自 `get_host_context`。未上传时 `ready=false`，禁止手编
+
 **网页抓取（`web-fetch`）**
 
 1. catalog：`tools` 含 `fetch_url`、`read_fetch`，无页面 `hint`

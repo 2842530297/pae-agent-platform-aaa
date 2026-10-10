@@ -31,6 +31,7 @@ PAGE_META: dict[str, str] = {
     "workload-analysis": "AI负载分析",
     "kv-calculator": "显存计算",
     "vllm-scheduler": "调度仿真",
+    "host-analysis": "Host分析",
 }
 
 

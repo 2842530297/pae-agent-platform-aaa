@@ -34,6 +34,15 @@
       "hint": "#vllm-scheduler"
     },
     {
+      "id": "host-analysis",
+      "name": "Host分析",
+      "description": "Host CPU 线程调度分析：上传 ftrace / perf script / tracing JSON 后查看 Top N 运行时长、被线程打断、资源受限、中断、切换与迁移。问 host trace、线程抢占或 CPU 迁移时使用。数字只能来自 get_host_context，不要编造时长。",
+      "handler": "local",
+      "status": "ready",
+      "tools": ["get_host_context", "skill_detect"],
+      "hint": "#host-analysis"
+    },
+    {
       "id": "web-fetch",
       "name": "网页抓取",
       "description": "通过平台后端拉取公网 HTTPS 页面/文档纯文本。用户给出链接要摘要或核对在线文档时使用。内容只能来自 fetch_url，不要编造网页内容。",

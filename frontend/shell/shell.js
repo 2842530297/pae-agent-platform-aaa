@@ -5,12 +5,14 @@
     home: { title: '工作台' },
     'workload-analysis': { title: 'AI负载分析' },
     'kv-calculator': { title: '显存计算' },
-    'vllm-scheduler': { title: '调度仿真' }
+    'vllm-scheduler': { title: '调度仿真' },
+    'host-analysis': { title: 'Host分析' }
   };
   var KV_LOCAL = '/kv-calculator/';
   var SCHED_LOCAL = '/vllm-scheduler/';
+  var HOST_LOCAL = '/host-analysis/';
   var current = 'home';
-  var loaded = { workload: false, kv: false, scheduler: false };
+  var loaded = { workload: false, kv: false, scheduler: false, host: false };
   var profilingCtx = null;
 
   var KEY = 'paeSid';
@@ -183,7 +185,7 @@
     if (document.body) document.body.classList.toggle('dark', dark);
     try { localStorage.setItem('paeTheme', dark ? 'dark' : 'light'); } catch (e) {}
     try {
-      ['frame-workload', 'frame-kv', 'frame-scheduler'].forEach(function (id) {
+      ['frame-workload', 'frame-kv', 'frame-scheduler', 'frame-host'].forEach(function (id) {
         var frame = document.getElementById(id);
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
@@ -228,7 +230,7 @@
   }
 
   function markNav(page) {
-    ['home', 'workload-analysis', 'kv-calculator', 'vllm-scheduler'].forEach(function (id) {
+    ['home', 'workload-analysis', 'kv-calculator', 'vllm-scheduler', 'host-analysis'].forEach(function (id) {
       var el = document.getElementById('nav-' + id);
       if (el) el.classList.toggle('is-active', id === page);
     });
@@ -344,6 +346,49 @@
     return document.getElementById('frame-scheduler');
   };
 
+  function ensureHost() {
+    var frame = document.getElementById('frame-host');
+    if (!frame) return;
+    if (!loaded.host) {
+      frame.addEventListener('load', function () {
+        try {
+          frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+        } catch (e) {}
+        try {
+          if (window.PA && window.PA.hostTrace && window.PA.hostTrace.pushToFrame) {
+            window.PA.hostTrace.pushToFrame();
+          }
+        } catch (e) {}
+      });
+      var cid = '';
+      try {
+        if (window.PA && window.PA.hostTrace && window.PA.hostTrace.current) {
+          var cur = window.PA.hostTrace.current();
+          cid = (cur && cur.cacheId) || '';
+        }
+      } catch (e) {}
+      var src = HOST_LOCAL + '?embed=1&theme=' + currentTheme();
+      if (cid) src += '&cacheId=' + encodeURIComponent(cid);
+      src += '&v=' + Date.now();
+      frame.src = src;
+      loaded.host = true;
+      return;
+    }
+    try {
+      frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+    } catch (e) {}
+    try {
+      if (window.PA && window.PA.hostTrace && window.PA.hostTrace.pushToFrame) {
+        window.PA.hostTrace.pushToFrame();
+      }
+    } catch (e) {}
+  }
+
+  window.paeEnsureHost = function () {
+    ensureHost();
+    return document.getElementById('frame-host');
+  };
+
   function go(page, push) {
     if (!PAGES[page]) page = 'home';
     current = page;
@@ -353,6 +398,7 @@
     if (page === 'workload-analysis') ensureWorkload();
     if (page === 'kv-calculator') ensureKv();
     if (page === 'vllm-scheduler') ensureScheduler();
+    if (page === 'host-analysis') ensureHost();
     if (location.hash.replace(/^#/, '') !== page) {
       history.replaceState(null, '', '#' + page);
     }
@@ -407,13 +453,22 @@
   window.addEventListener('pae-query', function () { sendKvInit(); });
 
   document.addEventListener('click', function (e) {
-    var a = e.target.closest && e.target.closest('a[href^="#"]');
-    if (!a) return;
-    var page = (a.getAttribute('href') || '').replace(/^#/, '');
+    var hit = e.target.closest && e.target.closest('#pae-nav .nav-btn, .home-grid .home-card');
+    if (!hit) return;
+    var page = hit.getAttribute('data-page')
+      || (hit.getAttribute('href') || '').replace(/^#/, '')
+      || (hit.id || '').replace(/^nav-/, '');
     if (!PAGES[page]) return;
     e.preventDefault();
+    e.stopImmediatePropagation();
     go(page, true);
-  });
+  }, true);
+
+  document.addEventListener('submit', function (e) {
+    if (e.target && e.target.querySelector && e.target.querySelector('#pae-shell')) {
+      e.preventDefault();
+    }
+  }, true);
 
   function navToggle() {
     var root = document.documentElement;

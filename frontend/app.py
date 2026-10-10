@@ -20,8 +20,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
+from frontend.host_analysis_api import router as host_analysis_router
 from frontend.static_cache import (
-    NO_CACHE,
+    HTML_NO_STORE,
     QUERY_KEY,
     StaticCache,
     apply_cache_headers,
@@ -33,6 +34,7 @@ SHELL = FRONT / "shell"
 WORKLOAD = FRONT / "workload-analysis"
 KVAPP = FRONT / "kv-calculator"
 SCHEDAPP = FRONT / "vllm-scheduler"
+HOSTAPP = FRONT / "host-analysis"
 AGENT = FRONT / "agent"
 QUERY = FRONT / "query"
 SKILLS = ROOT / "skills"
@@ -74,6 +76,7 @@ html, body {
 <script src="__GROUP_JS__"></script>
 <script src="__QUERY_HOST__"></script>
 <script src="__GROUP_HOST__"></script>
+<script src="__HOST_TRACE_HOST__"></script>
 <script src="__SHELL_JS__" defer></script>
 <script src="__AGENT_MD__" defer></script>
 <script src="__AGENT_JS__" defer></script>
@@ -183,6 +186,7 @@ def _render_head(cache: StaticCache) -> str:
         .replace("__GROUP_JS__", cache.url("/query/group.js"))
         .replace("__QUERY_HOST__", cache.url("/query/host.js"))
         .replace("__GROUP_HOST__", cache.url("/query/group_host.js"))
+        .replace("__HOST_TRACE_HOST__", cache.url("/query/host_host.js"))
         .replace("__SHELL_JS__", cache.url("/shell/shell.js"))
         .replace("__AGENT_MD__", cache.url("/agent/md.js"))
         .replace("__AGENT_JS__", cache.url("/agent/dist/agent.bundle.js"))
@@ -234,6 +238,7 @@ def create_app() -> FastAPI:
             ("/workload-analysis", WORKLOAD),
             ("/kv-calculator", KVAPP),
             ("/vllm-scheduler", SCHEDAPP),
+            ("/host-analysis", HOSTAPP),
         ]
     )
     app = FastAPI(
@@ -243,6 +248,7 @@ def create_app() -> FastAPI:
         redirect_slashes=False,
     )
     app.include_router(chat_router)
+    app.include_router(host_analysis_router)
 
     @app.get("/health")
     def health():
@@ -268,6 +274,8 @@ def create_app() -> FastAPI:
         app.mount("/kv-calculator", StaticFiles(directory=str(KVAPP), html=True), name="kv-calculator")
     if SCHEDAPP.is_dir():
         app.mount("/vllm-scheduler", StaticFiles(directory=str(SCHEDAPP), html=True), name="vllm-scheduler")
+    if HOSTAPP.is_dir():
+        app.mount("/host-analysis", StaticFiles(directory=str(HOSTAPP), html=True), name="host-analysis")
     if AGENT.is_dir():
         app.mount("/agent", StaticFiles(directory=str(AGENT)), name="agent")
     if SHELL.is_dir():
@@ -290,26 +298,27 @@ def create_app() -> FastAPI:
         path = request.scope.get("path") or ""
         ctype = (response.headers.get("content-type") or "").lower()
         is_html = "text/html" in ctype
-        if is_html and request.method == "GET" and cache.should_rewrite_html(path):
-            body = await read_response_body(response)
-            try:
-                text = body.decode("utf-8")
-            except UnicodeDecodeError:
-                text = None
-            headers = dict(response.headers)
-            for key in list(headers):
-                if str(key).lower() in ("content-length", "content-type"):
-                    headers.pop(key, None)
-            apply_cache_headers(headers, NO_CACHE)
+        rewrite = request.method == "GET" and cache.should_rewrite_html(path)
+        if rewrite and (is_html or response.status_code == 304):
+            text = None
+            if response.status_code == 200 and is_html:
+                body = await read_response_body(response)
+                try:
+                    text = body.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = None
             if text is None:
-                from starlette.responses import Response as RawResponse
-                return RawResponse(body, status_code=response.status_code, headers=headers, media_type=ctype)
-            page = path if path.endswith("/") or path.endswith(".html") else path + "/"
-            return HTMLResponse(
-                cache.rewrite_html(text, page),
-                status_code=response.status_code,
-                headers=headers,
-            )
+                disk = cache.html_disk_path(path)
+                if disk is not None:
+                    text = disk.read_text(encoding="utf-8")
+            if text is not None:
+                headers = dict(response.headers)
+                for key in list(headers):
+                    if str(key).lower() in ("content-length", "content-type", "etag", "last-modified"):
+                        headers.pop(key, None)
+                apply_cache_headers(headers, HTML_NO_STORE)
+                page = path if path.endswith("/") or path.endswith(".html") else path + "/"
+                return HTMLResponse(cache.rewrite_html(text, page), status_code=200, headers=headers)
         cc = cache.cache_control(path, request.query_params.get(QUERY_KEY), html=is_html)
         if cc:
             apply_cache_headers(response.headers, cc)

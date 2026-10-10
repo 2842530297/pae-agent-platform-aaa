@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient
 
-from frontend.static_cache import HASH_LEN, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
-from frontend.app import AGENT, KVAPP, QUERY, SCHEDAPP, SHELL, WORKLOAD, app
+from frontend.static_cache import HASH_LEN, HTML_NO_STORE, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
+from frontend.app import AGENT, HOSTAPP, KVAPP, QUERY, SCHEDAPP, SHELL, WORKLOAD, app
 
 
 def _cc(resp) -> str:
@@ -28,6 +28,7 @@ def main() -> None:
             ("/workload-analysis", WORKLOAD),
             ("/kv-calculator", KVAPP),
             ("/vllm-scheduler", SCHEDAPP),
+            ("/host-analysis", HOSTAPP),
         ]
     )
     assert cache.digest_for("/shell/shell.js")
@@ -45,6 +46,8 @@ def main() -> None:
     assert cache.digest_for("/workload-analysis/js/main.js")
     assert cache.digest_for("/kv-calculator/js/app.js")
     assert cache.digest_for("/vllm-scheduler/js/app.js")
+    assert cache.digest_for("/host-analysis/js/app.js")
+    assert cache.digest_for("/query/host_analysis.js")
     assert cache.digest_for("/agent/src/main.js") is None
 
     html = cache.rewrite_html(
@@ -63,7 +66,7 @@ def main() -> None:
     assert cache.cache_control("/shell/shell.js", digest, html=False) == IMMUTABLE
     assert cache.cache_control("/shell/shell.js", "0" * HASH_LEN, html=False) == NO_CACHE
     assert cache.cache_control("/shell/shell.js", None, html=False) == NO_CACHE
-    assert cache.cache_control("/workload-analysis/", None, html=True) == NO_CACHE
+    assert cache.cache_control("/workload-analysis/", None, html=True) == HTML_NO_STORE
 
     with TestClient(app) as client:
         home = client.get("/")
@@ -92,6 +95,21 @@ def main() -> None:
         assert sched.status_code == 200
         assert f"js/app.js?{QUERY_KEY}=" in sched.text
         assert f"../query/vllm_scheduler.js?{QUERY_KEY}=" in sched.text
+
+        host = client.get("/host-analysis/")
+        assert host.status_code == 200
+        assert "no-store" in _cc(host)
+        assert "etag" not in {k.lower() for k in host.headers}
+        assert f"js/app.js?{QUERY_KEY}=" in host.text
+        assert f"../query/host_analysis.js?{QUERY_KEY}=" in host.text
+        stale_html = client.get(
+            "/host-analysis/?embed=1&theme=light",
+            headers={"If-None-Match": host.headers.get("etag") or 'W/"stale"', "If-Modified-Since": "Thu, 01 Jan 2020 00:00:00 GMT"},
+        )
+        assert stale_html.status_code == 200
+        assert f"js/app.js?{QUERY_KEY}=" in stale_html.text
+        app_h = cache.digest_for("/host-analysis/js/app.js")
+        assert f"js/app.js?{QUERY_KEY}={app_h}" in stale_html.text
 
         hashed = cache.url("/shell/shell.js")
         hit = client.get(hashed)

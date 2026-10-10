@@ -1,10 +1,11 @@
 # AI可视化负载分析平台
 
-平台只保留三项能力：
+平台只保留四项能力：
 
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
 - **调度仿真**：本地 vllm-ascend 请求调度 what-if（当前数据组挂载 aisbench 分布图 / 服务化日志 / 实测结果）
+- **Host分析**：上传 Host CPU trace（ftrace / perf script / tracing JSON），由前端进程调用 `trace_analyzer.py` 解析线程调度
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
@@ -54,11 +55,12 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 
 ## 使用
 
-1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真**
+1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真** / **Host分析**
 2. 负载分析页（嵌在平台里）只看已挂载数据；单独打开 `index.html` 时仍可在页内导入。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
 3. 显存计算：同源本地计算器。当前数据组挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。切到无 Profiling 的组时不会沿用上一组预填。不访问外网
 4. 调度仿真：三源在当前数据组内挂载（分布图是仿真负载，日志填服务化基准，实测锚定 TTFT/TPOT/ISL/OSL，不必一次挂齐）。平台内调度页不导入；单独打开 `index.html` 时仍可在页内导入前三源。调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
-5. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）；问调度则 `activate_skill("vllm-scheduler")` 再用 `simulate_scheduler`
+5. 右侧助手跨页面常驻。Skill 按需激活：问热算子先 `activate_skill("profiling-query")`；问显存则 `activate_skill("kv-calculator")` 再用 `estimate_memory`（不要手编 GiB）；问调度则 `activate_skill("vllm-scheduler")` 再用 `simulate_scheduler`；问 Host 线程 / ftrace 则 `activate_skill("host-analysis")` 再用 `get_host_context`
+6. Host分析：在该页上传 trace 文件。解析在前端进程完成，原文不落盘；不是数据组挂载。时长数字只能来自解析结果
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
 
@@ -71,6 +73,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 | `profiling-query` | 浏览器本地：热算子 / 模块 / chunk 对比 |
 | `kv-calculator` | 同源页 + `estimate_memory` 返回每 rank 预算链 GiB |
 | `vllm-scheduler` | 同源页 + `simulate_scheduler` 返回 TTFT / TPOT / E2EL |
+| `host-analysis` | Host 分析页 + `get_host_context` 返回已解析的线程 Top N 与打断指标 |
 
 ## 文档与目录
 
@@ -78,6 +81,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/vllm-scheduler/`、`skills/catalog.json`
 - 负载分析：`frontend/workload-analysis/`
+- Host分析：`frontend/host-analysis/`（`tools/trace_analyzer.py` + `POST /api/v1/host-analysis/parse`）
 - 分析助手：`frontend/agent/` → `npm run build` → `dist/agent.bundle.js`
 - 显存页：`frontend/kv-calculator/`（挂到 `/kv-calculator/`）
 - 调度仿真：`frontend/vllm-scheduler/`（挂到 `/vllm-scheduler/`）

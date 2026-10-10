@@ -6,7 +6,13 @@
     if (typeof module !== 'undefined' && module.exports) module.exports = root.PA.group;
     return;
   }
+  var prev = root.PA && root.PA.group;
   var api = factory(root);
+  if (prev && typeof prev === 'object') {
+    ['bindUi', 'restore', 'applyActive', 'syncBusy', 'loadStore', 'renderBoard'].forEach(function (k) {
+      if (typeof prev[k] === 'function' && typeof api[k] !== 'function') api[k] = prev[k];
+    });
+  }
   root.PA = root.PA || {};
   root.PA.group = api;
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
@@ -22,7 +28,7 @@ function (root) {
   var MIGRATE_KEY = 'pa:group:migrateAsked';
   var SLOTS = ['log', 'plot', 'stats'];
   var FAT_SLOTS = ['log', 'plot', 'stats', 'logP', 'logD', 'pdMode'];
-  var MEMBER_KINDS = ['profiling', 'log', 'plot', 'stats'];
+  var MEMBER_KINDS = ['profiling', 'log', 'plot', 'stats', 'host'];
 
   var cache = { list: [], activeId: null, rec: null };
   var work = 0;
@@ -38,6 +44,10 @@ function (root) {
 
   function schedKey(gid, slot) {
     return 'pa:g:' + gid + ':sched:' + slot;
+  }
+
+  function hostKey(gid) {
+    return 'pa:g:' + gid + ':host:trace';
   }
 
   function emptyMembers() {
@@ -208,6 +218,8 @@ function (root) {
         ? store().deleteDataset(ds).catch(function () { return null; })
         : Promise.resolve();
       return pDel.then(function () { return dropSched(id); }).then(function () {
+        return store().kvDel(hostKey(id));
+      }).then(function () {
         return store().kvDel(recKey(id));
       }).then(function () { return listMeta(); }).then(function (ls) {
         ls = (ls || []).filter(function (m) { return m.id !== id; });
@@ -300,6 +312,8 @@ function (root) {
       var name = sch[slot];
       if (name) members[slot] = name;
     });
+    if (rec.members.host) members.host = rec.members.host;
+    else missing.push('host');
     var pdMode = sch.pdMode === 'disagg' ? 'disagg' : 'colocated';
     var hasProfiling = !!rec.members.profiling;
     var hasPlot = !!sch.plot;
@@ -390,6 +404,7 @@ function (root) {
     ACTIVE_KEY: ACTIVE_KEY,
     MIGRATE_KEY: MIGRATE_KEY,
     schedKey: schedKey,
+    hostKey: hostKey,
     emptyMembers: emptyMembers,
     list: listMeta,
     get: get,

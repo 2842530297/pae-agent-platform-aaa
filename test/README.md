@@ -6,7 +6,7 @@
 test/
   README.md
   verify_api.py                 FastAPI 代理契约 + 访问量落盘
-  verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /agent /query /skills）
+  verify_frontend.py            Gradio 壳与静态挂载（/ /workload-analysis /kv-calculator /host-analysis /agent /query /skills）
   verify_static_cache.py        JS/CSS 内容 hash（?h=）与 immutable 缓存头
   verify_web_fetch_url.py       web_fetch URL 校验（SSRF / allowlist，无网络）
   query/
@@ -23,6 +23,9 @@ test/
   vllm-scheduler/
     parser.js                   服务化日志 / aisbench 文本解析
     engine.js                   调度仿真引擎 what-if 方向
+  host-analysis/
+    test_analyzer.py            ftrace / perf / chrome JSON 解析
+    fixtures/sample.ftrace      合成调度 trace
 ```
 
 ## 日常回归（仓库根）
@@ -35,6 +38,7 @@ node test/workload-analysis/test.js
 node test/kv-calculator/unit.mjs
 node test/vllm-scheduler/parser.js
 node test/vllm-scheduler/engine.js
+PYTHONPATH=. python3 test/host-analysis/test_analyzer.py
 PYTHONPATH=. python3 test/verify_api.py
 PYTHONPATH=. python3 test/verify_frontend.py
 PYTHONPATH=. python3 test/verify_static_cache.py

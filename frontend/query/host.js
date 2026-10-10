@@ -37,6 +37,11 @@
   function loadScript(src) {
     return new Promise(function (res, rej) {
       if (document.querySelector('script[data-pae-engine="' + src + '"]')) { res(); return; }
+      var list = document.getElementsByTagName('script');
+      for (var i = 0; i < list.length; i++) {
+        var ssrc = list[i].src || '';
+        if (ssrc.indexOf(src) !== -1) { res(); return; }
+      }
       var s = document.createElement('script');
       s.src = src;
       s.async = false;
@@ -71,6 +76,17 @@
       return loadScript('/query/scheduler_host.js');
     });
     return schedHostP;
+  }
+
+  var hostTraceP = null;
+  function loadHostTraceHost() {
+    if (hostTraceP) return hostTraceP;
+    if (root.PA && root.PA.hostTrace) {
+      hostTraceP = Promise.resolve();
+      return hostTraceP;
+    }
+    hostTraceP = loadScript('/query/host_host.js');
+    return hostTraceP;
   }
 
   function groupApi() { return root.PA && root.PA.group; }
@@ -510,6 +526,9 @@
     renderList([]);
     loadSchedHost().then(function () {
       if (root.PA.schedHost && root.PA.schedHost.bindUi) root.PA.schedHost.bindUi();
+    });
+    loadHostTraceHost().then(function () {
+      if (root.PA.hostTrace && root.PA.hostTrace.bindUi) root.PA.hostTrace.bindUi();
     });
   }
 

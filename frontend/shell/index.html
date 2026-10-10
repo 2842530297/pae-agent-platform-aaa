@@ -38,12 +38,13 @@
       <div class="nav-logo-sub">平台</div>
     </div>
   </div>
-  <a class="nav-btn is-active" id="nav-home" href="#home">工作台</a>
+  <a class="nav-btn is-active" id="nav-home" href="#home" data-page="home">工作台</a>
   <div class="nav-section" aria-hidden="true"></div>
-  <a class="nav-btn" id="nav-workload-analysis" href="#workload-analysis">AI负载分析</a>
-  <a class="nav-btn" id="nav-kv-calculator" href="#kv-calculator">显存计算</a>
-  <a class="nav-btn" id="nav-vllm-scheduler" href="#vllm-scheduler">调度仿真</a>
-  <p class="nav-note">数据在浏览器本地解析，不上传。右侧助手跨页面常驻。</p>
+  <a class="nav-btn" id="nav-workload-analysis" href="#workload-analysis" data-page="workload-analysis">AI负载分析</a>
+  <a class="nav-btn" id="nav-kv-calculator" href="#kv-calculator" data-page="kv-calculator">显存计算</a>
+  <a class="nav-btn" id="nav-vllm-scheduler" href="#vllm-scheduler" data-page="vllm-scheduler">调度仿真</a>
+  <a class="nav-btn" id="nav-host-analysis" href="#host-analysis" data-page="host-analysis">Host分析</a>
+  <p class="nav-note">Profiling / 显存 / 调度在浏览器本地解析。Host trace 上传到前端进程解析，不落盘。右侧助手跨页面常驻。</p>
 </aside>
 
 <div id="pae-main">
@@ -65,7 +66,7 @@
           <p id="homeVisitStats" class="home-visit-stats" hidden></p>
         </div>
         <h1>工作台</h1>
-        <p>每个框是一组相关联的数据。右边一格的 + 新建数据组；框内用弹窗添加 Profiling、服务化日志、请求分布图或实测结果。同一时间只有一组生效。</p>
+        <p>每个框是一组相关联的数据。右边一格的 + 新建数据组；框内用弹窗添加 Profiling、服务化日志、请求分布图、实测结果或 Host CPU trace。同一时间只有一组生效。</p>
       </div>
       <div class="home-groups" id="groupBar">
         <div class="home-groups-track">
@@ -155,12 +156,13 @@
             <div class="dzFile" id="dzFileSchedStats" hidden></div>
           </div>
           <input type="file" id="fileSchedStats" hidden accept=".txt,.log,.md,.markdown,.csv">
+          <input type="file" id="fileHostTrace" hidden>
         </div>
         <p id="schedMountStatus" class="home-mount-status"></p>
       </div>
       </div>
       <div class="home-grid">
-        <a class="home-card" href="#workload-analysis" data-page="workload-analysis">
+        <button type="button" class="home-card" data-page="workload-analysis">
           <div class="home-card-top">
             <span class="home-icon">负载</span>
             <span class="home-badge">本地解析</span>
@@ -168,8 +170,8 @@
           <div class="home-name">AI负载分析</div>
           <p>查看当前数据组已挂载的 Profiling：模型分层与算子耗时。</p>
           <p class="home-open">打开</p>
-        </a>
-        <a class="home-card" href="#kv-calculator" data-page="kv-calculator">
+        </button>
+        <button type="button" class="home-card" data-page="kv-calculator">
           <div class="home-card-top">
             <span class="home-icon mem">显存</span>
             <span class="home-badge">内嵌工具</span>
@@ -177,8 +179,8 @@
           <div class="home-name">显存计算</div>
           <p>本地估算每 rank 可用 KV、权重与并发。当前数据组挂载 Profiling 后可预填模型。</p>
           <p class="home-open">打开</p>
-        </a>
-        <a class="home-card" href="#vllm-scheduler" data-page="vllm-scheduler">
+        </button>
+        <button type="button" class="home-card" data-page="vllm-scheduler">
           <div class="home-card-top">
             <span class="home-icon sched">调度</span>
             <span class="home-badge">内嵌工具</span>
@@ -186,7 +188,16 @@
           <div class="home-name">调度仿真</div>
           <p>当前数据组挂载分布图后，调节 mnbt / mns 看 TTFT、TPOT。</p>
           <p class="home-open">打开</p>
-        </a>
+        </button>
+        <button type="button" class="home-card" data-page="host-analysis">
+          <div class="home-card-top">
+            <span class="home-icon host">Host</span>
+            <span class="home-badge">上传解析</span>
+          </div>
+          <div class="home-name">Host分析</div>
+          <p>上传 ftrace / perf script / tracing JSON，查看线程 Top N 与打断、迁移。</p>
+          <p class="home-open">打开</p>
+        </button>
       </div>
     </section>
     <section id="view-workload-analysis" class="view" data-page="workload-analysis" hidden>
@@ -197,6 +208,9 @@
     </section>
     <section id="view-vllm-scheduler" class="view" data-page="vllm-scheduler" hidden>
       <iframe id="frame-scheduler" title="调度仿真" src="about:blank"></iframe>
+    </section>
+    <section id="view-host-analysis" class="view" data-page="host-analysis" hidden>
+      <iframe id="frame-host" title="Host分析" src="about:blank"></iframe>
     </section>
   </div>
 </div>
@@ -262,7 +276,7 @@
 </div>
 </div>
 
-<script src="/shell/shell.js?v=3"></script>
+<script src="/shell/shell.js?v=4"></script>
 <script src="/agent/md.js?v=2"></script>
 <script src="/agent/dist/agent.bundle.js?v=3" defer></script>
 </body>

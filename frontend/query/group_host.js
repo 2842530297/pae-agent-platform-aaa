@@ -1,7 +1,22 @@
 /* group_host.js — 一组一框；+ 紧挨右侧一格；添加数据源用弹窗。 */
 (function (root) {
   'use strict';
-  if (root.__paeGroupHost) return;
+  function attachApi() {
+    var g = root.PA && root.PA.group;
+    var prev = root.__paeGroupHostApi;
+    if (!g || !prev) return g;
+    g.bindUi = prev.bindUi;
+    g.restore = prev.restore;
+    g.applyActive = prev.applyActive;
+    g.syncBusy = prev.syncBusy;
+    g.loadStore = prev.loadStore;
+    g.renderBoard = prev.renderBoard;
+    return g;
+  }
+  if (root.__paeGroupHost) {
+    attachApi();
+    return;
+  }
   root.__paeGroupHost = true;
 
   var SOURCES = [
@@ -20,10 +35,15 @@
     {
       id: 'stats', label: '实测结果', file: 'fileSchedStats',
       hint: 'aisbench 打屏 / 汇总文本（.log / .md / .txt）。不要用图片。'
+    },
+    {
+      id: 'host', label: 'Host CPU 数据', file: 'fileHostTrace',
+      hint: 'ftrace / cpu_trace_all，或已解析的 .xlsx / .csv 表。'
     }
   ];
-  var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果' };
+  var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果', host: 'Host trace' };
   var modalOnClose = null;
+  var boardSeq = 0;
 
   function $(id) { return document.getElementById(id); }
   function api() { return root.PA && root.PA.group; }
@@ -32,6 +52,7 @@
     var m = rec && rec.members;
     if (!m) return null;
     if (id === 'profiling') return rec._profName || m.profiling || null;
+    if (id === 'host') return m.host || null;
     return (m.scheduler && m.scheduler[id]) || null;
   }
 
@@ -56,6 +77,7 @@
         return g.get(meta.id).then(function (rec) {
           rec = rec || { id: meta.id, name: meta.name, members: g.emptyMembers ? g.emptyMembers() : {} };
           var ds = rec.members && rec.members.profiling;
+          if (ds) rec._profName = ds;
           if (!ds || !root.PA.store || !root.PA.store.getMeta) return rec;
           return root.PA.store.getMeta(ds).then(function (m) {
             rec._profName = (m && m.name) || ds;
@@ -193,7 +215,9 @@
     if (bar) bar.classList.toggle('is-busy', busy);
     var add = $('btnGroupNew');
     if (add) add.disabled = busy;
+    var seq = ++boardSeq;
     return loadRecs().then(function (recs) {
+      if (seq !== boardSeq) return;
       track.textContent = '';
       recs.forEach(function (rec) { track.appendChild(renderCard(rec, busy)); });
       if (hint) hint.hidden = recs.length > 0;
@@ -211,14 +235,18 @@
       renderBoard();
       var host = root.PA.host;
       var sched = root.PA.schedHost;
+      var hostTrace = root.PA.hostTrace;
       if (!rec) {
         if (host && host.clearProfiling) host.clearProfiling();
-        if (sched && sched.loadGroup) return sched.loadGroup(null);
-        return null;
+        var clears = [];
+        if (sched && sched.loadGroup) clears.push(sched.loadGroup(null));
+        if (hostTrace && hostTrace.loadGroup) clears.push(hostTrace.loadGroup(null));
+        return clears.length ? Promise.all(clears) : null;
       }
       var p1 = host && host.applyGroup ? host.applyGroup(rec) : Promise.resolve();
       var p2 = sched && sched.loadGroup ? sched.loadGroup(rec.id) : Promise.resolve();
-      return Promise.all([p1, p2]).then(function () { return renderBoard(); });
+      var p3 = hostTrace && hostTrace.loadGroup ? hostTrace.loadGroup(rec.id) : Promise.resolve();
+      return Promise.all([p1, p2, p3]).then(function () { return renderBoard(); });
     });
   }
 
@@ -280,7 +308,12 @@
       addModalBtn(acts, '删除', 'danger', function () {
         closeModal();
         ensureStore().then(function () {
-          return g.remove(id);
+          var ht = root.PA && root.PA.hostTrace;
+          var p;
+          if (ht && ht.clear && g.activeId() === id) p = ht.clear();
+          else if (ht && ht.forgetGroup) p = ht.forgetGroup(id);
+          else p = Promise.resolve();
+          return p.then(function () { return g.remove(id); });
         }).then(function () { return applyActive(); });
       });
     });
@@ -318,16 +351,47 @@
     });
   }
 
-  function onAddSource(gid, src) {
-    withGroup(gid, function () {
-      if (src.id === 'profiling') {
-        var host = root.PA && root.PA.host;
-        if (host && host.mountProfiling) host.mountProfiling();
+  function pickFileForSource(src) {
+    var input = document.createElement('input');
+    input.type = 'file';
+    if (src.id === 'plot') input.accept = '.html,.htm';
+    if (src.id === 'stats') input.accept = '.txt,.log,.md,.markdown,.csv';
+    input.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;';
+    document.body.appendChild(input);
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      try { input.remove(); } catch (e) {}
+      if (!f) return;
+      if (src.id === 'host') {
+        if (root.PA && root.PA.hostTrace && root.PA.hostTrace.ingest) root.PA.hostTrace.ingest(f);
         return;
       }
-      var input = src.file && $(src.file);
-      if (input) input.click();
+      var sched = root.PA && root.PA.schedHost;
+      if (!sched) return;
+      if (src.id === 'log' && sched.ingestLog) sched.ingestLog(f);
+      else if (src.id === 'plot' && sched.ingestPlot) sched.ingestPlot(f);
+      else if (src.id === 'stats' && sched.ingestStats) sched.ingestStats(f);
     });
+    try {
+      if (typeof input.showPicker === 'function') input.showPicker();
+      else input.click();
+    } catch (e) {
+      try { input.click(); } catch (e2) {}
+    }
+  }
+
+  function onAddSource(gid, src) {
+    if (src.id === 'profiling') {
+      closeModal();
+      withGroup(gid, function () {
+        var host = root.PA && root.PA.host;
+        if (host && host.mountProfiling) host.mountProfiling();
+      });
+      return;
+    }
+    withGroup(gid, function () {});
+    pickFileForSource(src);
+    closeModal();
   }
 
   function onRemoveSource(gid, srcId, name) {
@@ -355,6 +419,11 @@
               });
             }
             return null;
+          }
+          if (srcId === 'host') {
+            var ht = root.PA && root.PA.hostTrace;
+            if (ht && ht.clear) return ht.clear();
+            return g.patchMembers(gid, { host: null });
           }
           var sched = root.PA && root.PA.schedHost;
           if (sched && sched.clearSlot) return sched.clearSlot(srcId);
@@ -426,12 +495,23 @@
   }
 
   var g = api() || (root.PA = root.PA || {}, root.PA.group = root.PA.group || {}, root.PA.group);
-  g.bindUi = bindUi;
-  g.restore = restore;
-  g.applyActive = applyActive;
-  g.syncBusy = syncBusy;
-  g.loadStore = loadStore;
-  g.renderBoard = renderBoard;
+  root.__paeGroupHostApi = {
+    bindUi: bindUi,
+    restore: restore,
+    applyActive: applyActive,
+    syncBusy: syncBusy,
+    loadStore: loadStore,
+    renderBoard: renderBoard
+  };
+  attachApi();
+  if (!g.renderBoard) {
+    g.bindUi = bindUi;
+    g.restore = restore;
+    g.applyActive = applyActive;
+    g.syncBusy = syncBusy;
+    g.loadStore = loadStore;
+    g.renderBoard = renderBoard;
+  }
 
   function boot() {
     if (!$('groupBar')) return false;

@@ -17,7 +17,7 @@ const FETCH_PAGE_CHARS = 4000;
 const FETCH_SCRATCH_MAX_ITEMS = 3;
 
 const SYSTEM =
-  '你是AI可视化负载分析平台助手。用中文回答。平台有三项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）。' +
+  '你是AI可视化负载分析平台助手。用中文回答。平台有四项能力：AI负载分析（浏览器本地解析 Profiling）、显存计算（本地 KV Cache 计算器）、调度仿真（本地 vllm-ascend 请求调度 what-if）、Host分析（上传 ftrace/perf/tracing JSON，由前端进程解析线程调度）。' +
   'Skill 按三级加载：系统只给出目录中的名称与描述；任务匹配后先 activate_skill(id) 读 SKILL.md，再用该 Skill 声明的 tools。' +
   '不要调用尚未启用的 tool。需要 references/ 时用 read_skill_file。禁止执行任意脚本，只使用白名单 tool。' +
   '当前数据组写在提示开头。只引用当前组已挂载的源，不要跨组借数，不要根据文件名推断两份上传是一组。' +
@@ -26,6 +26,7 @@ const SYSTEM =
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
+  'Host / ftrace / 线程打断 / CPU 迁移：activate_skill("host-analysis") 后用 get_host_context。数字只能来自该 tool（微秒），页上未上传 trace 则请用户去中间「Host分析」页导入，不要编造时长。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。';
@@ -293,6 +294,31 @@ function waitScheduler(ms) {
   });
 }
 
+function hostApi() {
+  if (typeof window.paeEnsureHost === 'function') window.paeEnsureHost();
+  const api = querySource('hostcpu');
+  if (api) return api;
+  const frame = document.getElementById('frame-host');
+  try {
+    const w = frame && frame.contentWindow;
+    if (w && w.PA && w.PA.hostcpu) return w.PA.hostcpu;
+  } catch (e) { /* not ready */ }
+  return null;
+}
+
+function waitHost(ms) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      const api = hostApi();
+      if (api) return resolve(api);
+      if (Date.now() - t0 > (ms || 15000)) return resolve(null);
+      setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
 function groupGuard() {
   const g = window.PA && window.PA.group;
   if (g && typeof g.requireError === 'function') return g.requireError();
@@ -501,8 +527,9 @@ function systemWithSnap(snap) {
   if (servicelogMounted()) extra += '当前组已挂服务化日志，get_servicelog_context 已启用，不必 activate_skill。';
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，按 precision.pdMode 读 pd_mixed.md 或 pd_disagg.md，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。hybrid 时可再激活 profiling-query。';
+  if (page === 'host-analysis') extra += '用户正在看 Host 线程分析。先 activate_skill("host-analysis")，再用 get_host_context 取数字；未上传 trace 则请用户在本页导入，不要编造时长。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
-  if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍三项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
+  if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍负载/显存/调度/Host 四项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
@@ -711,10 +738,23 @@ function makeTools() {
       isEnabled: enabled('simulate_scheduler'),
     }),
   ];
+  const host = [
+    tool({
+      name: 'get_host_context',
+      description: '读取 Host 分析页当前解析结果：文件、format、summary、已选线程与 Top 列表。时长单位微秒。未上传 trace 时 ready=false。',
+      parameters: z.object({}),
+      execute: async () => {
+        const api = await waitHost();
+        if (!api) return JSON.stringify({ error: 'Host分析页未加载' });
+        return JSON.stringify(api.get_context());
+      },
+      isEnabled: enabled('get_host_context'),
+    }),
+  ];
   const link = [
     tool({
       name: 'skill_detect',
-      description: '读取 Skill 入口。显存计算 / 调度仿真返回平台页 hash。',
+      description: '读取 Skill 入口。显存计算 / 调度仿真 / Host分析返回平台页 hash。',
       parameters: z.object({ skill_id: z.string().describe('如 kv-calculator') }),
       execute: async ({ skill_id }) => detectSkill({ skill_id }),
       isEnabled: () => skillDeclares('skill_detect'),
@@ -792,7 +832,7 @@ function makeTools() {
       isEnabled: enabled('read_fetch'),
     }),
   ];
-  return local.concat(meta, mem, sched, link, web);
+  return local.concat(meta, mem, sched, host, link, web);
 }
 
 function apiBase() {

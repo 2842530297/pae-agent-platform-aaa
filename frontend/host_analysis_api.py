@@ -29,7 +29,7 @@ CHUNK = 8 * 1024 * 1024
 REJECT_SUFFIX = {".doc", ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
 CACHE_DIR = Path(tempfile.gettempdir()) / "pae-host-analysis-cache"
 CACHE_TTL = 12 * 3600
-CACHE_MAX = 8
+CACHE_MAX = 24
 
 
 def _gc_cache() -> None:

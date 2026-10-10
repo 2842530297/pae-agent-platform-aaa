@@ -37,11 +37,11 @@
       hint: 'aisbench 打屏 / 汇总文本（.log / .md / .txt）。不要用图片。'
     },
     {
-      id: 'host', label: 'Host CPU 数据', file: 'fileHostTrace',
-      hint: 'ftrace / cpu_trace_all，或已解析的 .xlsx / .csv 表。'
+      id: 'host', label: 'Host CPU 文件', file: false,
+      hint: '精确选择单个文件：cpu_trace_all / ftrace / perf script / tracing JSON，或已解析的 .xlsx / .csv（不是选文件夹）。'
     }
   ];
-  var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果', host: 'Host trace' };
+  var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果', host: 'Host 文件' };
   var modalOnClose = null;
   var boardSeq = 0;
 
@@ -386,6 +386,14 @@
       withGroup(gid, function () {
         var host = root.PA && root.PA.host;
         if (host && host.mountProfiling) host.mountProfiling();
+      });
+      return;
+    }
+    if (src.id === 'host') {
+      closeModal();
+      withGroup(gid, function () {
+        var ht = root.PA && root.PA.hostTrace;
+        if (ht && ht.mount) return ht.mount();
       });
       return;
     }

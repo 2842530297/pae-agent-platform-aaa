@@ -116,7 +116,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 
 1. catalog：`tools` 含 `get_host_context`，`hint` 为 `#host-analysis`
 2. 页在 `frontend/host-analysis/`；解析脚本 `tools/trace_analyzer.py`
-3. 浏览器 `POST /api/v1/host-analysis/parse`（前端进程，不落盘原文）。这是 Host trace，不是 Profiling CSV
+3. 工作台本机精确选单个 trace/xlsx 文件（不同于 Profiling 选目录）后 `POST /api/v1/host-analysis/parse`；解析结果只缓存表，不落盘原文。这是 Host trace，不是 Profiling CSV
 4. `frontend/query/host_analysis.js` 暴露 `PA.hostcpu` 并 `register('hostcpu')`
 5. 时长只能来自 `get_host_context`。未上传时 `ready=false`，禁止手编
 

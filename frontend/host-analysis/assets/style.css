@@ -92,6 +92,23 @@ label.primary {
 }
 .tb-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tb-name { color: var(--acc2); font-weight: 600; max-width: 28vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-name[hidden] { display: none !important; }
+#hostChips {
+  display: flex; gap: 6px; align-items: center; overflow-x: auto;
+  max-width: 42vw; padding: 2px 0; min-width: 0; flex: 1 1 auto;
+}
+#hostChips[hidden] { display: none !important; }
+#hostChips .chip {
+  flex: 0 0 auto; max-width: 260px;
+  border: 1px solid var(--bd2); background: var(--bg2); color: var(--fg2);
+  border-radius: 999px; padding: 2px 10px; cursor: pointer;
+  white-space: nowrap; font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+#hostChips .chip:hover { border-color: var(--acc); color: var(--fg); }
+#hostChips .chip.on {
+  background: var(--chip-on-bg); border-color: var(--acc); color: var(--chip-on-fg); font-weight: 600;
+}
 select, input[type=number] {
   font: inherit; background: var(--bg0); color: var(--fg);
   border: 1px solid var(--bd2); border-radius: 6px; padding: 4px 8px;

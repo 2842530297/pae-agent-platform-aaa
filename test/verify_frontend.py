@@ -55,8 +55,8 @@ def main() -> None:
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
         _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "servicelog_map", "notifyScheduler", "applyGroup")
         _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
-        _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal", "Host CPU 数据", "fileHostTrace", "forgetGroup", "ht.clear", "__paeGroupHostApi", "attachApi")
-        _ok(client.get("/query/host_host.js"), "/query/host_host.js", "pae-host-trace", "/api/v1/host-analysis/parse", "fileHostTrace", "cacheId", "paeHostCache", "hostEmbedSrc", "kvDel", "dropServerCache", "DELETE", "persistLock", "pae-query")
+        _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal", "Host CPU 文件", "forgetGroup", "ht.clear", "__paeGroupHostApi", "attachApi", "ht.mount", "mountProfiling", "精确选择单个文件")
+        _ok(client.get("/query/host_host.js"), "/query/host_host.js", "pae-host-trace", "/api/v1/host-analysis/parse", "showOpenFilePicker", "mount:", "pickHostFile", "fileHostTrace", "cacheId", "paeHostCache", "hostEmbedSrc", "kvDel", "dropServerCache", "DELETE", "persistLock", "pae-query", "dropIfOwnedByKey", "listMounted", "selectGroup", "notifyChips", "ensureStoreP")
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'", "register('servicelog'")
         _ok(client.get("/query/servicelog_map.js"), "/query/servicelog_map.js", "mapFoundToParams", "contextFromSnapshot")
         _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
@@ -175,6 +175,7 @@ def main() -> None:
             "trace_analyzer",
             "pctNote",
             "vllm-ascend 线程",
+            "hostChips",
             "concludeBox",
             "分析结论",
         )
@@ -226,6 +227,9 @@ def main() -> None:
             "VLLM_HELP",
             "ZeroMQ",
             "提交队列",
+            "hostChips",
+            "renderHostChips",
+            "listMounted",
             "隐藏常见内核线程",
             "显示全部",
             "isVllmComm",

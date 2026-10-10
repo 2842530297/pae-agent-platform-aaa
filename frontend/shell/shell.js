@@ -358,6 +358,9 @@
           if (window.PA && window.PA.hostTrace && window.PA.hostTrace.pushToFrame) {
             window.PA.hostTrace.pushToFrame();
           }
+          if (window.PA && window.PA.hostTrace && window.PA.hostTrace.notifyChips) {
+            window.PA.hostTrace.notifyChips();
+          }
         } catch (e) {}
       });
       var cid = '';
@@ -380,6 +383,9 @@
     try {
       if (window.PA && window.PA.hostTrace && window.PA.hostTrace.pushToFrame) {
         window.PA.hostTrace.pushToFrame();
+      }
+      if (window.PA && window.PA.hostTrace && window.PA.hostTrace.notifyChips) {
+        window.PA.hostTrace.notifyChips();
       }
     } catch (e) {}
   }

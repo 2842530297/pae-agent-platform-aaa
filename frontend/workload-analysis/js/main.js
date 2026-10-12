@@ -231,8 +231,8 @@
         return UI.confirmBox('无法识别此目录',
           '<p>所选目录未包含可导入的 Profiling 数据：</p>' +
           '<div class="errbox">' + U.esc(SCAN.ERR_MSG.notParsed) + '</div>' +
-          '<p style="color:var(--fg2)">请选择包含 <b>ASCEND_PROFILER_OUTPUT</b> 的整模型目录，' +
-          '或包含 ≥2 个 <span class="mono">dpX_ppX_tpX_dcpX_epX_rankX_…_ascend_pt</span> 子目录的 run 目录。</p>',
+          '<p style="color:var(--fg2)">请选择直接含 <b>ASCEND_PROFILER_OUTPUT</b> 的目录，' +
+          '或子目录均为文件夹、且其中任意一个的下一层有 <b>ASCEND_PROFILER_OUTPUT</b> 的目录。</p>',
           { okLabel: '知道了' });
       }
       return showImportPreview(r);

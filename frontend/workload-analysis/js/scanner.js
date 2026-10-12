@@ -2,10 +2,12 @@
  * 双挂载（window.PA.scanner / Node）；核心判定为纯函数，可在 Node 单测。
  *
  * 命名规范（需求 1.1）：dpX_ppX_tpX_dcpX_epX_rankX_<后缀>_ascend_pt
- * 形态判定（计划「形态歧义确定性判定表」）：
+ * 形态判定：
  *   - 用户所选目录含 ≥2 个 rank 目录 → form 'run'（分卡 pp 对齐重建）
- *   - 恰 1 个 rank 目录，或所选目录自身/子目录含 ASCEND_PROFILER_OUTPUT
- *     （整模型输出，通常目录名为 <模型>_<…>_ascend_pt 或 rank 名单目录）→ form 'whole'
+ *   - 直接子目录名为 ASCEND_PROFILER_OUTPUT → form 'whole'（目标是所选目录本身）
+ *   - 否则看各子目录的直接子目录：任意一个是 ASCEND_PROFILER_OUTPUT 即可。
+ *     恰好一个 → form 'whole'（目标是该子目录，不要求 rank 目录名）；
+ *     多于一个 → form 'run'
  *   - 都不满足 → 错误（UI 原文提示「此份Profiling未解析，请解析后导入」）
  *
  * 浏览器文件句柄层：优先 File System Access API（HTTPS / localhost），
@@ -33,28 +35,42 @@ function () {
     return { dp: +m[1], pp: +m[2], tp: +m[3], dcp: +m[4], ep: +m[5], rn: +m[6] };
   }
 
-  /** 分类输入：所选目录的直接子项 [{name, isDir}]（扫描由调用方完成）。
+  function childHasAscend(entry) {
+    return !!(entry && Array.isArray(entry.ascend) && entry.ascend.indexOf(ASCEND_DIR) >= 0);
+  }
+
+  /** 分类输入：所选目录的直接子项 [{name, isDir, ascend?}]（扫描由调用方完成）。
+   * ascend 由 scanDir 填入：该子目录的直接子目录里出现 ASCEND_PROFILER_OUTPUT。
    * 返回：
-   *   { form:'run',  ranks:[{name,rank}], wholeTarget:null }     — rank 目录 ≥2
-   *   { form:'whole', ranks:[...]|[], wholeTarget:'.'|rank目录名 } — 自身/子目录含 ASCEND 输出
+   *   { form:'run',  ranks:[{name,rank}], wholeTarget:null }
+   *   { form:'whole', ranks:[...]|[], wholeTarget:'.'|子目录名 }
    *   { form:null } — 无关目录 → 调用方按 ERR_MSG.notParsed 提示 */
   function classify(entries) {
     var out = { form: null, ranks: [], wholeTarget: null };
     if (!Array.isArray(entries)) return out;
     var dirs = entries.filter(function (e) { return e && e.isDir; });
+    var onlyDirs = entries.length > 0 && entries.every(function (e) { return e && e.isDir; });
     var directAscend = dirs.some(function (d) { return d.name === ASCEND_DIR; });
+    var ascendDirs = [];
     for (var i = 0; i < dirs.length; i++) {
       var r = parseRankName(dirs[i].name);
       if (r) out.ranks.push({ name: dirs[i].name, rank: r });
+      if (onlyDirs && childHasAscend(dirs[i])) ascendDirs.push(dirs[i]);
     }
     if (out.ranks.length >= 2) {
       out.form = 'run'; // 分卡：以所选目录为根，逐 rank 子目录解析
     } else if (directAscend) {
       out.form = 'whole';
       out.wholeTarget = '.'; // 所选目录自身即 ASCEND 输出所在
-    } else if (out.ranks.length === 1) {
+    } else if (ascendDirs.length === 1) {
+      // 子目录全是文件夹时，下一层有 ASCEND_PROFILER_OUTPUT 即可，不要求 rank 目录名
       out.form = 'whole';
-      out.wholeTarget = out.ranks[0].name; // 整模型 rank 单目录（含自身 ASCEND 输出）
+      out.wholeTarget = ascendDirs[0].name;
+    } else if (ascendDirs.length >= 2) {
+      out.form = 'run';
+      out.ranks = ascendDirs.map(function (d) {
+        return { name: d.name, rank: parseRankName(d.name) };
+      });
     }
     return out;
   }

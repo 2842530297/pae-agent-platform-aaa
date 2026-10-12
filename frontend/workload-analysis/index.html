@@ -679,8 +679,8 @@
     <h2 class="hero-standalone">导入一份 Profiling，查看模型分层结构与算子耗时</h2>
     <h2 class="hero-embed">当前数据组未挂载 Profiling 目录</h2>
     <p>请选到正确那一层：整模型选<strong>直接含</strong> <span class="mono">ASCEND_PROFILER_OUTPUT</span> 的目录；
-       多卡选含 ≥2 个 <span class="mono">dpX_ppX_tpX_dcpX_epX_rankX_…_ascend_pt</span> 子目录的根目录
-       （不要选更上一层无关父目录，也不要选进 <span class="mono">ASCEND_PROFILER_OUTPUT</span> 里面）。</p>
+       也可以选它的上一层，只要这一层的子目录都是文件夹，且任意一个子目录的下一层有 <span class="mono">ASCEND_PROFILER_OUTPUT</span>。
+       不要选进 <span class="mono">ASCEND_PROFILER_OUTPUT</span> 里面。</p>
     <p>请使用 Chrome / Edge。导入时授权读取本机文件夹，数据不会上传到平台。</p>
     <button class="big" id="heroBtn">选择文件夹导入</button>
   </div>

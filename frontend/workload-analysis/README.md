@@ -72,7 +72,7 @@
 | 所选目录 | 判定 | 解析方式 |
 |---|---|---|
 | 自身含 `ASCEND_PROFILER_OUTPUT` | whole | 单文件整模型语义（需求 3.1） |
-| 恰 1 个 rank 目录（其内含 ASCEND 输出） | whole | 同上（该 rank 目录） |
+| 子目录都是文件夹，且任意一个的下一层是 `ASCEND_PROFILER_OUTPUT` | whole（恰一个）或 run（多于一个） | 目标是含该输出的子目录，不要求 rank 目录名 |
 | ≥2 个 rank 目录（pp 分卡 run） | run | 逐卡独立解析 → 按 pp/chunk 序重建整模型层序 |
 | 均不满足 | 拒绝 | 错误口径见下 |
 

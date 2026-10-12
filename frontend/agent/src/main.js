@@ -844,6 +844,27 @@ function apiBase() {
   return origin + '/api/v1/profiling-openai';
 }
 
+function eventStream(stream) {
+  return stream && typeof stream.toStream === 'function' ? stream.toStream() : stream;
+}
+
+/** 浏览器已有 ReadableStream 异步迭代时直接用它。
+ *  getReader 再包一层异步生成器时，每个事件都要等上一轮界面排版结束才读下一块。 */
+async function* eventsOf(stream) {
+  const rs = eventStream(stream);
+  if (!rs || typeof rs.getReader !== 'function') return;
+  const reader = rs.getReader();
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (e) { /* 流已结束时锁已释放 */ }
+  }
+}
+
 function makeAgent() {
   const client = new OpenAI({
     apiKey: 'browser',
@@ -985,21 +1006,37 @@ function mount() {
     busy = true;
     syncInput();
     const pending = add('tool', '正在分析…');
+    let paintId = 0;
+    const cancelPaint = () => {
+      if (!paintId) return;
+      cancelAnimationFrame(paintId);
+      paintId = 0;
+    };
     try {
       syncSessionSid();
       const prior = trimChatHistory(chatHistory, text.length);
       const input = chatHistoryToInput(prior).concat([{ role: 'user', content: text }]);
       const agent = makeAgent();
       const stream = await run(agent, input, { maxTurns: MAX_TURNS, stream: true });
+      const rs = eventStream(stream);
+      const iterable = rs && typeof rs[Symbol.asyncIterator] === 'function' ? rs : eventsOf(stream);
       let acc = '';
-      for await (const ev of stream) {
+      const schedulePaint = () => {
+        if (paintId) return;
+        paintId = requestAnimationFrame(() => {
+          paintId = 0;
+          if (!acc) return;
+          pending.className = 'pae-chat-msg stream';
+          pending.textContent = acc;
+          log.scrollTop = log.scrollHeight;
+        });
+      };
+      for await (const ev of iterable) {
         if (ev.type === 'raw_model_stream_event') {
           const data = ev.data;
           if (data && data.type === 'output_text_delta' && data.delta) {
             acc += data.delta;
-            pending.className = 'pae-chat-msg stream';
-            pending.textContent = acc;
-            log.scrollTop = log.scrollHeight;
+            schedulePaint();
           } else if (!acc && data && data.type === 'model') {
             const delta = data.event && data.event.choices && data.event.choices[0] && data.event.choices[0].delta;
             if (delta && (delta.reasoning_content || delta.reasoning)) {
@@ -1008,6 +1045,7 @@ function mount() {
             }
           }
         } else if (ev.type === 'run_item_stream_event' && ev.name === 'tool_called') {
+          cancelPaint();
           const raw = ev.item && ev.item.rawItem;
           const name = (raw && raw.name) || (ev.item && ev.item.name) || '数据';
           log.insertBefore(el('div', 'pae-chat-msg tool', '已查询 ' + name), pending);
@@ -1017,6 +1055,7 @@ function mount() {
           log.scrollTop = log.scrollHeight;
         }
       }
+      cancelPaint();
       await stream.completed;
       if (stream.error) throw stream.error;
       const out = String(stream.finalOutput || acc || '').trim() || '（没有生成回答）';
@@ -1026,6 +1065,7 @@ function mount() {
       if (md && md.render) pending.innerHTML = md.render(out);
       else pending.textContent = out;
     } catch (err) {
+      cancelPaint();
       pending.className = 'pae-chat-msg err';
       pending.textContent = String(err && err.message ? err.message : err);
     } finally {

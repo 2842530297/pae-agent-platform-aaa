@@ -3682,8 +3682,21 @@ sec('scanner: rank 命名解析与形态判定', function () {
   eq(w1.wholeTarget, '.', '自身含输出 → target .');
   var w2 = SC.classify([{ name: 'dp0_pp0_tp0_dcp0_ep0_rank0_xx_ascend_pt', isDir: true, ascend: ['ASCEND_PROFILER_OUTPUT'] },
                         { name: 'notes', isDir: true, ascend: [] }]);
-  eq(w2.form, 'whole', '单 rank 目录 → whole');
-  eq(w2.wholeTarget, 'dp0_pp0_tp0_dcp0_ep0_rank0_xx_ascend_pt', 'wholeTarget = rank 目录名');
+  eq(w2.form, 'whole', '单个子目录含 ASCEND → whole');
+  eq(w2.wholeTarget, 'dp0_pp0_tp0_dcp0_ep0_rank0_xx_ascend_pt', 'wholeTarget = 含输出的子目录名');
+  var namedOnly = SC.classify([{ name: 'dp0_pp0_tp0_dcp0_ep0_rank0_xx_ascend_pt', isDir: true, ascend: [] }]);
+  eq(namedOnly.form, null, '仅 rank 目录名、下一层没有 ASCEND → 不导入');
+  var renamedDir = SC.classify([{ name: 'my_export', isDir: true, ascend: ['ASCEND_PROFILER_OUTPUT'] },
+                                 { name: 'logs', isDir: true, ascend: [] }]);
+  eq(renamedDir.form, 'whole', '子目录名不符 rank 规则，下一层有 ASCEND 即可');
+  eq(renamedDir.wholeTarget, 'my_export', 'wholeTarget = 实际含输出的子目录');
+  var multi = SC.classify([{ name: 'card_a', isDir: true, ascend: ['ASCEND_PROFILER_OUTPUT'] },
+                            { name: 'card_b', isDir: true, ascend: ['ASCEND_PROFILER_OUTPUT'] }]);
+  eq(multi.form, 'run', '多个子目录的下一层都有 ASCEND → run');
+  eq(multi.ranks.length, 2, 'run 收录每个含输出的子目录');
+  var mixed = SC.classify([{ name: 'my_export', isDir: true, ascend: ['ASCEND_PROFILER_OUTPUT'] },
+                            { name: 'readme.txt', isDir: false }]);
+  eq(mixed.form, null, '子目录里还有文件时，不按下一层 ASCEND 导入');
   var none = SC.classify([{ name: 'readme.txt', isDir: false }, { name: 'notes', isDir: true, ascend: [] }]);
   eq(none.form, null, '无关目录 → 非 profiling');
   eq(none.wholeTarget, null, '无 target');

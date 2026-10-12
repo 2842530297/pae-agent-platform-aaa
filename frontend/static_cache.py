@@ -34,6 +34,7 @@ _HTML_PREFIXES = (
     "/kv-calculator",
     "/vllm-scheduler",
     "/host-analysis",
+    "/vllm-model-visualize",
     "/guide",
     "/shell",
 )

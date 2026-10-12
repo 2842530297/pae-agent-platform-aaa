@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient
 
 from frontend.static_cache import HASH_LEN, HTML_NO_STORE, IMMUTABLE, NO_CACHE, QUERY_KEY, StaticCache, file_digest
-from frontend.app import AGENT, HOSTAPP, KVAPP, QUERY, SCHEDAPP, SHELL, WORKLOAD, app
+from frontend.app import AGENT, GUIDE, HOSTAPP, KVAPP, QUERY, SCHEDAPP, SHELL, WORKLOAD, app
 
 
 def _cc(resp) -> str:
@@ -29,6 +29,7 @@ def main() -> None:
             ("/kv-calculator", KVAPP),
             ("/vllm-scheduler", SCHEDAPP),
             ("/host-analysis", HOSTAPP),
+            ("/guide", GUIDE),
         ]
     )
     assert cache.digest_for("/shell/shell.js")
@@ -47,6 +48,7 @@ def main() -> None:
     assert cache.digest_for("/kv-calculator/js/app.js")
     assert cache.digest_for("/vllm-scheduler/js/app.js")
     assert cache.digest_for("/host-analysis/js/app.js")
+    assert cache.digest_for("/guide/guide.css")
     assert cache.digest_for("/query/host_analysis.js")
     assert cache.digest_for("/agent/src/main.js") is None
 
@@ -110,6 +112,12 @@ def main() -> None:
         assert f"js/app.js?{QUERY_KEY}=" in stale_html.text
         app_h = cache.digest_for("/host-analysis/js/app.js")
         assert f"js/app.js?{QUERY_KEY}={app_h}" in stale_html.text
+
+        guide = client.get("/guide/")
+        assert guide.status_code == 200
+        assert "no-store" in _cc(guide)
+        guide_h = cache.digest_for("/guide/guide.css")
+        assert f"guide.css?{QUERY_KEY}={guide_h}" in guide.text
 
         hashed = cache.url("/shell/shell.js")
         hit = client.get(hashed)

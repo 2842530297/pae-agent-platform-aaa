@@ -1,6 +1,7 @@
 // parser.js 单元测试：model 正则 + 服务化日志 + aisbench HTML
 global.window = {};
 const fs = require('fs');
+const path = require('path');
 const VPP = require('../../frontend/vllm-scheduler/js/parser.js');
 let fail = 0;
 const ok = (cond, msg) => { console.log((cond ? '  PASS ' : '  FAIL ') + msg); if (!cond) fail++; };
@@ -335,6 +336,30 @@ ok(VPP.attributeCsvRows(rc2.rows, []).every(a => a.svc === null), `空时间轴 
 ok(VPP.parseAisbenchText('hello world\nfoo bar') === null, `无统计数据 → null`);
 ok(VPP.parseAisbenchText('TTFT distribution plot') === null, `只有关键词无数值 → null`);
 ok(VPP.parseAisbenchText('') === null, `空文本 → null`);
+
+// ---- 4096_128 真实样本（test/vllm-scheduler/fixtures/4096_128，来自 4096_128.zip）----
+const fixDir = path.join(__dirname, 'fixtures', '4096_128');
+const fixLog = VPP.parseServiceLog(fs.readFileSync(path.join(fixDir, 'log2.log'), 'utf8'));
+ok(fixLog.found.model === '/home/weight/Qwen3.5-27B', `4096_128 日志 model = ${fixLog.found.model}`);
+ok(fixLog.found.mnbt === 4096 && fixLog.found.mns === 128, `4096_128 日志 mnbt/mns = ${fixLog.found.mnbt}/${fixLog.found.mns}`);
+ok(fixLog.found.mml === 133120 && fixLog.found.tp === 2, `4096_128 日志 mml/tp = ${fixLog.found.mml}/${fixLog.found.tp}`);
+ok(fixLog.found.chunked === true && fixLog.found.prefixCaching === true && fixLog.found.asyncSched === true, '4096_128 日志 chunked / prefix / async');
+ok(fixLog.found.gpuMemUtil === 0.95, `4096_128 日志 gpu_memory_utilization = ${fixLog.found.gpuMemUtil}`);
+const fixHtml = VPP.parseAisbenchHtml(fs.readFileSync(path.join(fixDir, 'gsm8kdataset_plot.html'), 'utf8'));
+ok(fixHtml.nParsed === 168 && fixHtml.requests.length === 168, `4096_128 分布图请求数 = ${fixHtml.nParsed}`);
+ok(fixHtml.conc.length > 0, `4096_128 分布图并发曲线点数 = ${fixHtml.conc.length}`);
+const fixBench = VPP.parseAisbenchText(fs.readFileSync(path.join(fixDir, 'aisbench.log'), 'utf8'));
+ok(fixBench && fixBench.ttft && fixBench.ttft.mean === 4697.5565 && fixBench.ttft.unit === 'ms' && fixBench.ttft.n === 168,
+  `4096_128 aisbench.log TTFT = ${fixBench && fixBench.ttft && fixBench.ttft.mean}`);
+ok(fixBench && fixBench.tpot && fixBench.tpot.mean === 89.7898 && fixBench.tpot.n === 168,
+  `4096_128 aisbench.log TPOT = ${fixBench && fixBench.tpot && fixBench.tpot.mean}`);
+ok(fixBench && fixBench.isl && fixBench.isl.mean === 2057.9464 && fixBench.osl && fixBench.osl.mean === 2048,
+  `4096_128 aisbench.log ISL/OSL = ${fixBench && fixBench.isl && fixBench.isl.mean}/${fixBench && fixBench.osl && fixBench.osl.mean}`);
+const fixCsv = VPP.parseCsvRows(fs.readFileSync(path.join(fixDir, 'aisbench_result.csv'), 'utf8'));
+ok(fixCsv && fixCsv.rows.length === 14, `4096_128 CSV 有效行（跳过 99999 占位）= ${fixCsv && fixCsv.rows.length}`);
+ok(fixCsv && fixCsv.rows[0].time === '2026-09-08 05:54:31' && fixCsv.rows[0].n === 64,
+  `4096_128 CSV 首行 = ${fixCsv && fixCsv.rows[0] && fixCsv.rows[0].time}`);
+ok(fixCsv && fixCsv.rows.every(r => r.isl < 90000 && r.ttft < 90000), '4096_128 CSV 不含 99999 占位值');
 
 console.log(fail === 0 ? '=== parser 全部通过 ===' : `!!! ${fail} 项失败`);
 process.exit(fail === 0 ? 0 : 1);

@@ -1,0 +1,417 @@
+2026-09-08 09:56:59,868 - INFO - aisbench.log has been cleared for this run.
+2026-09-08 09:56:59,868 - INFO - aisbench_all.log separator added for this run.
+2026-09-08 09:56:59,868 - INFO - input token length: 2048
+2026-09-08 09:56:59,868 - INFO - output token length: 2048
+2026-09-08 09:56:59,868 - INFO - number of dataset: 168
+2026-09-08 09:56:59,868 - INFO - concurrency: 42
+2026-09-08 09:56:59,868 - INFO - request rate: 0
+2026-09-08 09:56:59,868 - INFO - test type: stream
+2026-09-08 09:56:59,868 - INFO - test_times: 1
+2026-09-08 09:56:59,869 - INFO - v3.1 enable_think: False
+2026-09-08 09:56:59,869 - INFO - accuracy test: False
+2026-09-08 09:56:59,869 - INFO - npu numbers: 1
+2026-09-08 09:56:59,869 - INFO - prefix numbers: 1
+2026-09-08 09:56:59,869 - INFO - dataset repeat rate: 0.0
+2026-09-08 09:56:59,869 - INFO - test prefix dataset: False
+2026-09-08 09:56:59,869 - INFO - dataset type: normal
+2026-09-08 09:56:59,869 - INFO - seed: 1
+2026-09-08 09:56:59,869 - INFO - dp size: 1
+2026-09-08 09:56:59,869 - INFO - length_mean: None
+2026-09-08 09:56:59,869 - INFO - length_std: None
+2026-09-08 09:56:59,869 - INFO - length_min: None
+2026-09-08 09:56:59,870 - INFO - length_max: None
+2026-09-08 09:56:59,870 - INFO - dataset_name: GSM8K-in2048-num168-Qwen3.5-27B.jsonl
+2026-09-08 09:56:59,870 - WARNING - Dataset GSM8K-in2048-num168-Qwen3.5-27B.jsonl is not exist. Start create dataset
+2026-09-08 09:56:59,870 - INFO - 加载tokenizer: /home/weight/Qwen3.5-27B
+2026-09-08 09:57:01,988 - INFO - Dataset GSM8K-in2048-num168-Qwen3.5-27B.jsonl created.
+2026-09-08 09:57:01,988 - INFO - test start, use command: ais_bench --models vllm_api_chat_temp --datasets gsm8k_gen_0_shot_cot_str_perf --mode perf --summarizer default_perf --work-dir ./outputs/default --debug 2>&1 | tee -a aisbench.log | tee -a aisbench_all.log
+2026-09-08 09:57:01,988 - INFO - [开始] 全量数据集测试
+2026-09-08 09:57:01,988 - INFO - Api config file:
+2026-09-08 09:57:01,990 - INFO - make symlink: /home/y60130382/benchmark/ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py ==> /home/y60130382/aisbench_auto_tools_prefix/temp_api.py
+2026-09-08 09:57:01,990 - INFO - src_file: /home/y60130382/dataset/GSM8K-in2048-num168-Qwen3.5-27B.jsonl
+2026-09-08 09:57:01,990 - INFO - dst_file: /home/y60130382/benchmark/ais_bench/datasets/gsm8k/test.jsonl
+2026-09-08 09:57:01,991 - INFO - make symlink: /home/y60130382/benchmark/ais_bench/datasets/gsm8k/test.jsonl ==> /home/y60130382/dataset/GSM8K-in2048-num168-Qwen3.5-27B.jsonl
+/home/y60130382/benchmark/ais_bench/benchmark/registry.py:2: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+[W908 09:57:04.745250668 FunctionLoader.cpp:48] Warning: LD_PRELOAD detected, FunctionLoader prefers RTLD_DEFAULT for symbol resolution. (function operator())
+09/08 09:57:17 - AISBench - INFO - Loading gsm8k_gen_0_shot_cot_str_perf: /home/y60130382/benchmark/ais_bench/benchmark/configs/./datasets/gsm8k/gsm8k_gen_0_shot_cot_str_perf.py
+09/08 09:57:17 - AISBench - INFO - Loading vllm_api_chat_temp: /home/y60130382/benchmark/ais_bench/benchmark/configs/./models/vllm_api/vllm_api_chat_temp.py
+09/08 09:57:17 - AISBench - INFO - Loading default_perf: /home/y60130382/benchmark/ais_bench/benchmark/configs/./summarizers/perf/default_perf.py
+09/08 09:57:17 - AISBench - INFO - Current exp folder: ./outputs/default/20260908_095717
+09/08 09:57:17 - AISBench - INFO - Starting performance evaluation tasks...
+09/08 09:57:17 - AISBench - INFO - Partitioned into 1 tasks.
+Running tasks:   0%|          | 0/1 [00:00<?, ?it/s]/home/y60130382/benchmark/ais_bench/benchmark/registry.py:2: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+[W908 09:57:21.673602393 FunctionLoader.cpp:48] Warning: LD_PRELOAD detected, FunctionLoader prefers RTLD_DEFAULT for symbol resolution. (function operator())
+09/08 09:57:29 - AISBench - INFO - Task [vllm-api-stream-chat/gsm8k]
+Map:   0%|          | 0/168 [00:00<?, ? examples/s]Map: 100%|██████████| 168/168 [00:00<00:00, 9014.12 examples/s]
+09/08 09:57:35 - AISBench - INFO - Start load data of [vllm-api-stream-chat/gsm8k]
+[2026-09-08 09:57:35,270] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Use model defined 'max_out_len' to control model max_out_tokens.
+[2026-09-08 09:57:35,271] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Starting performance inference process...
+[2026-09-08 09:57:35,272] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_inferencer] [INFO] Concurrency is set to 42, infer with total 1 process
+09/08 09:57:35 - AISBench - WARNING - Parameter 'burstiness' is None. Using default: 0.0
+09/08 09:57:35 - AISBench - WARNING - Parameter 'ramp_up_strategy' is None. Using default: None
+09/08 09:57:35 - AISBench - WARNING - Parameter 'ramp_up_start_rps' is None. Using default: None
+09/08 09:57:35 - AISBench - WARNING - Parameter 'ramp_up_end_rps' is None. Using default: None
+[2026-09-08 09:57:35,326] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_inferencer] [INFO] The ramp-up strategy will not be adopted.
+[2026-09-08 09:57:35,326] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_inferencer] [INFO] Request rate (0), sending all requests simultaneously
+[2026-09-08 09:57:35,326] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_inferencer] [INFO] Calculate global interval offsets time: 0.0011 s
+
+[AProcess-0 pid:5590:   0%|          | 0/168 [00:00<?, ?it/s]
+Pid:        5590 | Post:         39 | Received:      0 | Failed:        0 | Post Time:1.34s | Receive Time:0.00s: [A
+Pid:        5590 | Post:         42 | Received:      0 | Failed:        0 | Post Time:1.45s | Receive Time:0.00s: [A
+Pid:        5590 | Post:         43 | Received:      1 | Failed:        0 | Post Time:187.07s | Receive Time:0.00s: [AProcess-0 pid:5590:   1%|          | 1/168 [03:06<8:38:26, 186.27s/it]
+Pid:        5590 | Post:         43 | Received:      1 | Failed:        0 | Post Time:187.07s | Receive Time:187.07s: [A
+Pid:        5590 | Post:         44 | Received:      2 | Failed:        0 | Post Time:187.37s | Receive Time:187.07s: [AProcess-0 pid:5590:   1%|          | 2/168 [03:06<3:32:41, 76.88s/it] 
+Pid:        5590 | Post:         44 | Received:      2 | Failed:        0 | Post Time:187.37s | Receive Time:187.37s: [A
+Pid:        5590 | Post:         46 | Received:      4 | Failed:        0 | Post Time:189.27s | Receive Time:187.37s: [AProcess-0 pid:5590:   2%|▏         | 4/168 [03:08<1:20:00, 29.27s/it]
+Pid:        5590 | Post:         46 | Received:      4 | Failed:        0 | Post Time:189.27s | Receive Time:189.27s: [A
+Pid:        5590 | Post:         47 | Received:      5 | Failed:        0 | Post Time:189.67s | Receive Time:189.27s: [AProcess-0 pid:5590:   3%|▎         | 5/168 [03:08<55:15, 20.34s/it]  
+Pid:        5590 | Post:         47 | Received:      5 | Failed:        0 | Post Time:189.67s | Receive Time:189.67s: [A
+Pid:        5590 | Post:         49 | Received:      7 | Failed:        0 | Post Time:190.27s | Receive Time:189.67s: [AProcess-0 pid:5590:   4%|▍         | 7/168 [03:09<29:21, 10.94s/it]
+Pid:        5590 | Post:         49 | Received:      7 | Failed:        0 | Post Time:190.27s | Receive Time:190.27s: [A
+Pid:        5590 | Post:         50 | Received:      8 | Failed:        0 | Post Time:190.98s | Receive Time:190.27s: [AProcess-0 pid:5590:   5%|▍         | 8/168 [03:10<22:19,  8.37s/it]
+Pid:        5590 | Post:         50 | Received:      8 | Failed:        0 | Post Time:190.98s | Receive Time:190.98s: [A
+Pid:        5590 | Post:         51 | Received:      9 | Failed:        0 | Post Time:193.88s | Receive Time:190.98s: [AProcess-0 pid:5590:   5%|▌         | 9/168 [03:13<18:21,  6.93s/it]
+Pid:        5590 | Post:         51 | Received:      9 | Failed:        0 | Post Time:193.88s | Receive Time:193.88s: [A
+Pid:        5590 | Post:         54 | Received:     12 | Failed:        0 | Post Time:194.48s | Receive Time:193.88s: [AProcess-0 pid:5590:   7%|▋         | 12/168 [03:13<08:43,  3.36s/it]
+Pid:        5590 | Post:         54 | Received:     12 | Failed:        0 | Post Time:194.48s | Receive Time:194.48s: [A
+Pid:        5590 | Post:         56 | Received:     14 | Failed:        0 | Post Time:195.08s | Receive Time:194.48s: [AProcess-0 pid:5590:   8%|▊         | 14/168 [03:14<05:58,  2.33s/it]
+Pid:        5590 | Post:         56 | Received:     14 | Failed:        0 | Post Time:195.08s | Receive Time:195.08s: [A
+Pid:        5590 | Post:         58 | Received:     16 | Failed:        0 | Post Time:195.68s | Receive Time:195.08s: [AProcess-0 pid:5590:  10%|▉         | 16/168 [03:14<04:14,  1.67s/it]
+Pid:        5590 | Post:         58 | Received:     16 | Failed:        0 | Post Time:195.68s | Receive Time:195.68s: [A
+Pid:        5590 | Post:         59 | Received:     17 | Failed:        0 | Post Time:196.28s | Receive Time:195.68s: [AProcess-0 pid:5590:  10%|█         | 17/168 [03:15<03:42,  1.47s/it]
+Pid:        5590 | Post:         59 | Received:     17 | Failed:        0 | Post Time:196.28s | Receive Time:196.28s: [A
+Pid:        5590 | Post:         60 | Received:     18 | Failed:        0 | Post Time:196.38s | Receive Time:196.28s: [AProcess-0 pid:5590:  11%|█         | 18/168 [03:15<02:57,  1.18s/it]
+Pid:        5590 | Post:         60 | Received:     18 | Failed:        0 | Post Time:196.38s | Receive Time:196.38s: [A
+Pid:        5590 | Post:         61 | Received:     19 | Failed:        0 | Post Time:197.38s | Receive Time:196.38s: [AProcess-0 pid:5590:  11%|█▏        | 19/168 [03:16<02:49,  1.14s/it]
+Pid:        5590 | Post:         61 | Received:     19 | Failed:        0 | Post Time:197.38s | Receive Time:197.38s: [A
+Pid:        5590 | Post:         62 | Received:     20 | Failed:        0 | Post Time:199.18s | Receive Time:197.38s: [AProcess-0 pid:5590:  12%|█▏        | 20/168 [03:18<03:13,  1.30s/it]
+Pid:        5590 | Post:         62 | Received:     20 | Failed:        0 | Post Time:199.18s | Receive Time:199.19s: [A
+Pid:        5590 | Post:         64 | Received:     22 | Failed:        0 | Post Time:200.09s | Receive Time:199.19s: [AProcess-0 pid:5590:  13%|█▎        | 22/168 [03:19<02:18,  1.05it/s]
+Pid:        5590 | Post:         64 | Received:     22 | Failed:        0 | Post Time:200.09s | Receive Time:200.09s: [A
+Pid:        5590 | Post:         65 | Received:     23 | Failed:        0 | Post Time:200.69s | Receive Time:200.09s: [AProcess-0 pid:5590:  14%|█▎        | 23/168 [03:19<02:06,  1.15it/s]
+Pid:        5590 | Post:         65 | Received:     23 | Failed:        0 | Post Time:200.69s | Receive Time:200.69s: [A
+Pid:        5590 | Post:         67 | Received:     25 | Failed:        0 | Post Time:201.29s | Receive Time:200.69s: [AProcess-0 pid:5590:  15%|█▍        | 25/168 [03:20<01:32,  1.55it/s]
+Pid:        5590 | Post:         67 | Received:     25 | Failed:        0 | Post Time:201.29s | Receive Time:201.29s: [A
+Pid:        5590 | Post:         69 | Received:     27 | Failed:        0 | Post Time:202.09s | Receive Time:201.29s: [AProcess-0 pid:5590:  16%|█▌        | 27/168 [03:21<01:18,  1.80it/s]
+Pid:        5590 | Post:         69 | Received:     27 | Failed:        0 | Post Time:202.09s | Receive Time:202.09s: [A
+Pid:        5590 | Post:         70 | Received:     28 | Failed:        0 | Post Time:203.79s | Receive Time:202.09s: [AProcess-0 pid:5590:  17%|█▋        | 28/168 [03:22<01:50,  1.26it/s]
+Pid:        5590 | Post:         70 | Received:     28 | Failed:        0 | Post Time:203.79s | Receive Time:203.79s: [A
+Pid:        5590 | Post:         71 | Received:     29 | Failed:        0 | Post Time:206.79s | Receive Time:203.79s: [AProcess-0 pid:5590:  17%|█▋        | 29/168 [03:25<02:59,  1.29s/it]
+Pid:        5590 | Post:         71 | Received:     29 | Failed:        0 | Post Time:206.79s | Receive Time:206.79s: [A
+Pid:        5590 | Post:         72 | Received:     30 | Failed:        0 | Post Time:207.09s | Receive Time:206.79s: [AProcess-0 pid:5590:  18%|█▊        | 30/168 [03:26<02:24,  1.05s/it]
+Pid:        5590 | Post:         72 | Received:     30 | Failed:        0 | Post Time:207.09s | Receive Time:207.09s: [A
+Pid:        5590 | Post:         73 | Received:     31 | Failed:        0 | Post Time:207.39s | Receive Time:207.09s: [AProcess-0 pid:5590:  18%|█▊        | 31/168 [03:26<01:57,  1.17it/s]
+Pid:        5590 | Post:         73 | Received:     31 | Failed:        0 | Post Time:207.39s | Receive Time:207.39s: [A
+Pid:        5590 | Post:         74 | Received:     32 | Failed:        0 | Post Time:209.80s | Receive Time:207.39s: [AProcess-0 pid:5590:  19%|█▉        | 32/168 [03:28<02:53,  1.27s/it]
+Pid:        5590 | Post:         74 | Received:     32 | Failed:        0 | Post Time:209.80s | Receive Time:209.80s: [A
+Pid:        5590 | Post:         75 | Received:     33 | Failed:        0 | Post Time:214.00s | Receive Time:209.80s: [AProcess-0 pid:5590:  20%|█▉        | 33/168 [03:33<04:41,  2.09s/it]
+Pid:        5590 | Post:         75 | Received:     33 | Failed:        0 | Post Time:214.00s | Receive Time:214.00s: [A
+Pid:        5590 | Post:         76 | Received:     34 | Failed:        0 | Post Time:214.30s | Receive Time:214.00s: [AProcess-0 pid:5590:  20%|██        | 34/168 [03:33<03:31,  1.58s/it]
+Pid:        5590 | Post:         76 | Received:     34 | Failed:        0 | Post Time:214.30s | Receive Time:214.30s: [A
+Pid:        5590 | Post:         77 | Received:     35 | Failed:        0 | Post Time:217.10s | Receive Time:214.30s: [AProcess-0 pid:5590:  21%|██        | 35/168 [03:36<04:17,  1.93s/it]
+Pid:        5590 | Post:         77 | Received:     35 | Failed:        0 | Post Time:217.10s | Receive Time:217.10s: [A
+Pid:        5590 | Post:         78 | Received:     36 | Failed:        0 | Post Time:223.21s | Receive Time:217.10s: [AProcess-0 pid:5590:  21%|██▏       | 36/168 [03:42<06:56,  3.15s/it]
+Pid:        5590 | Post:         78 | Received:     36 | Failed:        0 | Post Time:223.21s | Receive Time:223.21s: [A
+Pid:        5590 | Post:         79 | Received:     37 | Failed:        0 | Post Time:227.11s | Receive Time:223.21s: [AProcess-0 pid:5590:  22%|██▏       | 37/168 [03:46<07:21,  3.37s/it]
+Pid:        5590 | Post:         79 | Received:     37 | Failed:        0 | Post Time:227.11s | Receive Time:227.11s: [A
+Pid:        5590 | Post:         80 | Received:     38 | Failed:        0 | Post Time:229.61s | Receive Time:227.11s: [AProcess-0 pid:5590:  23%|██▎       | 38/168 [03:48<06:44,  3.12s/it]
+Pid:        5590 | Post:         80 | Received:     38 | Failed:        0 | Post Time:229.61s | Receive Time:229.61s: [A
+Pid:        5590 | Post:         81 | Received:     39 | Failed:        0 | Post Time:234.51s | Receive Time:229.61s: [AProcess-0 pid:5590:  23%|██▎       | 39/168 [03:53<07:50,  3.65s/it]
+Pid:        5590 | Post:         81 | Received:     39 | Failed:        0 | Post Time:234.51s | Receive Time:234.51s: [A
+Pid:        5590 | Post:         82 | Received:     40 | Failed:        0 | Post Time:234.92s | Receive Time:234.51s: [AProcess-0 pid:5590:  24%|██▍       | 40/168 [03:54<05:42,  2.68s/it]
+Pid:        5590 | Post:         82 | Received:     40 | Failed:        0 | Post Time:234.92s | Receive Time:234.92s: [A
+Pid:        5590 | Post:         83 | Received:     41 | Failed:        0 | Post Time:237.62s | Receive Time:234.92s: [AProcess-0 pid:5590:  24%|██▍       | 41/168 [03:56<05:41,  2.69s/it]
+Pid:        5590 | Post:         83 | Received:     41 | Failed:        0 | Post Time:237.62s | Receive Time:237.62s: [A
+Pid:        5590 | Post:         84 | Received:     42 | Failed:        0 | Post Time:238.82s | Receive Time:237.62s: [AProcess-0 pid:5590:  25%|██▌       | 42/168 [03:58<04:42,  2.24s/it]
+Pid:        5590 | Post:         84 | Received:     42 | Failed:        0 | Post Time:238.82s | Receive Time:238.82s: [A
+Pid:        5590 | Post:         85 | Received:     43 | Failed:        0 | Post Time:368.41s | Receive Time:238.82s: [AProcess-0 pid:5590:  26%|██▌       | 43/168 [06:07<1:24:05, 40.36s/it]
+Pid:        5590 | Post:         85 | Received:     43 | Failed:        0 | Post Time:368.41s | Receive Time:368.41s: [A
+Pid:        5590 | Post:         86 | Received:     44 | Failed:        0 | Post Time:374.32s | Receive Time:368.41s: [AProcess-0 pid:5590:  26%|██▌       | 44/168 [06:13<1:02:05, 30.04s/it]
+Pid:        5590 | Post:         86 | Received:     44 | Failed:        0 | Post Time:374.32s | Receive Time:374.32s: [A
+Pid:        5590 | Post:         87 | Received:     45 | Failed:        0 | Post Time:376.42s | Receive Time:374.32s: [AProcess-0 pid:5590:  27%|██▋       | 45/168 [06:15<44:25, 21.67s/it]  
+Pid:        5590 | Post:         87 | Received:     45 | Failed:        0 | Post Time:376.42s | Receive Time:376.42s: [A
+Pid:        5590 | Post:         88 | Received:     46 | Failed:        0 | Post Time:377.62s | Receive Time:376.42s: [AProcess-0 pid:5590:  27%|██▋       | 46/168 [06:16<31:35, 15.53s/it]
+Pid:        5590 | Post:         88 | Received:     46 | Failed:        0 | Post Time:377.62s | Receive Time:377.62s: [A
+Pid:        5590 | Post:         89 | Received:     47 | Failed:        0 | Post Time:378.22s | Receive Time:377.62s: [AProcess-0 pid:5590:  28%|██▊       | 47/168 [06:17<22:17, 11.06s/it]
+Pid:        5590 | Post:         89 | Received:     47 | Failed:        0 | Post Time:378.22s | Receive Time:378.22s: [A
+Pid:        5590 | Post:         90 | Received:     48 | Failed:        0 | Post Time:378.52s | Receive Time:378.22s: [AProcess-0 pid:5590:  29%|██▊       | 48/168 [06:17<15:39,  7.83s/it]
+Pid:        5590 | Post:         90 | Received:     48 | Failed:        0 | Post Time:378.52s | Receive Time:378.52s: [A
+Pid:        5590 | Post:         91 | Received:     49 | Failed:        0 | Post Time:380.32s | Receive Time:378.52s: [AProcess-0 pid:5590:  29%|██▉       | 49/168 [06:19<11:56,  6.02s/it]
+Pid:        5590 | Post:         91 | Received:     49 | Failed:        0 | Post Time:380.32s | Receive Time:380.32s: [A
+Pid:        5590 | Post:         93 | Received:     51 | Failed:        0 | Post Time:382.42s | Receive Time:380.32s: [AProcess-0 pid:5590:  30%|███       | 51/168 [06:21<07:16,  3.73s/it]
+Pid:        5590 | Post:         93 | Received:     51 | Failed:        0 | Post Time:382.42s | Receive Time:382.42s: [A
+Pid:        5590 | Post:         95 | Received:     53 | Failed:        0 | Post Time:382.72s | Receive Time:382.42s: [AProcess-0 pid:5590:  32%|███▏      | 53/168 [06:21<04:25,  2.31s/it]
+Pid:        5590 | Post:         95 | Received:     53 | Failed:        0 | Post Time:382.72s | Receive Time:382.72s: [A
+Pid:        5590 | Post:         97 | Received:     55 | Failed:        0 | Post Time:385.83s | Receive Time:382.72s: [AProcess-0 pid:5590:  33%|███▎      | 55/168 [06:25<03:49,  2.03s/it]
+Pid:        5590 | Post:         97 | Received:     55 | Failed:        0 | Post Time:385.83s | Receive Time:385.83s: [A
+Pid:        5590 | Post:         98 | Received:     56 | Failed:        0 | Post Time:386.13s | Receive Time:385.83s: [AProcess-0 pid:5590:  33%|███▎      | 56/168 [06:25<03:07,  1.68s/it]
+Pid:        5590 | Post:         98 | Received:     56 | Failed:        0 | Post Time:386.13s | Receive Time:386.13s: [A
+Pid:        5590 | Post:         99 | Received:     57 | Failed:        0 | Post Time:386.23s | Receive Time:386.13s: [AProcess-0 pid:5590:  34%|███▍      | 57/168 [06:25<02:26,  1.32s/it]
+Pid:        5590 | Post:         99 | Received:     57 | Failed:        0 | Post Time:386.23s | Receive Time:386.23s: [A
+Pid:        5590 | Post:        100 | Received:     58 | Failed:        0 | Post Time:386.83s | Receive Time:386.23s: [AProcess-0 pid:5590:  35%|███▍      | 58/168 [06:26<02:05,  1.14s/it]
+Pid:        5590 | Post:        100 | Received:     58 | Failed:        0 | Post Time:386.83s | Receive Time:386.83s: [A
+Pid:        5590 | Post:        102 | Received:     60 | Failed:        0 | Post Time:388.33s | Receive Time:386.83s: [AProcess-0 pid:5590:  36%|███▌      | 60/168 [06:27<01:46,  1.02it/s]
+Pid:        5590 | Post:        102 | Received:     60 | Failed:        0 | Post Time:388.33s | Receive Time:388.33s: [A
+Pid:        5590 | Post:        103 | Received:     61 | Failed:        0 | Post Time:390.83s | Receive Time:388.33s: [AProcess-0 pid:5590:  36%|███▋      | 61/168 [06:30<02:22,  1.33s/it]
+Pid:        5590 | Post:        103 | Received:     61 | Failed:        0 | Post Time:390.83s | Receive Time:390.83s: [A
+Pid:        5590 | Post:        105 | Received:     63 | Failed:        0 | Post Time:392.03s | Receive Time:390.83s: [AProcess-0 pid:5590:  38%|███▊      | 63/168 [06:31<01:49,  1.04s/it]
+Pid:        5590 | Post:        105 | Received:     63 | Failed:        0 | Post Time:392.03s | Receive Time:392.03s: [A
+Pid:        5590 | Post:        107 | Received:     65 | Failed:        0 | Post Time:392.74s | Receive Time:392.03s: [AProcess-0 pid:5590:  39%|███▊      | 65/168 [06:31<01:21,  1.26it/s]
+Pid:        5590 | Post:        107 | Received:     65 | Failed:        0 | Post Time:392.74s | Receive Time:392.74s: [A
+Pid:        5590 | Post:        108 | Received:     66 | Failed:        0 | Post Time:395.64s | Receive Time:392.74s: [AProcess-0 pid:5590:  39%|███▉      | 66/168 [06:34<02:04,  1.22s/it]
+Pid:        5590 | Post:        108 | Received:     66 | Failed:        0 | Post Time:395.64s | Receive Time:395.64s: [A
+Pid:        5590 | Post:        109 | Received:     67 | Failed:        0 | Post Time:396.24s | Receive Time:395.64s: [AProcess-0 pid:5590:  40%|███▉      | 67/168 [06:35<01:49,  1.08s/it]
+Pid:        5590 | Post:        109 | Received:     67 | Failed:        0 | Post Time:396.24s | Receive Time:396.24s: [A
+Pid:        5590 | Post:        111 | Received:     69 | Failed:        0 | Post Time:400.14s | Receive Time:396.24s: [AProcess-0 pid:5590:  41%|████      | 69/168 [06:39<02:20,  1.42s/it]
+Pid:        5590 | Post:        111 | Received:     69 | Failed:        0 | Post Time:400.14s | Receive Time:400.14s: [A
+Pid:        5590 | Post:        112 | Received:     70 | Failed:        0 | Post Time:403.75s | Receive Time:400.14s: [AProcess-0 pid:5590:  42%|████▏     | 70/168 [06:42<03:06,  1.90s/it]
+Pid:        5590 | Post:        112 | Received:     70 | Failed:        0 | Post Time:403.75s | Receive Time:403.75s: [A
+Pid:        5590 | Post:        114 | Received:     72 | Failed:        0 | Post Time:407.75s | Receive Time:403.75s: [AProcess-0 pid:5590:  43%|████▎     | 72/168 [06:46<03:06,  1.94s/it]
+Pid:        5590 | Post:        114 | Received:     72 | Failed:        0 | Post Time:407.75s | Receive Time:407.75s: [A
+Pid:        5590 | Post:        115 | Received:     73 | Failed:        0 | Post Time:408.25s | Receive Time:407.75s: [AProcess-0 pid:5590:  43%|████▎     | 73/168 [06:47<02:34,  1.63s/it]
+Pid:        5590 | Post:        115 | Received:     73 | Failed:        0 | Post Time:408.25s | Receive Time:408.25s: [A
+Pid:        5590 | Post:        116 | Received:     74 | Failed:        0 | Post Time:409.55s | Receive Time:408.25s: [AProcess-0 pid:5590:  44%|████▍     | 74/168 [06:48<02:25,  1.55s/it]
+Pid:        5590 | Post:        116 | Received:     74 | Failed:        0 | Post Time:409.55s | Receive Time:409.55s: [A
+Pid:        5590 | Post:        117 | Received:     75 | Failed:        0 | Post Time:415.26s | Receive Time:409.55s: [AProcess-0 pid:5590:  45%|████▍     | 75/168 [06:54<04:01,  2.60s/it]
+Pid:        5590 | Post:        117 | Received:     75 | Failed:        0 | Post Time:415.26s | Receive Time:415.26s: [A
+Pid:        5590 | Post:        118 | Received:     76 | Failed:        0 | Post Time:416.46s | Receive Time:415.26s: [AProcess-0 pid:5590:  45%|████▌     | 76/168 [06:55<03:24,  2.23s/it]
+Pid:        5590 | Post:        118 | Received:     76 | Failed:        0 | Post Time:416.46s | Receive Time:416.46s: [A
+Pid:        5590 | Post:        120 | Received:     78 | Failed:        0 | Post Time:420.36s | Receive Time:416.46s: [AProcess-0 pid:5590:  46%|████▋     | 78/168 [06:59<03:09,  2.11s/it]
+Pid:        5590 | Post:        120 | Received:     78 | Failed:        0 | Post Time:420.36s | Receive Time:420.36s: [A
+Pid:        5590 | Post:        121 | Received:     79 | Failed:        0 | Post Time:420.66s | Receive Time:420.36s: [AProcess-0 pid:5590:  47%|████▋     | 79/168 [06:59<02:29,  1.68s/it]
+Pid:        5590 | Post:        121 | Received:     79 | Failed:        0 | Post Time:420.66s | Receive Time:420.66s: [A
+Pid:        5590 | Post:        122 | Received:     80 | Failed:        0 | Post Time:421.36s | Receive Time:420.66s: [AProcess-0 pid:5590:  48%|████▊     | 80/168 [07:00<02:06,  1.44s/it]
+Pid:        5590 | Post:        122 | Received:     80 | Failed:        0 | Post Time:421.36s | Receive Time:421.36s: [A
+Pid:        5590 | Post:        123 | Received:     81 | Failed:        0 | Post Time:424.96s | Receive Time:421.36s: [AProcess-0 pid:5590:  48%|████▊     | 81/168 [07:04<02:54,  2.01s/it]
+Pid:        5590 | Post:        123 | Received:     81 | Failed:        0 | Post Time:424.96s | Receive Time:424.97s: [A
+Pid:        5590 | Post:        124 | Received:     82 | Failed:        0 | Post Time:429.57s | Receive Time:424.97s: [AProcess-0 pid:5590:  49%|████▉     | 82/168 [07:08<03:53,  2.72s/it]
+Pid:        5590 | Post:        124 | Received:     82 | Failed:        0 | Post Time:429.57s | Receive Time:429.57s: [A
+Pid:        5590 | Post:        125 | Received:     83 | Failed:        0 | Post Time:433.77s | Receive Time:429.57s: [AProcess-0 pid:5590:  49%|████▉     | 83/168 [07:12<04:26,  3.14s/it]
+Pid:        5590 | Post:        125 | Received:     83 | Failed:        0 | Post Time:433.77s | Receive Time:433.77s: [A
+Pid:        5590 | Post:        126 | Received:     84 | Failed:        0 | Post Time:440.78s | Receive Time:433.77s: [AProcess-0 pid:5590:  50%|█████     | 84/168 [07:19<05:56,  4.25s/it]
+Pid:        5590 | Post:        126 | Received:     84 | Failed:        0 | Post Time:440.78s | Receive Time:440.78s: [A
+Pid:        5590 | Post:        127 | Received:     85 | Failed:        0 | Post Time:551.35s | Receive Time:440.78s: [AProcess-0 pid:5590:  51%|█████     | 85/168 [09:10<48:36, 35.14s/it]
+Pid:        5590 | Post:        127 | Received:     85 | Failed:        0 | Post Time:551.35s | Receive Time:551.35s: [A
+Pid:        5590 | Post:        128 | Received:     86 | Failed:        0 | Post Time:560.55s | Receive Time:551.35s: [AProcess-0 pid:5590:  51%|█████     | 86/168 [09:19<37:37, 27.53s/it]
+Pid:        5590 | Post:        128 | Received:     86 | Failed:        0 | Post Time:560.55s | Receive Time:560.55s: [A
+Pid:        5590 | Post:        129 | Received:     87 | Failed:        0 | Post Time:566.16s | Receive Time:560.55s: [AProcess-0 pid:5590:  52%|█████▏    | 87/168 [09:25<28:25, 21.06s/it]
+Pid:        5590 | Post:        129 | Received:     87 | Failed:        0 | Post Time:566.16s | Receive Time:566.16s: [A
+Pid:        5590 | Post:        130 | Received:     88 | Failed:        0 | Post Time:566.46s | Receive Time:566.16s: [AProcess-0 pid:5590:  52%|█████▏    | 88/168 [09:25<19:51, 14.90s/it]
+Pid:        5590 | Post:        130 | Received:     88 | Failed:        0 | Post Time:566.46s | Receive Time:566.46s: [A
+Pid:        5590 | Post:        131 | Received:     89 | Failed:        0 | Post Time:566.56s | Receive Time:566.46s: [AProcess-0 pid:5590:  53%|█████▎    | 89/168 [09:25<13:49, 10.49s/it]
+Pid:        5590 | Post:        131 | Received:     89 | Failed:        0 | Post Time:566.56s | Receive Time:566.56s: [A
+Pid:        5590 | Post:        132 | Received:     90 | Failed:        0 | Post Time:570.86s | Receive Time:566.56s: [AProcess-0 pid:5590:  54%|█████▎    | 90/168 [09:30<11:14,  8.65s/it]
+Pid:        5590 | Post:        132 | Received:     90 | Failed:        0 | Post Time:570.86s | Receive Time:570.86s: [A
+Pid:        5590 | Post:        133 | Received:     91 | Failed:        0 | Post Time:571.16s | Receive Time:570.86s: [AProcess-0 pid:5590:  54%|█████▍    | 91/168 [09:30<07:53,  6.15s/it]
+Pid:        5590 | Post:        133 | Received:     91 | Failed:        0 | Post Time:571.16s | Receive Time:571.16s: [A
+Pid:        5590 | Post:        134 | Received:     92 | Failed:        0 | Post Time:571.86s | Receive Time:571.16s: [AProcess-0 pid:5590:  55%|█████▍    | 92/168 [09:31<05:43,  4.52s/it]
+Pid:        5590 | Post:        134 | Received:     92 | Failed:        0 | Post Time:571.86s | Receive Time:571.86s: [A
+Pid:        5590 | Post:        137 | Received:     95 | Failed:        0 | Post Time:575.16s | Receive Time:571.86s: [AProcess-0 pid:5590:  57%|█████▋    | 95/168 [09:34<03:09,  2.60s/it]
+Pid:        5590 | Post:        137 | Received:     95 | Failed:        0 | Post Time:575.16s | Receive Time:575.16s: [A
+Pid:        5590 | Post:        138 | Received:     96 | Failed:        0 | Post Time:577.27s | Receive Time:575.16s: [AProcess-0 pid:5590:  57%|█████▋    | 96/168 [09:36<02:59,  2.49s/it]
+Pid:        5590 | Post:        138 | Received:     96 | Failed:        0 | Post Time:577.27s | Receive Time:577.27s: [A
+Pid:        5590 | Post:        139 | Received:     97 | Failed:        0 | Post Time:577.87s | Receive Time:577.27s: [AProcess-0 pid:5590:  58%|█████▊    | 97/168 [09:37<02:25,  2.06s/it]
+Pid:        5590 | Post:        139 | Received:     97 | Failed:        0 | Post Time:577.87s | Receive Time:577.87s: [A
+Pid:        5590 | Post:        140 | Received:     98 | Failed:        0 | Post Time:580.17s | Receive Time:577.87s: [AProcess-0 pid:5590:  58%|█████▊    | 98/168 [09:39<02:28,  2.12s/it]
+Pid:        5590 | Post:        140 | Received:     98 | Failed:        0 | Post Time:580.17s | Receive Time:580.17s: [A
+Pid:        5590 | Post:        141 | Received:     99 | Failed:        0 | Post Time:580.47s | Receive Time:580.17s: [AProcess-0 pid:5590:  59%|█████▉    | 99/168 [09:39<01:53,  1.64s/it]
+Pid:        5590 | Post:        141 | Received:     99 | Failed:        0 | Post Time:580.47s | Receive Time:580.47s: [A
+Pid:        5590 | Post:        142 | Received:    100 | Failed:        0 | Post Time:580.67s | Receive Time:580.47s: [AProcess-0 pid:5590:  60%|█████▉    | 100/168 [09:39<01:24,  1.25s/it]
+Pid:        5590 | Post:        142 | Received:    100 | Failed:        0 | Post Time:580.67s | Receive Time:580.67s: [A
+Pid:        5590 | Post:        144 | Received:    102 | Failed:        0 | Post Time:582.47s | Receive Time:580.67s: [AProcess-0 pid:5590:  61%|██████    | 102/168 [09:41<01:12,  1.10s/it]
+Pid:        5590 | Post:        144 | Received:    102 | Failed:        0 | Post Time:582.47s | Receive Time:582.47s: [A
+Pid:        5590 | Post:        145 | Received:    103 | Failed:        0 | Post Time:585.07s | Receive Time:582.47s: [AProcess-0 pid:5590:  61%|██████▏   | 103/168 [09:44<01:34,  1.45s/it]
+Pid:        5590 | Post:        145 | Received:    103 | Failed:        0 | Post Time:585.07s | Receive Time:585.07s: [A
+Pid:        5590 | Post:        146 | Received:    104 | Failed:        0 | Post Time:586.27s | Receive Time:585.07s: [AProcess-0 pid:5590:  62%|██████▏   | 104/168 [09:45<01:28,  1.39s/it]
+Pid:        5590 | Post:        146 | Received:    104 | Failed:        0 | Post Time:586.27s | Receive Time:586.27s: [A
+Pid:        5590 | Post:        147 | Received:    105 | Failed:        0 | Post Time:587.68s | Receive Time:586.27s: [AProcess-0 pid:5590:  62%|██████▎   | 105/168 [09:46<01:27,  1.39s/it]
+Pid:        5590 | Post:        147 | Received:    105 | Failed:        0 | Post Time:587.68s | Receive Time:587.68s: [A
+Pid:        5590 | Post:        148 | Received:    106 | Failed:        0 | Post Time:589.18s | Receive Time:587.68s: [AProcess-0 pid:5590:  63%|██████▎   | 106/168 [09:48<01:28,  1.42s/it]
+Pid:        5590 | Post:        148 | Received:    106 | Failed:        0 | Post Time:589.18s | Receive Time:589.18s: [A
+Pid:        5590 | Post:        149 | Received:    107 | Failed:        0 | Post Time:591.28s | Receive Time:589.18s: [AProcess-0 pid:5590:  64%|██████▎   | 107/168 [09:50<01:38,  1.61s/it]
+Pid:        5590 | Post:        149 | Received:    107 | Failed:        0 | Post Time:591.28s | Receive Time:591.28s: [A
+Pid:        5590 | Post:        150 | Received:    108 | Failed:        0 | Post Time:591.88s | Receive Time:591.28s: [AProcess-0 pid:5590:  64%|██████▍   | 108/168 [09:51<01:19,  1.32s/it]
+Pid:        5590 | Post:        150 | Received:    108 | Failed:        0 | Post Time:591.88s | Receive Time:591.88s: [A
+Pid:        5590 | Post:        151 | Received:    109 | Failed:        0 | Post Time:594.18s | Receive Time:591.88s: [AProcess-0 pid:5590:  65%|██████▍   | 109/168 [09:53<01:34,  1.61s/it]
+Pid:        5590 | Post:        151 | Received:    109 | Failed:        0 | Post Time:594.18s | Receive Time:594.18s: [A
+Pid:        5590 | Post:        152 | Received:    110 | Failed:        0 | Post Time:595.38s | Receive Time:594.18s: [AProcess-0 pid:5590:  65%|██████▌   | 110/168 [09:54<01:26,  1.49s/it]
+Pid:        5590 | Post:        152 | Received:    110 | Failed:        0 | Post Time:595.38s | Receive Time:595.38s: [A
+Pid:        5590 | Post:        153 | Received:    111 | Failed:        0 | Post Time:597.38s | Receive Time:595.38s: [AProcess-0 pid:5590:  66%|██████▌   | 111/168 [09:56<01:33,  1.64s/it]
+Pid:        5590 | Post:        153 | Received:    111 | Failed:        0 | Post Time:597.38s | Receive Time:597.38s: [A
+Pid:        5590 | Post:        154 | Received:    112 | Failed:        0 | Post Time:601.09s | Receive Time:597.38s: [AProcess-0 pid:5590:  67%|██████▋   | 112/168 [10:00<02:06,  2.25s/it]
+Pid:        5590 | Post:        154 | Received:    112 | Failed:        0 | Post Time:601.09s | Receive Time:601.09s: [A
+Pid:        5590 | Post:        155 | Received:    113 | Failed:        0 | Post Time:601.69s | Receive Time:601.09s: [AProcess-0 pid:5590:  67%|██████▋   | 113/168 [10:00<01:36,  1.76s/it]
+Pid:        5590 | Post:        155 | Received:    113 | Failed:        0 | Post Time:601.69s | Receive Time:601.69s: [A
+Pid:        5590 | Post:        156 | Received:    114 | Failed:        0 | Post Time:602.29s | Receive Time:601.69s: [AProcess-0 pid:5590:  68%|██████▊   | 114/168 [10:01<01:16,  1.41s/it]
+Pid:        5590 | Post:        156 | Received:    114 | Failed:        0 | Post Time:602.29s | Receive Time:602.29s: [A
+Pid:        5590 | Post:        158 | Received:    116 | Failed:        0 | Post Time:605.89s | Receive Time:602.29s: [AProcess-0 pid:5590:  69%|██████▉   | 116/168 [10:05<01:22,  1.59s/it]
+Pid:        5590 | Post:        158 | Received:    116 | Failed:        0 | Post Time:605.89s | Receive Time:605.89s: [A
+Pid:        5590 | Post:        160 | Received:    118 | Failed:        0 | Post Time:609.20s | Receive Time:605.89s: [AProcess-0 pid:5590:  70%|███████   | 118/168 [10:08<01:20,  1.62s/it]
+Pid:        5590 | Post:        160 | Received:    118 | Failed:        0 | Post Time:609.20s | Receive Time:609.20s: [A
+Pid:        5590 | Post:        161 | Received:    119 | Failed:        0 | Post Time:609.30s | Receive Time:609.20s: [AProcess-0 pid:5590:  71%|███████   | 119/168 [10:08<01:02,  1.28s/it]
+Pid:        5590 | Post:        161 | Received:    119 | Failed:        0 | Post Time:609.30s | Receive Time:609.30s: [A
+Pid:        5590 | Post:        163 | Received:    121 | Failed:        0 | Post Time:616.40s | Receive Time:609.30s: [AProcess-0 pid:5590:  72%|███████▏  | 121/168 [10:15<01:41,  2.16s/it]
+Pid:        5590 | Post:        163 | Received:    121 | Failed:        0 | Post Time:616.40s | Receive Time:616.40s: [A
+Pid:        5590 | Post:        164 | Received:    122 | Failed:        0 | Post Time:616.70s | Receive Time:616.40s: [AProcess-0 pid:5590:  73%|███████▎  | 122/168 [10:15<01:20,  1.76s/it]
+Pid:        5590 | Post:        164 | Received:    122 | Failed:        0 | Post Time:616.70s | Receive Time:616.70s: [A
+Pid:        5590 | Post:        165 | Received:    123 | Failed:        0 | Post Time:621.10s | Receive Time:616.70s: [AProcess-0 pid:5590:  73%|███████▎  | 123/168 [10:20<01:47,  2.38s/it]
+Pid:        5590 | Post:        165 | Received:    123 | Failed:        0 | Post Time:621.10s | Receive Time:621.11s: [A
+Pid:        5590 | Post:        166 | Received:    124 | Failed:        0 | Post Time:622.91s | Receive Time:621.11s: [AProcess-0 pid:5590:  74%|███████▍  | 124/168 [10:22<01:38,  2.24s/it]
+Pid:        5590 | Post:        166 | Received:    124 | Failed:        0 | Post Time:622.91s | Receive Time:622.91s: [A
+Pid:        5590 | Post:        167 | Received:    125 | Failed:        0 | Post Time:624.31s | Receive Time:622.91s: [AProcess-0 pid:5590:  74%|███████▍  | 125/168 [10:23<01:26,  2.02s/it]
+Pid:        5590 | Post:        167 | Received:    125 | Failed:        0 | Post Time:624.31s | Receive Time:624.31s: [A
+Pid:        5590 | Post:        168 | Received:    126 | Failed:        0 | Post Time:645.02s | Receive Time:624.31s: [AProcess-0 pid:5590:  75%|███████▌  | 126/168 [10:44<05:00,  7.15s/it]
+Pid:        5590 | Post:        168 | Received:    126 | Failed:        0 | Post Time:645.02s | Receive Time:645.02s: [AProcess-0 pid:5590:  76%|███████▌  | 127/168 [12:22<22:29, 32.90s/it]
+Pid:        5590 | Post:        168 | Received:    127 | Failed:        0 | Post Time:645.02s | Receive Time:743.59s: [AProcess-0 pid:5590:  76%|███████▌  | 128/168 [12:25<16:11, 24.29s/it]
+Pid:        5590 | Post:        168 | Received:    128 | Failed:        0 | Post Time:645.02s | Receive Time:746.49s: [AProcess-0 pid:5590:  77%|███████▋  | 129/168 [12:27<11:35, 17.84s/it]
+Pid:        5590 | Post:        168 | Received:    129 | Failed:        0 | Post Time:645.02s | Receive Time:748.59s: [AProcess-0 pid:5590:  77%|███████▋  | 130/168 [12:28<08:03, 12.72s/it]
+Pid:        5590 | Post:        168 | Received:    130 | Failed:        0 | Post Time:645.02s | Receive Time:749.00s: [AProcess-0 pid:5590:  78%|███████▊  | 131/168 [12:29<05:47,  9.38s/it]
+Pid:        5590 | Post:        168 | Received:    131 | Failed:        0 | Post Time:645.02s | Receive Time:750.40s: [AProcess-0 pid:5590:  79%|███████▊  | 132/168 [12:30<04:05,  6.83s/it]
+Pid:        5590 | Post:        168 | Received:    132 | Failed:        0 | Post Time:645.02s | Receive Time:751.20s: [AProcess-0 pid:5590:  80%|███████▉  | 134/168 [12:30<02:06,  3.72s/it]
+Pid:        5590 | Post:        168 | Received:    134 | Failed:        0 | Post Time:645.02s | Receive Time:751.30s: [AProcess-0 pid:5590:  80%|████████  | 135/168 [12:30<01:34,  2.85s/it]
+Pid:        5590 | Post:        168 | Received:    135 | Failed:        0 | Post Time:645.02s | Receive Time:751.50s: [AProcess-0 pid:5590:  82%|████████▏ | 137/168 [12:32<01:01,  1.98s/it]
+Pid:        5590 | Post:        168 | Received:    137 | Failed:        0 | Post Time:645.02s | Receive Time:753.00s: [AProcess-0 pid:5590:  83%|████████▎ | 140/168 [12:32<00:30,  1.08s/it]
+Pid:        5590 | Post:        168 | Received:    140 | Failed:        0 | Post Time:645.02s | Receive Time:753.20s: [AProcess-0 pid:5590:  85%|████████▍ | 142/168 [12:32<00:19,  1.31it/s]
+Pid:        5590 | Post:        168 | Received:    142 | Failed:        0 | Post Time:645.02s | Receive Time:753.30s: [A
+Pid:        5590 | Post:        168 | Received:    143 | Failed:        0 | Post Time:645.02s | Receive Time:753.50s: [AProcess-0 pid:5590:  86%|████████▌ | 144/168 [12:32<00:14,  1.69it/s]
+Pid:        5590 | Post:        168 | Received:    144 | Failed:        0 | Post Time:645.02s | Receive Time:753.70s: [AProcess-0 pid:5590:  86%|████████▋ | 145/168 [12:33<00:13,  1.74it/s]
+Pid:        5590 | Post:        168 | Received:    145 | Failed:        0 | Post Time:645.02s | Receive Time:754.20s: [AProcess-0 pid:5590:  87%|████████▋ | 146/168 [12:33<00:10,  2.01it/s]
+Pid:        5590 | Post:        168 | Received:    146 | Failed:        0 | Post Time:645.02s | Receive Time:754.40s: [AProcess-0 pid:5590:  88%|████████▊ | 148/168 [12:33<00:06,  3.00it/s]
+Pid:        5590 | Post:        168 | Received:    148 | Failed:        0 | Post Time:645.02s | Receive Time:754.50s: [A
+Pid:        5590 | Post:        168 | Received:    149 | Failed:        0 | Post Time:645.02s | Receive Time:754.70s: [AProcess-0 pid:5590:  89%|████████▉ | 150/168 [12:34<00:05,  3.28it/s]
+Pid:        5590 | Post:        168 | Received:    150 | Failed:        0 | Post Time:645.02s | Receive Time:755.00s: [AProcess-0 pid:5590:  90%|████████▉ | 151/168 [12:34<00:04,  3.78it/s]
+Pid:        5590 | Post:        168 | Received:    151 | Failed:        0 | Post Time:645.02s | Receive Time:755.10s: [AProcess-0 pid:5590:  90%|█████████ | 152/168 [12:35<00:05,  2.78it/s]
+Pid:        5590 | Post:        168 | Received:    152 | Failed:        0 | Post Time:645.02s | Receive Time:755.80s: [AProcess-0 pid:5590:  91%|█████████ | 153/168 [12:35<00:05,  2.54it/s]
+Pid:        5590 | Post:        168 | Received:    153 | Failed:        0 | Post Time:645.02s | Receive Time:756.30s: [AProcess-0 pid:5590:  92%|█████████▏| 154/168 [12:35<00:05,  2.70it/s]
+Pid:        5590 | Post:        168 | Received:    154 | Failed:        0 | Post Time:645.02s | Receive Time:756.60s: [AProcess-0 pid:5590:  93%|█████████▎| 156/168 [12:36<00:03,  3.90it/s]
+Pid:        5590 | Post:        168 | Received:    156 | Failed:        0 | Post Time:645.02s | Receive Time:756.80s: [AProcess-0 pid:5590:  93%|█████████▎| 157/168 [12:36<00:03,  3.45it/s]
+Pid:        5590 | Post:        168 | Received:    157 | Failed:        0 | Post Time:645.02s | Receive Time:757.21s: [AProcess-0 pid:5590:  95%|█████████▍| 159/168 [12:36<00:02,  4.27it/s]
+Pid:        5590 | Post:        168 | Received:    159 | Failed:        0 | Post Time:645.02s | Receive Time:757.51s: [AProcess-0 pid:5590:  95%|█████████▌| 160/168 [12:37<00:02,  3.41it/s]
+Pid:        5590 | Post:        168 | Received:    160 | Failed:        0 | Post Time:645.02s | Receive Time:758.01s: [AProcess-0 pid:5590:  96%|█████████▌| 161/168 [12:38<00:04,  1.65it/s]
+Pid:        5590 | Post:        168 | Received:    161 | Failed:        0 | Post Time:645.02s | Receive Time:759.61s: [AProcess-0 pid:5590:  96%|█████████▋| 162/168 [12:39<00:03,  1.80it/s]
+Pid:        5590 | Post:        168 | Received:    162 | Failed:        0 | Post Time:645.02s | Receive Time:760.01s: [AProcess-0 pid:5590:  97%|█████████▋| 163/168 [12:39<00:02,  1.95it/s]
+Pid:        5590 | Post:        168 | Received:    163 | Failed:        0 | Post Time:645.02s | Receive Time:760.41s: [AProcess-0 pid:5590:  98%|█████████▊| 164/168 [12:39<00:01,  2.34it/s]
+Pid:        5590 | Post:        168 | Received:    164 | Failed:        0 | Post Time:645.02s | Receive Time:760.61s: [AProcess-0 pid:5590:  99%|█████████▉| 166/168 [12:40<00:00,  3.54it/s]
+Pid:        5590 | Post:        168 | Received:    166 | Failed:        0 | Post Time:645.02s | Receive Time:760.81s: [AProcess-0 pid:5590:  99%|█████████▉| 167/168 [12:41<00:00,  2.09it/s]
+Pid:        5590 | Post:        168 | Received:    167 | Failed:        0 | Post Time:645.02s | Receive Time:761.91s: [AProcess-0 pid:5590: 100%|██████████| 168/168 [12:43<00:00,  1.06it/s]
+Pid:        5590 | Post:        168 | Received:    168 | Failed:        0 | Post Time:645.02s | Receive Time:764.21s: [A
+Pid:        5590 | Post:        168 | Received:    168 | Failed:        0 | Post Time:645.02s | Receive Time:764.21s: [AProcess-0 pid:5590: 100%|██████████| 168/168 [12:43<00:00,  4.54s/it]
+Pid:        5590 | Post:        168 | Received:    168 | Failed:        0 | Post Time:645.02s | Receive Time:764.21s: 
+
+
+Encoding output text...:   0%|          | 0/168 [00:00<?, ?it/s][A[A
+
+Encoding output text...:   5%|▍         | 8/168 [00:00<00:02, 76.47it/s][A[A
+
+Encoding output text...:  15%|█▌        | 26/168 [00:00<00:01, 131.72it/s][A[A
+
+Encoding output text...:  26%|██▌       | 44/168 [00:00<00:00, 149.58it/s][A[A
+
+Encoding output text...:  37%|███▋      | 62/168 [00:00<00:00, 159.23it/s][A[A
+
+Encoding output text...:  48%|████▊     | 80/168 [00:00<00:00, 164.57it/s][A[A
+
+Encoding output text...:  58%|█████▊    | 98/168 [00:00<00:00, 167.12it/s][A[A
+
+Encoding output text...:  69%|██████▉   | 116/168 [00:00<00:00, 168.29it/s][A[A
+
+Encoding output text...:  80%|███████▉  | 134/168 [00:00<00:00, 169.99it/s][A[A
+
+Encoding output text...:  90%|█████████ | 152/168 [00:00<00:00, 172.68it/s][A[AEncoding output text...: 100%|██████████| 168/168 [00:01<00:00, 163.13it/s]
+09/08 10:10:20 - AISBench - INFO - Start converting origin data to detailed data ...
+09/08 10:10:20 - AISBench - INFO - Finish converting origin data to detailed data
+09/08 10:10:21 - AISBench - INFO - Destination chart loading failed: Chart json file is not found in the same dir: ./outputs/default/20260908_095717/performances/vllm-api-stream-chat/gsm8kdataset.
+09/08 10:10:21 - AISBench - WARNING - Falling back to source chart only due to destination chart loading failure.
+/usr/local/python3.12.13/lib/python3.12/site-packages/plotly/offline/offline.py:150: UserWarning: 
+Unrecognized config options supplied: ['showLink']
+  warnings.warn(
+09/08 10:10:22 - AISBench - INFO - RPS distribution charts saved to ./outputs/default/20260908_095717/performances/vllm-api-stream-chat/gsm8kdataset_rps_distribution_plot_with_actual_rps.html
+09/08 10:10:22 - AISBench - INFO - Updated chart with actual RPS saved to ./outputs/default/20260908_095717/performances/vllm-api-stream-chat/gsm8kdataset_rps_distribution_plot_with_actual_rps.html
+[2026-09-08 10:10:22,454] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Start extracting pref datas ...
+[2026-09-08 10:10:22,455] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Finish extracting pref datas!
+[2026-09-08 10:10:22,455] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Dumping detail perf data ...
+Dumping data to h5:   0%|          | 0/1 [00:00<?, ?it/s]Dumping data to h5: 100%|██████████| 1/1 [00:00<00:00, 21.88it/s]
+[2026-09-08 10:10:22,505] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Dump detail perf data cost: 0.049528480507433414(s)
+[2026-09-08 10:10:22,505] [ais_bench.benchmark.openicl.icl_inferencer.icl_gen_perf_inferencer] [INFO] Performance task finished, results saved in ./outputs/default/20260908_095717/performances/vllm-api-stream-chat
+09/08 10:10:22 - AISBench - INFO - time elapsed: 773.11s
+Running tasks: 100%|██████████| 1/1 [13:07<00:00, 787.17s/it]Running tasks: 100%|██████████| 1/1 [13:07<00:00, 787.17s/it]
+09/08 10:10:24 - AISBench - INFO - Performance evaluation tasks completed.
+09/08 10:10:24 - AISBench - INFO - Loading detail perf data of model='vllm-api-stream-chat' dataset='gsm8kdataset' ...
+09/08 10:10:24 - AISBench - INFO - Starting request timeline processing...
+09/08 10:10:24 - AISBench - INFO - Data preprocessing completed in 0.0008s
+09/08 10:10:24 - AISBench - INFO - Generating timeline traces for 168 requests...
+09/08 10:10:24 - AISBench - INFO - Generated timeline trace chunks in 0.0688s
+09/08 10:10:24 - AISBench - INFO - Generating concurrency traces...
+09/08 10:10:24 - AISBench - INFO - Generated concurrency trace chunks in 0.0023s
+09/08 10:10:24 - AISBench - INFO - Creating figure layout...
+09/08 10:10:25 - AISBench - INFO - Figure layout created in 0.0817s
+09/08 10:10:25 - AISBench - INFO - Writing to ./outputs/default/20260908_095717/performances/vllm-api-stream-chat/gsm8kdataset_plot.html...
+/usr/local/python3.12.13/lib/python3.12/site-packages/plotly/offline/offline.py:150: UserWarning: 
+Unrecognized config options supplied: ['showLink']
+  warnings.warn(
+09/08 10:10:25 - AISBench - INFO - HTML written in 0.0257s
+09/08 10:10:25 - AISBench - INFO - Completed! Total execution time: 0.1800s
+09/08 10:10:25 - AISBench - INFO - The gsm8kdataset_plot has been saved in ./outputs/default/20260908_095717/performances/vllm-api-stream-chat/gsm8kdataset_plot.html
+09/08 10:10:25 - AISBench - INFO - Converting perf results of stage ...
+09/08 10:10:25 - AISBench - INFO - Finish Converting!
+09/08 10:10:25 - AISBench - INFO - Start calculating metrics ...
+09/08 10:10:25 - AISBench - INFO - Start calculating common metrics ...
+09/08 10:10:25 - AISBench - INFO - Start calculating add units ...
+09/08 10:10:25 - AISBench - INFO - Finish calculating perf data!
+09/08 10:10:25 - AISBench - INFO - Summarizing performance results...
+09/08 10:10:25 - AISBench - INFO - Performance Results of task: vllm-api-stream-chat/gsm8kdataset: 
+╒══════════════════════════╤═════════╤═════════════════╤════════════════╤════════════════╤═════════════════╤════════════════╤═════════════════╤═════════════════╤═════╕
+│ Performance Parameters   │ Stage   │ Average         │ Min            │ Max            │ Median          │ P75            │ P90             │ P99             │  N  │
+╞══════════════════════════╪═════════╪═════════════════╪════════════════╪════════════════╪═════════════════╪════════════════╪═════════════════╪═════════════════╪═════╡
+│ E2EL                     │ total   │ 188497.257 ms   │ 119187.4693 ms │ 237875.7641 ms │ 188698.6306 ms  │ 199240.0158 ms │ 212883.1507 ms  │ 234691.3469 ms  │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ TTFT                     │ total   │ 4697.5565 ms    │ 992.7712 ms    │ 21983.1639 ms  │ 2268.1682 ms    │ 3890.9671 ms   │ 14241.9166 ms   │ 21497.6032 ms   │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ TPOT                     │ total   │ 89.7898 ms      │ 57.3733 ms     │ 113.3443 ms    │ 89.9557 ms      │ 95.05 ms       │ 100.8233 ms     │ 108.4248 ms     │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ ITL                      │ total   │ 325.2673 ms     │ 0.0181 ms      │ 1033.8674 ms   │ 310.7867 ms     │ 314.7126 ms    │ 323.0642 ms     │ 779.1879 ms     │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ InputTokens              │ total   │ 2057.9464       │ 2055.0         │ 2058.0         │ 2058.0          │ 2058.0         │ 2058.0          │ 2058.0          │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ OutputTokens             │ total   │ 2048.0          │ 2048.0         │ 2048.0         │ 2048.0          │ 2048.0         │ 2048.0          │ 2048.0          │ 168 │
+├──────────────────────────┼─────────┼─────────────────┼────────────────┼────────────────┼─────────────────┼────────────────┼─────────────────┼─────────────────┼─────┤
+│ OutputTokenThroughput    │ total   │ 11.0036 token/s │ 8.6095 token/s │ 17.183 token/s │ 10.8533 token/s │ 11.345 token/s │ 12.7897 token/s │ 14.9704 token/s │ 168 │
+╘══════════════════════════╧═════════╧═════════════════╧════════════════╧════════════════╧═════════════════╧════════════════╧═════════════════╧═════════════════╧═════╛
+╒══════════════════════════╤═════════╤══════════════════╕
+│ Common Metric            │ Stage   │ Value            │
+╞══════════════════════════╪═════════╪══════════════════╡
+│ Benchmark Duration       │ total   │ 763364.5529 ms   │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Total Requests           │ total   │ 168              │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Failed Requests          │ total   │ 0                │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Success Requests         │ total   │ 168              │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Concurrency              │ total   │ 41.4842          │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Max Concurrency          │ total   │ 42               │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Request Throughput       │ total   │ 0.2201 req/s     │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Total Input Tokens       │ total   │ 345735           │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Prefill Token Throughput │ total   │ 438.0887 token/s │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Total generated tokens   │ total   │ 344064           │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Input Token Throughput   │ total   │ 452.9094 token/s │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Output Token Throughput  │ total   │ 450.7204 token/s │
+├──────────────────────────┼─────────┼──────────────────┤
+│ Total Token Throughput   │ total   │ 903.6299 token/s │
+╘══════════════════════════╧═════════╧══════════════════╛
+09/08 10:10:25 - AISBench - INFO - Performance Result files locate in ./outputs/default/20260908_095717/performances/vllm-api-stream-chat.
+2026-09-08 10:10:27,389 - INFO - [完成] 全量数据集测试完成，结果保存在aisbench_result.csv
+2026-09-08 10:10:27,391 - INFO - {'current_time': '2026-09-08 10:10:27', 'input_len': 2057.9464, 'output_len': 2048.0, 'total_req': 168.0, 'max_cc': '42', 'cc': 41.4842, 'rr': '0', 'TTFT avg': 4697.5565, 'TTFT P90': 14241.9166, 'TPOT avg': 89.7898, 'TPOT SLO_P90': 100.8233, 'E2E_time': 763.3645529, 'output_throughput': 450.7204, 'single_output_throughput': 450.7204, 'E2E_throughput': 903.6299, 'single_E2E_throughput': 903.6299, 'qps': 0.2201, 'qpm': 13.206, 'input_token_throughput': 452.9094, 'prefill_token_throughput': 438.0887, 'E2EL avg': 188497.257, 'E2EL P90': 212883.1507}
+2026-09-08 10:10:27,392 - INFO - aisbench.log copied to: ./outputs/default/20260908_095717
+2026-09-08 10:10:27,392 - INFO - aisbench.log saved at current directory: /home/y60130382/aisbench_auto_tools_prefix
+2026-09-08 10:10:27,401 - INFO - 文件已存在，读取现有数据
+2026-09-08 10:10:27,406 - INFO - 成功追加新行

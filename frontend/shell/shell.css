@@ -201,6 +201,8 @@ html.chat-collapsed #btnChatToggle {
 }
 .home-hero h1 { margin:8px 0 8px; font-size:26px; font-weight:700; letter-spacing:-.02em; color:var(--heading); }
 .home-hero p { margin:0; color:var(--fg2); max-width:640px; line-height:1.65; font-size:13.5px; }
+.home-guide-link { margin-top:10px; }
+.home-guide-link a { color:var(--acc); font-weight:600; }
 .home-visit-stats {
   margin:0; max-width:none; font-size:11px; line-height:1.4;
   color:var(--fg3); letter-spacing:.04em; font-variant-numeric:tabular-nums;
@@ -1006,6 +1008,7 @@ html.nav-collapsed #pae-html > #pae-shell {
   color: var(--nav-active-fg) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .home-open,
-.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md a {
+.gradio-container .prose #pae-html #pae-shell .pae-chat-msg.md a,
+.gradio-container .prose #pae-html #pae-shell .home-guide-link a {
   color: var(--acc2) !important;
 }

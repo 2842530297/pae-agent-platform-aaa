@@ -43,7 +43,29 @@ def test_roundtrip_xlsx():
             out.unlink()
 
 
+def test_cpu_trace_xlsx():
+    src = Path(__file__).resolve().parent / "fixtures" / "cpu_trace_all.host-analysis.xlsx"
+    data = load_table(str(src), src.name)
+    assert data["format"] == "xlsx"
+    summary = data["summary"]
+    assert summary["threadCount"] == 553
+    assert summary["taskCount"] == 1680
+    assert summary["cpuCount"] == 192
+    assert any("表格导入" in w for w in summary["warnings"])
+    threads = data["threads"]
+    assert [t["comm"] for t in threads[:3]] == ["acl_thread", "python3", "VLLM::Worker_TP"]
+    assert threads[0]["runningUs"] == 7129517
+    assert threads[0]["preemptUs"] == 5982
+    py = threads[1]
+    assert py["migrations"] == 2062
+    assert py["pidCount"] == 318
+    worker = threads[2]
+    assert worker["migrations"] == 305
+    assert worker["preemptUs"] == 7187
+
+
 if __name__ == "__main__":
     test_roundtrip_csv()
     test_roundtrip_xlsx()
+    test_cpu_trace_xlsx()
     print("test_table_io ok")

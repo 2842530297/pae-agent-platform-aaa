@@ -31,7 +31,7 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 │ 前端界面                                                             │
 │  壳导航 · 工作台数据组 · 负载分析 · 显存页 · 调度仿真 what-if · Host 线程分析     │
 ├────────────────────────────────────────────────────────────────────┤
-│ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler / host-analysis │
+│ Agent：白名单 tool；Skill profiling-query / kv-calculator / vllm-scheduler / host-analysis / usage-guide │
 │         PA.query.get('profiling' | 'memory' | 'scheduler' | 'servicelog' | 'hostcpu') │
 ├────────────────────────────────────────────────────────────────────┤
 │ query 层：core 总线 · 数据组 · host/pipeline · profiling · memory · scheduler · servicelog │
@@ -47,13 +47,14 @@ Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完�
 ```
 :3000  Gradio Blocks（从 shell/index.html 抽出 <body>）
          ├─ HEAD  /query/core.js + group.js + /query/host.js + group_host.js + shell.js + agent
-         ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler / #host-analysis
+         ├─ 侧栏  #home / #workload-analysis / #kv-calculator / #vllm-scheduler / #host-analysis / #guide
          ├─ 主区  按 hash 显示一个 .view
          │         ├─ 工作台  数据组 → 组内挂载 Profiling + 调度三源
          │         ├─ #frame-workload   → /workload-analysis/?embed=1
          │         ├─ #frame-kv         → /kv-calculator/?embed=1
          │         ├─ #frame-scheduler  → /vllm-scheduler/?embed=1
-         │         └─ #frame-host       → /host-analysis/?embed=1
+         │         ├─ #frame-host       → /host-analysis/?embed=1
+         │         └─ #frame-guide      → /guide/?embed=1
          └─ 助手  /agent/md.js + /agent/dist/agent.bundle.js
 ```
 
@@ -66,6 +67,7 @@ Gradio 会去掉壳 HTML 里的 `<script>`，导航和 iframe 懒加载写在 `s
 | `#kv-calculator` | `frontend/kv-calculator/` | `#frame-kv` | `memory`（表单预填另读 `servicelog`） | `kv-calculator` |
 | `#vllm-scheduler` | `frontend/vllm-scheduler/` | `#frame-scheduler` | `scheduler` | `vllm-scheduler` |
 | `#host-analysis` | `frontend/host-analysis/` | `#frame-host` | `hostcpu` | `host-analysis` |
+| `#guide` | `frontend/guide/` | `#frame-guide` | — | — |
 
 页面 id 和 Skill id 不必相同：负载分析页是 `workload-analysis`，查询 Skill 仍是 `profiling-query`。旧书签 `#profiling-ai` 在 `shell.js` 里映射到 `#workload-analysis`。
 
@@ -181,6 +183,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/kv-calculator/` | 显存计算 |
 | `/vllm-scheduler/` | 调度仿真 |
 | `/host-analysis/` | Host 线程分析 |
+| `/guide/` | 使用说明 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
 | `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
 | `/shell/` | `shell.js` / `shell.css` |

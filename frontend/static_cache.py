@@ -34,6 +34,7 @@ _HTML_PREFIXES = (
     "/kv-calculator",
     "/vllm-scheduler",
     "/host-analysis",
+    "/guide",
     "/shell",
 )
 _STATIC_PREFIXES = _HTML_PREFIXES + ("/agent", "/query")

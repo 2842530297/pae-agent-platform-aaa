@@ -15,6 +15,8 @@ test/
     servicelog_map.js           服务化日志 found → KV params 映射
   workload-analysis/
     test.js                     负载分析引擎无头回归
+    fixture_rank.js             真实单卡 Profiling（GLM5.1 rank0，源包 …_ascend_pt.zip）
+    fixtures/dp0_pp0_tp0_dcp0_ep0_rank0_2975203_20260610033559857_ascend_pt.zip
     accept-smoke.js             Chrome CDP 浏览器冒烟
   kv-calculator/
     unit.mjs                    显存公式纯函数单测（离线 gate）
@@ -23,9 +25,11 @@ test/
   vllm-scheduler/
     parser.js                   服务化日志 / aisbench 文本解析
     engine.js                   调度仿真引擎 what-if 方向
+    fixtures/4096_128/          真实样本：服务化日志、Plotly 分布图、aisbench 打屏与 CSV（源包 4096_128.zip）
   host-analysis/
     test_analyzer.py            ftrace / perf / chrome JSON 解析
     fixtures/sample.ftrace      合成调度 trace
+    fixtures/cpu_trace_all.host-analysis.xlsx   真实 Host 解析表
 ```
 
 ## 日常回归（仓库根）
@@ -35,6 +39,7 @@ node test/query/core.js
 node test/query/group.js
 node test/query/servicelog_map.js
 node test/workload-analysis/test.js
+node test/workload-analysis/fixture_rank.js
 node test/kv-calculator/unit.mjs
 node test/vllm-scheduler/parser.js
 node test/vllm-scheduler/engine.js

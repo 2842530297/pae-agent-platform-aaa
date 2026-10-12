@@ -43,6 +43,15 @@
       "hint": "#host-analysis"
     },
     {
+      "id": "usage-guide",
+      "name": "使用说明",
+      "description": "平台怎么用、使用场景和可以怎么提问。用户问使用说明、使用场景，或不知道该问什么时使用。不返回测量数字。",
+      "handler": "local",
+      "status": "ready",
+      "tools": [],
+      "hint": "#guide"
+    },
+    {
       "id": "web-fetch",
       "name": "网页抓取",
       "description": "通过平台后端拉取公网 HTTPS 页面/文档纯文本。用户给出链接要摘要或核对在线文档时使用。内容只能来自 fetch_url，不要编造网页内容。",

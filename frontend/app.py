@@ -35,6 +35,7 @@ WORKLOAD = FRONT / "workload-analysis"
 KVAPP = FRONT / "kv-calculator"
 SCHEDAPP = FRONT / "vllm-scheduler"
 HOSTAPP = FRONT / "host-analysis"
+GUIDE = FRONT / "guide"
 AGENT = FRONT / "agent"
 QUERY = FRONT / "query"
 SKILLS = ROOT / "skills"
@@ -239,6 +240,7 @@ def create_app() -> FastAPI:
             ("/kv-calculator", KVAPP),
             ("/vllm-scheduler", SCHEDAPP),
             ("/host-analysis", HOSTAPP),
+            ("/guide", GUIDE),
         ]
     )
     app = FastAPI(
@@ -276,6 +278,8 @@ def create_app() -> FastAPI:
         app.mount("/vllm-scheduler", StaticFiles(directory=str(SCHEDAPP), html=True), name="vllm-scheduler")
     if HOSTAPP.is_dir():
         app.mount("/host-analysis", StaticFiles(directory=str(HOSTAPP), html=True), name="host-analysis")
+    if GUIDE.is_dir():
+        app.mount("/guide", StaticFiles(directory=str(GUIDE), html=True), name="guide")
     if AGENT.is_dir():
         app.mount("/agent", StaticFiles(directory=str(AGENT)), name="agent")
     if SHELL.is_dir():

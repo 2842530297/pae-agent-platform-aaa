@@ -27,7 +27,7 @@ def main() -> None:
 
         home = client.get("/")
         # Gradio 把壳 HTML JSON 转义进页面，href 实际是 href=\"#…\"
-        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis", "nav-vllm-scheduler", "#vllm-scheduler", "nav-host-analysis", "#host-analysis")
+        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis", "nav-vllm-scheduler", "#vllm-scheduler", "nav-host-analysis", "#host-analysis", "nav-guide", "#guide", "使用说明")
         assert "nav-profiling-ai" not in home.text
 
         _ok(
@@ -42,6 +42,10 @@ def main() -> None:
             "/vllm-scheduler/",
             "frame-host",
             "/host-analysis/",
+            "frame-guide",
+            "/guide/",
+            "guide: { title: '使用说明' }",
+            ".home-guide-link a",
             "pae-query",
             "/api/v1/stats/pageview",
             "pingPage",
@@ -165,6 +169,27 @@ def main() -> None:
         assert "服务化参数 what-if" not in standalone.text
         assert "dropCond" not in standalone.text
         assert "导入工况库" not in standalone.text
+
+        _ok(
+            client.get("/guide/"),
+            "/guide/",
+            "使用说明",
+            "建数据组",
+            "guide-toc",
+            "使用场景",
+            "ASCEND_PROFILER_OUTPUT",
+            "知晓风险并继续",
+            "guide.css",
+            "img/profiling-1.png",
+        )
+        _ok(
+            client.get("/guide/?embed=1&theme=light"),
+            "/guide/?embed=1",
+            "pae-embed",
+            "使用说明",
+        )
+        guide_css = client.get("/guide/guide.css")
+        _ok(guide_css, "/guide/guide.css", ".flow", ".step.is-missing")
 
         _ok(
             client.get("/host-analysis/"),

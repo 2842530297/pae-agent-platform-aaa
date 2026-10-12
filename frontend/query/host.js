@@ -394,10 +394,18 @@
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
       hideTimer = null;
-      p.hidden = true;
-      clearLog();
-      showProg(false);
+      hidePanelNow();
     }, ms == null ? 2800 : ms);
+  }
+
+  function hidePanelNow() {
+    var p = panel();
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (p) p.hidden = true;
+    clearLog();
+    showProg(false);
+    var el = $('mountStatus');
+    if (el) el.textContent = '';
   }
 
   function setPanelKind(kind) {
@@ -410,12 +418,17 @@
   }
 
   function setStatus(text, kind) {
+    /* 空文案：收起状态条（如取消选文件），避免留下蓝点 + ✕ 空框 */
+    if (!text) {
+      hidePanelNow();
+      return;
+    }
     showPanel();
     if (kind === 'ok') setPanelKind('ok');
     else if (kind === 'bad') setPanelKind('bad');
     else setPanelKind('run');
     var el = $('mountStatus');
-    if (el) el.textContent = text || '';
+    if (el) el.textContent = text;
     if (kind === 'ok') hidePanelSoon(3200);
     if (kind === 'bad') hidePanelSoon(8000);
   }

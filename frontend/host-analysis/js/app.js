@@ -1,4 +1,4 @@
-/* Host analysis page: upload trace → POST /api/v1/host-analysis/parse → render. */
+/* Host analysis page: open a local trace, parse in the browser, render. No upload. */
 (function (global) {
   "use strict";
 
@@ -217,54 +217,8 @@
     }
   }
 
-  function cacheIdFromUrl() {
-    try {
-      var m = /(?:\?|&)cacheId=([^&]+)/.exec(location.search || "");
-      return m ? decodeURIComponent(m[1]) : "";
-    } catch (e) {
-      return "";
-    }
-  }
-
-  function loadCache(cacheId, fileName) {
-    if (!cacheId) return Promise.resolve(false);
-    dismissed = false;
-    if (state.result && state.cacheId === cacheId) return Promise.resolve(true);
-    if (state.loadingId === cacheId && state.loadingP) return state.loadingP;
-    state.loadingId = cacheId;
-    var seq = ++loadSeq;
-    setBusy(true, "正在加载解析表…");
-    var pre = window.__HA_PREFETCH;
-    window.__HA_PREFETCH = null;
-    var req = pre || fetch("/api/v1/host-analysis/result/" + encodeURIComponent(cacheId)).then(function (resp) {
-      return resp.json().then(function (data) {
-        return { httpOk: resp.ok, data: data };
-      }).catch(function () {
-        return { httpOk: resp.ok, data: null };
-      });
-    });
-    state.loadingP = req.then(function (pack) {
-      var data = pack.data;
-      if (seq !== loadSeq || dismissed) return false;
-      if (!pack.httpOk || !data || data.ok === false) {
-        var msg = (data && (data.error || data.detail)) || "解析表已过期，请重新导入";
-        showError(String(msg));
-        return false;
-      }
-      applyParsed(data, fileName || data.file || "");
-      state.cacheId = cacheId;
-      return true;
-    }).catch(function (err) {
-      showError("加载解析表失败：" + ((err && err.message) || err));
-      return false;
-    }).finally(function () {
-      if (state.loadingId === cacheId) {
-        state.loadingId = "";
-        state.loadingP = null;
-      }
-      setBusy(false);
-    });
-    return state.loadingP;
+  function loadCache() {
+    return Promise.resolve(!!pullFromParent());
   }
 
   function pullFromParent() {
@@ -272,10 +226,6 @@
     var ht = parentHost();
     if (ht) {
       var cur = typeof ht.current === "function" ? ht.current() : null;
-      if (cur && cur.cacheId) {
-        loadCache(cur.cacheId, cur.name || "");
-        return true;
-      }
       if (cur && cur.result && (cur.result.threads || []).length) {
         applyParsed(cur.result, cur.name || "");
         return true;
@@ -284,13 +234,6 @@
         window.parent.postMessage({ type: "pae-host-trace-request" }, location.origin);
       } catch (e) {}
       return false;
-    }
-    var ss = readSession();
-    var cacheId = cacheIdFromUrl() || (ss && ss.cacheId);
-    var name = ss && ss.name;
-    if (cacheId) {
-      loadCache(cacheId, name || "");
-      return true;
     }
     return false;
   }
@@ -370,8 +313,11 @@
       refreshHostChips();
       return;
     }
-    if (d.cacheId) {
-      loadCache(d.cacheId, d.file || "").then(function () { refreshHostChips(); });
+    if (d.action === "activated" || d.cacheId) {
+      dismissed = false;
+      if (d.result) applyParsed(d.result, d.file || (d.result && d.result.file) || "");
+      else pullFromParent();
+      refreshHostChips();
       return;
     }
     if (d.result) {
@@ -1201,7 +1147,7 @@
 
   function getState() {
     if (!state.result || !state.result.ok) {
-      return { ready: false, error: "尚未上传或解析 Host trace" };
+      return { ready: false, error: "尚未在本地打开 Host trace" };
     }
     var t = (state.result.threads || [])[state.selected] || (state.result.threads || [])[0];
     return {
@@ -1219,10 +1165,8 @@
 
   function applyParsed(data, fileName) {
     if (!data || data.ok === false) return;
-    if ((!data.threads || !data.threads.length) && data.cacheId) {
-      loadCache(data.cacheId, fileName || data.file || "");
-      return;
-    }
+    if (!data.threads || !data.threads.length) return;
+    dismissed = false;
     state.result = data;
     state.selected = 0;
     state.cpuFilter = "all";
@@ -1255,34 +1199,26 @@
     }
     var mb = file.size ? (file.size / (1024 * 1024)).toFixed(1) : "?";
     var kind = /\.(xlsx|xlsm|csv)$/.test(lower) ? "解析表" : "Host trace";
-    var msg = "正在上传并解析" + kind + "「" + file.name + "」（" + mb + " MB），大文件可能需要几分钟…";
+    var msg = "正在本地解析" + kind + "「" + file.name + "」（" + mb + " MB），文件不会上传…";
     setBusy(true, msg);
     toast(msg, "ok");
     await waitPaint();
-    var fd = new FormData();
-    fd.append("file", file, file.name);
-    fd.append("top_n", "50");
     try {
-      var resp = await fetch("/api/v1/host-analysis/parse", { method: "POST", body: fd });
-      var data = await resp.json().catch(function () { return null; });
-      if (!resp.ok || !data || data.ok === false || !data.cacheId) {
-        var msg = (data && (data.error || data.detail)) || ("HTTP " + resp.status);
-        if (Array.isArray(msg)) msg = msg.map(function (x) { return x.msg || x; }).join("; ");
-        showError(String(msg));
-        toast(String(msg), "err");
-        return;
-      }
+      var az = global.HA && global.HA.analyzer;
+      if (!az || typeof az.analyzeFile !== "function") throw new Error("本地解析器未加载");
+      var data = await az.analyzeFile(file, { topN: 50 });
+      applyParsed(data, file.name);
       syncToParent({
         name: file.name,
-        cacheId: data.cacheId,
+        result: data,
         summary: data.summary || {},
         format: data.format,
-        threadCount: data.threadCount
+        threadCount: (data.summary && data.summary.threadCount) || 0
       });
-      var ok = await loadCache(data.cacheId, file.name);
-      if (ok) toast("已解析 " + file.name, "ok");
+      toast("已在本地解析 " + file.name, "ok");
     } catch (err) {
-      showError("网络异常：" + (err && err.message ? err.message : err));
+      var em = (err && err.message) ? err.message : String(err);
+      showError(em);
       toast("解析失败", "err");
     } finally {
       setBusy(false);
@@ -1333,16 +1269,15 @@
   function start() {
     if (started) return;
     started = true;
-    var bootId = cacheIdFromUrl();
+    var booted = false;
     if (isEmbed() && parentHost()) {
       var cur = parentHost().current && parentHost().current();
-      if (cur && cur.cacheId) bootId = cur.cacheId;
+      if (cur && cur.result) {
+        applyParsed(cur.result, cur.name || "");
+        booted = true;
+      }
     }
-    if (bootId) {
-      loadCache(bootId).then(function () { refreshHostChips(); });
-    } else {
-      refreshHostChips();
-    }
+    refreshHostChips();
     bindDrop(el("dropzone"));
     on("btnClear", "click", clearAll);
     on("btnConclude", "click", function () { requestConclude(true); });
@@ -1432,7 +1367,7 @@
     window.addEventListener("resize", function () {
       if (state.result) renderCharts();
     });
-    if (!bootId && !pullFromParent()) renderAll();
+    if (!booted && !pullFromParent()) renderAll();
     refreshHostChips();
     if (isEmbed()) {
       var n = 0;

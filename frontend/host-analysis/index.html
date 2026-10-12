@@ -17,16 +17,6 @@
     document.documentElement.classList.remove('pae-theme-light', 'pae-theme-dark');
     document.documentElement.classList.add(theme === 'dark' ? 'pae-theme-dark' : 'pae-theme-light');
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    var cid = /(?:\?|&)cacheId=([^&]+)/.exec(q);
-    if (cid) {
-      window.__HA_PREFETCH = fetch('/api/v1/host-analysis/result/' + decodeURIComponent(cid[1])).then(function (resp) {
-        return resp.json().then(function (data) {
-          return { httpOk: resp.ok, data: data };
-        }).catch(function () {
-          return { httpOk: resp.ok, data: null };
-        });
-      });
-    }
   } catch (e) {
     document.documentElement.classList.add('pae-theme-light');
   }
@@ -58,8 +48,8 @@
     <input id="fileDrop" class="dropzone-file hero-standalone" type="file">
     <h2 class="hero-standalone">导入 Host CPU 数据</h2>
     <h2 class="hero-embed">当前数据组未挂载 Host CPU 数据</h2>
-    <p class="hero-standalone">可上传 Linux ftrace / perf script / tracing JSON（可无扩展名，如 <span class="mono">cpu_trace_all</span>），或直接导入已解析的 <span class="mono">.xlsx / .csv</span> 表。</p>
-    <p class="hero-standalone">原始 trace 由本机 <span class="mono">trace_analyzer.py</span> 解析成表后缓存，不落盘原文；浏览器只保留缓存编号。</p>
+    <p class="hero-standalone">在浏览器里打开 Linux ftrace / perf script / tracing JSON（可无扩展名，如 <span class="mono">cpu_trace_all</span>），或已解析的 <span class="mono">.xlsx / .csv</span> 表。</p>
+    <p class="hero-standalone">文件在浏览器里本地解析，不上传到服务器。</p>
     <p class="hero-embed">请回到工作台，在当前数据组中添加 Host CPU trace 或已解析的 xlsx / csv 表。</p>
     <p id="heroProg" class="hero-prog" hidden></p>
     <span class="big primary hero-standalone">选择文件</span>
@@ -121,6 +111,7 @@
 <input id="fileInput" class="sr-file" type="file">
 <div id="toasts"></div>
 <script src="js/format.js"></script>
+<script src="js/analyzer.js"></script>
 <script src="js/charts.js"></script>
 <script src="js/app.js"></script>
 <script src="../query/host_analysis.js"></script>

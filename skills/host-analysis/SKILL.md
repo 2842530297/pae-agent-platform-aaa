@@ -5,12 +5,12 @@ description: "Host CPU 线程调度分析：工作台本机精确选单个文件
 
 # Host 线程分析
 
-与中间「Host分析」页同一套解析结果。用户在该页上传 trace 后才能取值。不走数据组，也不要把 Profiling CSV 当成 host trace。
+与中间「Host分析」页同一套解析结果。用户在该页本地打开 trace 后才能取值（文件不上传）。不走数据组，也不要把 Profiling CSV 当成 host trace。
 
 ## tool_call
 
 1. `get_host_context`：当前文件、format、summary、已选线程与 Top 列表（微秒）
-2. 若 `ready=false`：请用户打开 Host分析页上传 trace，不要编数字
+2. 若 `ready=false`：请用户打开 Host分析页，在本地选择 trace，不要编数字
 3. 口径：
    - 被线程打断 = `prev_state=R` 被切走
    - 资源受限 = `prev_state=D`

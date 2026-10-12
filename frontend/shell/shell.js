@@ -367,15 +367,7 @@
           }
         } catch (e) {}
       });
-      var cid = '';
-      try {
-        if (window.PA && window.PA.hostTrace && window.PA.hostTrace.current) {
-          var cur = window.PA.hostTrace.current();
-          cid = (cur && cur.cacheId) || '';
-        }
-      } catch (e) {}
       var src = HOST_LOCAL + '?embed=1&theme=' + currentTheme();
-      if (cid) src += '&cacheId=' + encodeURIComponent(cid);
       src += '&v=' + Date.now();
       frame.src = src;
       loaded.host = true;

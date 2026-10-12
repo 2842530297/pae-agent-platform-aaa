@@ -5,7 +5,7 @@
 - **AI负载分析**：浏览器本地解析昇腾 Profiling 目录（不上传 CSV）
 - **显存计算**：同源本地 KV Cache 计算器（模型 config 离线内置）
 - **调度仿真**：本地 vllm-ascend 请求调度 what-if（当前数据组挂载 aisbench 分布图 / 服务化日志 / 实测结果）
-- **Host分析**：工作台本机精确选文件导入 Host CPU trace（ftrace / perf script / tracing JSON / 已解析 xlsx），由前端进程调用 `trace_analyzer.py` 解析线程调度
+- **Host分析**：工作台本机精确选文件导入 Host CPU trace（ftrace / perf script / tracing JSON / 已解析 xlsx），在浏览器里解析线程调度，不上传
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
@@ -82,7 +82,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 - 扩展开发：`docs/extending.md`（新增 Skill / 工具 / 页面）
 - Cursor Skills：`skills/profiling-query/`、`skills/kv-calculator/`、`skills/vllm-scheduler/`、`skills/catalog.json`
 - 负载分析：`frontend/workload-analysis/`
-- Host分析：`frontend/host-analysis/`（`tools/trace_analyzer.py` + `POST /api/v1/host-analysis/parse`）
+- Host分析：`frontend/host-analysis/`（浏览器本地解析 `js/analyzer.js`；`tools/trace_analyzer.py` 仍供命令行）
 - 分析助手：`frontend/agent/` → `npm run build` → `dist/agent.bundle.js`
 - 显存页：`frontend/kv-calculator/`（挂到 `/kv-calculator/`）
 - 调度仿真：`frontend/vllm-scheduler/`（挂到 `/vllm-scheduler/`）

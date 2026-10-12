@@ -60,7 +60,7 @@ def main() -> None:
         _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "servicelog_map", "notifyScheduler", "applyGroup")
         _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
         _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal", "Host CPU 文件", "forgetGroup", "ht.clear", "__paeGroupHostApi", "attachApi", "ht.mount", "mountProfiling", "精确选择单个文件", "超过 1GB")
-        _ok(client.get("/query/host_host.js"), "/query/host_host.js", "pae-host-trace", "/api/v1/host-analysis/parse", "showOpenFilePicker", "mount:", "pickHostFile", "fileHostTrace", "cacheId", "paeHostCache", "hostEmbedSrc", "kvDel", "dropServerCache", "DELETE", "persistLock", "pae-query", "dropIfOwnedByKey", "listMounted", "selectGroup", "notifyChips", "ensureStoreP")
+        _ok(client.get("/query/host_host.js"), "/query/host_host.js", "pae-host-trace", "analyzeFile", "本地解析", "showOpenFilePicker", "mount:", "pickHostFile", "fileHostTrace", "paeHostCache", "hostEmbedSrc", "kvDel", "persistLock", "pae-query", "listMounted", "selectGroup", "notifyChips", "ensureStoreP")
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'", "register('servicelog'")
         _ok(client.get("/query/servicelog_map.js"), "/query/servicelog_map.js", "mapFoundToParams", "contextFromSnapshot")
         _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
@@ -197,7 +197,8 @@ def main() -> None:
             "pae-embed",
             "Host 线程",
             "../query/host_analysis.js",
-            "trace_analyzer",
+            "不上传到服务器",
+            "js/analyzer.js",
             "pctNote",
             "vllm-ascend 线程",
             "hostChips",
@@ -212,8 +213,8 @@ def main() -> None:
             "当前数据组未挂载 Host CPU 数据",
             "hero-embed",
             "heroProg",
-            "__HA_PREFETCH",
-            "/api/v1/host-analysis/result/",
+            "js/analyzer.js",
+            "不上传到服务器",
         )
         standalone_host = client.get("/host-analysis/")
         _ok(
@@ -226,17 +227,16 @@ def main() -> None:
         _ok(
             client.get("/host-analysis/js/app.js"),
             "/host-analysis/js/app.js",
-            "/api/v1/host-analysis/parse",
+            "analyzeFile",
+            "本地解析",
             "getState",
             "pae-host-trace",
             "applyParsed",
             "loadCache",
             "if (dismissed) return false",
-            "/api/v1/host-analysis/result/",
             "waitPaint",
             "heroProg",
             "paeHostCache",
-            "cacheIdFromUrl",
             "function fmtField",
             "requestConclude",
             "scanBottlenecks",

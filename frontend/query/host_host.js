@@ -1,5 +1,5 @@
 /* host_host.js — 工作台挂载 Host CPU：本机精确选 trace/xlsx 文件
- * （不同于 Profiling 选目录），交给前端进程解析；只记 cacheId，原文不落盘。
+ * （不同于 Profiling 选目录）。在浏览器里解析，不上传服务器；结果只进本机缓存。
  */
 (function (root) {
   "use strict";
@@ -52,23 +52,25 @@
 
   var SS_KEY = "paeHostCache";
 
-  function slimOf(val) {
+  function recordOf(val) {
     if (!val) return null;
+    var result = val.result && val.result.threads ? val.result : (val.threads ? val : null);
+    if (!result || !result.threads) return null;
     return {
-      name: val.name || val.file || null,
-      cacheId: val.cacheId || (val.result && val.result.cacheId) || null,
-      summary: val.summary || (val.result && val.result.summary) || {},
-      format: val.format || (val.result && val.result.format) || null,
-      threadCount: val.threadCount || 0
+      name: val.name || result.file || null,
+      result: result,
+      summary: result.summary || val.summary || {},
+      format: result.format || val.format || null,
+      threadCount: (result.summary && result.summary.threadCount) || result.threads.length || 0
     };
   }
 
-  function writeSession(slim) {
+  function writeSession(rec) {
     try {
-      if (!slim || !slim.cacheId) sessionStorage.removeItem(SS_KEY);
+      if (!rec || !rec.result) sessionStorage.removeItem(SS_KEY);
       else sessionStorage.setItem(SS_KEY, JSON.stringify({
-        cacheId: slim.cacheId,
-        name: slim.name || "",
+        name: rec.name || "",
+        local: 1,
         t: Date.now()
       }));
     } catch (e) {}
@@ -80,7 +82,7 @@
     try {
       if (frame.contentWindow.location.origin !== origin()) return null;
       var app = frame.contentWindow.HA && frame.contentWindow.HA.app;
-      return app && typeof app.loadCache === "function" ? app : null;
+      return app && typeof app.applyParsed === "function" ? app : null;
     } catch (e) {
       return null;
     }
@@ -95,32 +97,12 @@
     pushTimers = [];
   }
 
-  function dropServerCache(cid) {
-    if (!cid) return;
-    fetch("/api/v1/host-analysis/result/" + encodeURIComponent(cid), { method: "DELETE" }).catch(function () {});
-  }
-
-  /** 仅当当前组 kv 里存的就是 prevId 时才删服务端缓存，避免切组/挂新组时误删其它组。 */
-  function dropIfOwnedByKey(prevId, nextId, k) {
-    if (!prevId || prevId === nextId) return Promise.resolve();
-    if (!k || !store() || typeof store().kvGet !== "function") {
-      dropServerCache(prevId);
-      return Promise.resolve();
-    }
-    return store().kvGet(k).then(function (val) {
-      var slim = slimOf(val);
-      if (slim && slim.cacheId === prevId) dropServerCache(prevId);
-    }).catch(function () {});
-  }
-
-  function hostEmbedSrc(cacheId) {
+  function hostEmbedSrc() {
     var theme = "light";
     try {
       if (localStorage.getItem("paeTheme") === "dark") theme = "dark";
     } catch (e) {}
-    var q = "/host-analysis/?embed=1&theme=" + theme;
-    if (cacheId) q += "&cacheId=" + encodeURIComponent(cacheId);
-    return q;
+    return "/host-analysis/?embed=1&theme=" + theme;
   }
 
   function srcHasCacheId(src) {
@@ -142,36 +124,25 @@
   }
 
   function pushToFrame() {
-    var slim = slimOf(payload);
-    writeSession(slim);
+    writeSession(payload);
     var frame = document.getElementById("frame-host");
-    var want = slim && slim.cacheId ? slim.cacheId : "";
-    if (!want) {
+    if (!payload || !payload.result) {
       wipeFrame();
       notifyChips();
       return;
     }
-    if (frame) {
-      var cur = frame.getAttribute("src") || "";
-      if (cur.indexOf("cacheId=" + encodeURIComponent(want)) === -1 && cur.indexOf("cacheId=" + want) === -1) {
-        frame.src = hostEmbedSrc(want);
-        notifyChips();
-        return;
-      }
-    }
     var app = frameApp();
     if (app) {
-      try { app.loadCache(slim.cacheId, slim.name || ""); } catch (e) {}
+      try { app.applyParsed(payload.result, payload.name || ""); } catch (e) {}
+    } else if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.postMessage({
+          type: "pae-host-trace",
+          action: "activated",
+          file: payload.name || ""
+        }, origin());
+      } catch (e) {}
     }
-    if (!frame || !frame.contentWindow) return;
-    try {
-      frame.contentWindow.postMessage({
-        type: "pae-host-trace",
-        action: "activated",
-        cacheId: slim.cacheId,
-        file: slim.name
-      }, origin());
-    } catch (e) {}
     notifyChips();
   }
 
@@ -186,76 +157,81 @@
   function persist(val) {
     cancelPushTimers();
     var explicitClear = (val == null);
-    var next = explicitClear ? null : slimOf(val);
-    if (!explicitClear && (!next || !next.cacheId)) return Promise.resolve();
+    var next = explicitClear ? null : recordOf(val);
+    if (!explicitClear && !next) return Promise.resolve();
     var gen = ++pushGen;
     persistLock += 1;
-    var prevId = payload && payload.cacheId;
     var k = keyOf();
-    var nextId = next && next.cacheId;
-    return dropIfOwnedByKey(prevId, nextId, k).then(function () {
-      payload = next;
-      writeSession(payload);
-      if (payload) {
-        try {
-          if (typeof window.paeEnsureHost === "function") window.paeEnsureHost();
-        } catch (e) {}
-      }
-      pushToFrame();
-      if (payload) {
-        [200, 600, 1500].forEach(function (ms) {
-          pushTimers.push(setTimeout(function () {
-            if (gen !== pushGen) return;
-            pushToFrame();
-          }, ms));
-        });
-      }
-      var saved = payload;
-      var name = saved && saved.name ? saved.name : null;
-      function done() {
-        try {
-          window.dispatchEvent(new CustomEvent("pae-query", {
-            detail: { type: "pae-query", source: "host", action: saved ? "activated" : "cleared" }
-          }));
-        } catch (e) {}
-        if (groupApi() && groupApi().renderBoard) groupApi().renderBoard();
-        notifyChips();
-        if (name) setStatus("已添加 Host 解析表：本地文件「" + name + "」", "ok");
-        else if (explicitClear) setStatus("已移除 Host CPU trace", "ok");
-      }
-      function finish(p) {
-        return Promise.resolve(p).then(done).catch(function () { done(); }).then(function () {
-          persistLock = Math.max(0, persistLock - 1);
-        });
-      }
-      if (!k) {
-        if (name) setStatus("已解析「" + name + "」。请先新建数据组再挂到工作台。", "ok");
-        else if (!explicitClear) setStatus("请先新建数据组", "bad");
+    payload = next;
+    writeSession(payload);
+    if (payload) {
+      try {
+        if (typeof window.paeEnsureHost === "function") window.paeEnsureHost();
+      } catch (e) {}
+    }
+    pushToFrame();
+    if (payload) {
+      [200, 600, 1500].forEach(function (ms) {
+        pushTimers.push(setTimeout(function () {
+          if (gen !== pushGen) return;
+          pushToFrame();
+        }, ms));
+      });
+    }
+    var saved = payload;
+    var name = saved && saved.name ? saved.name : null;
+    function done() {
+      try {
+        window.dispatchEvent(new CustomEvent("pae-query", {
+          detail: { type: "pae-query", source: "host", action: saved ? "activated" : "cleared" }
+        }));
+      } catch (e) {}
+      if (groupApi() && groupApi().renderBoard) groupApi().renderBoard();
+      notifyChips();
+      if (name) setStatus("已在浏览器解析 Host 文件「" + name + "」（未上传）", "ok");
+      else if (explicitClear) setStatus("已移除 Host CPU trace", "ok");
+    }
+    function finish(p) {
+      return Promise.resolve(p).then(done).catch(function () { done(); }).then(function () {
         persistLock = Math.max(0, persistLock - 1);
-        return;
-      }
-      return finish(rememberName(explicitClear ? null : name).then(function () {
-        if (!store() || !k) return;
-        if (saved) return store().kvSet(k, saved);
-        return store().kvDel(k);
-      }));
-    });
+      });
+    }
+    if (!k) {
+      if (name) setStatus("已在浏览器解析「" + name + "」。请先新建数据组再挂到工作台。", "ok");
+      else if (!explicitClear) setStatus("请先新建数据组", "bad");
+      persistLock = Math.max(0, persistLock - 1);
+      return;
+    }
+    return finish(rememberName(explicitClear ? null : name).then(function () {
+      if (!store() || !k) return;
+      if (saved) return store().kvSet(k, saved);
+      return store().kvDel(k);
+    }));
   }
 
-  function applyParseResult(pack, label) {
-    var data = pack.data;
-    if (!pack.httpOk || !data || data.ok === false || !data.cacheId) {
-      var msg = (data && (data.error || data.detail)) || "解析失败";
-      if (Array.isArray(msg)) msg = msg.map(function (x) { return x.msg || x; }).join("; ");
-      throw new Error(String(msg));
+  var analyzerP = null;
+  function loadAnalyzer() {
+    if (root.HA && root.HA.analyzer && typeof root.HA.analyzer.analyzeFile === "function") {
+      return Promise.resolve(root.HA.analyzer);
     }
-    return persist({
-      name: label || data.file || "host-trace",
-      cacheId: data.cacheId,
-      summary: data.summary || {},
-      format: data.format,
-      threadCount: data.threadCount
+    if (analyzerP) return analyzerP;
+    analyzerP = new Promise(function (res, rej) {
+      var s = document.createElement("script");
+      s.src = "/host-analysis/js/analyzer.js";
+      s.onload = function () {
+        if (root.HA && root.HA.analyzer && typeof root.HA.analyzer.analyzeFile === "function") res(root.HA.analyzer);
+        else {
+          analyzerP = null;
+          rej(new Error("加载本地解析器失败"));
+        }
+      };
+      s.onerror = function () {
+        analyzerP = null;
+        rej(new Error("加载本地解析器失败"));
+      };
+      document.head.appendChild(s);
     });
+    return analyzerP;
   }
 
   function pickHostFile() {
@@ -348,18 +324,17 @@
     setWork(true);
     var mb = file.size ? (file.size / (1024 * 1024)).toFixed(1) : "?";
     var kind = isTable ? "解析表" : "Host trace";
-    setStatus("正在解析" + kind + "「" + file.name + "」（" + mb + " MB）…");
-    var fd = new FormData();
-    fd.append("file", file, file.name);
-    fd.append("top_n", "50");
-    return fetch("/api/v1/host-analysis/parse", { method: "POST", body: fd }).then(function (resp) {
-      return resp.json().then(function (data) {
-        return { httpOk: resp.ok, data: data };
-      }).catch(function () {
-        return { httpOk: resp.ok, data: null };
+    setStatus("正在本地解析" + kind + "「" + file.name + "」（" + mb + " MB），文件不会上传…");
+    return loadAnalyzer().then(function (az) {
+      return az.analyzeFile(file, { topN: 50 });
+    }).then(function (data) {
+      return persist({
+        name: file.name,
+        result: data,
+        summary: data.summary || {},
+        format: data.format,
+        threadCount: (data.summary && data.summary.threadCount) || 0
       });
-    }).then(function (pack) {
-      return applyParseResult(pack, file.name);
     }).catch(function (err) {
       setStatus("本地文件「" + file.name + "」：" + ((err && err.message) || err), "bad");
     }).finally(function () { setWork(false); });
@@ -369,13 +344,8 @@
     return persist(null);
   }
 
-  function forgetGroup(gid) {
-    var k = keyOf(gid);
-    if (!k || !store() || typeof store().kvGet !== "function") return Promise.resolve();
-    return store().kvGet(k).then(function (val) {
-      var slim = slimOf(val);
-      if (slim && slim.cacheId) dropServerCache(slim.cacheId);
-    }).catch(function () {});
+  function forgetGroup() {
+    return Promise.resolve();
   }
 
   function loadGroup(gid) {
@@ -399,8 +369,11 @@
     }
     return store().kvGet(k).then(function (val) {
       if (persistLock) return;
-      var slim = slimOf(val);
-      payload = (slim && slim.cacheId) ? slim : null;
+      var rec = recordOf(val);
+      payload = rec;
+      if (!rec && val && (val.cacheId || val.name)) {
+        setStatus("已保存的 Host 结果不在本机，请重新选择文件。解析在浏览器里完成，不会上传。", "bad");
+      }
       writeSession(payload);
       pushToFrame();
       notifyChips();
@@ -438,13 +411,12 @@
             var k = keyOf(meta.id);
             if (!k) return null;
             return store().kvGet(k).then(function (val) {
-              var slim = slimOf(val);
-              if (!slim || !slim.cacheId) return null;
+              var saved = recordOf(val);
+              if (!saved) return null;
               return {
                 id: meta.id,
                 groupName: (rec && rec.name) || meta.name || meta.id,
-                name: slim.name || hostName || meta.name || meta.id,
-                cacheId: slim.cacheId,
+                name: saved.name || hostName || meta.name || meta.id,
                 active: meta.id === active
               };
             });

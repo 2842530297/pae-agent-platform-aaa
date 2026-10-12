@@ -3,7 +3,7 @@
 导入 Host CPU scheduler trace，由 `tools/trace_analyzer.py` 解析后按线程 Top N 展示运行 / 睡眠 / 可执行时长，以及被其它线程打断、资源受限（D 状态）、硬中断/软中断打断、上下文切换与 CPU 迁移。
 
 - 嵌入：`/host-analysis/?embed=1&theme=light|dark`
-- 工作台：本机精确选单个 trace / xlsx 文件 → `POST /api/v1/host-analysis/parse`（不同于 Profiling 选目录；任意 PC 打开页面均可选自己机器上的文件）
+- 工作台：本机精确选单个 trace / xlsx 文件，在浏览器里解析（不同于 Profiling 选目录；不上传服务器；任意 PC 打开页面均可选自己机器上的文件）
 - 支持：Linux ftrace 文本、`perf script`、Chrome / Perfetto tracing JSON、`.gz` / `.zip`，以及已解析的 `.xlsx` / `.csv`；**无扩展名**（如 `cpu_trace_all`）也可以。上限约 2 GB。
 
 ## 使用

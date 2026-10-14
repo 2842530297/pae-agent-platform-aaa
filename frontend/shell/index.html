@@ -44,7 +44,7 @@
   <a class="nav-btn" id="nav-kv-calculator" href="#kv-calculator" data-page="kv-calculator">显存计算</a>
   <a class="nav-btn" id="nav-vllm-scheduler" href="#vllm-scheduler" data-page="vllm-scheduler">调度仿真</a>
   <a class="nav-btn" id="nav-host-analysis" href="#host-analysis" data-page="host-analysis">Host分析</a>
-  <a class="nav-btn" id="nav-vllm-model-visualize" href="#vllm-model-visualize" data-page="vllm-model-visualize">模型路径</a>
+  <a class="nav-btn" id="nav-vllm-model-visualize" href="#vllm-model-visualize" data-page="vllm-model-visualize">模型结构分析</a>
   <a class="nav-btn" id="nav-guide" href="#guide" data-page="guide">使用说明</a>
   <p class="nav-note">Profiling / 显存 / 调度 / Host 都在浏览器本地解析，不上传原始文件。右侧助手跨页面常驻。</p>
 </aside>
@@ -197,7 +197,7 @@
             <span class="home-icon path">模型</span>
             <span class="home-badge">源码路径</span>
           </div>
-          <div class="home-name">模型路径</div>
+          <div class="home-name">模型结构分析</div>
           <p>按模型和 vllm-ascend 版本查看算子路径。当前是 GLM5.2 / GLM5.3。</p>
           <p class="home-open">打开</p>
         </button>
@@ -222,7 +222,7 @@
       <iframe id="frame-scheduler" title="调度仿真" src="about:blank"></iframe>
     </section>
     <section id="view-vllm-model-visualize" class="view" data-page="vllm-model-visualize" hidden>
-      <iframe id="frame-model" title="模型路径" src="about:blank"></iframe>
+      <iframe id="frame-model" title="模型结构分析" src="about:blank"></iframe>
     </section>
     <section id="view-host-analysis" class="view" data-page="host-analysis" hidden>
       <iframe id="frame-host" title="Host分析" src="about:blank"></iframe>

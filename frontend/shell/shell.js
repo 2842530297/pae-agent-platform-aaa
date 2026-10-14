@@ -7,7 +7,7 @@
     'kv-calculator': { title: '显存计算' },
     'vllm-scheduler': { title: '调度仿真' },
     'host-analysis': { title: 'Host分析' },
-    'vllm-model-visualize': { title: '模型路径' },
+    'vllm-model-visualize': { title: '模型结构分析' },
     guide: { title: '使用说明' }
   };
   var KV_LOCAL = '/kv-calculator/';

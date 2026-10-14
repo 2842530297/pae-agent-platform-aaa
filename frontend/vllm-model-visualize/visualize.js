@@ -45,6 +45,10 @@
     return { family: family, version: version, versions: versions, graph: graph };
   }
 
+  function softBreak(s) {
+    return esc(s).replace(/([/._])/g, '$1<wbr>');
+  }
+
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;')
@@ -656,18 +660,23 @@
         }
       }
       if (!picked) {
-        return '<p class="kicker">MODULE DETAIL</p><div class="empty-side">尚未选择模块<br>点击左侧色块查看 shape、文件和函数。</div>';
+        return '<div class="empty-side">尚未选择模块<br>点击左侧色块查看 shape、文件和函数。</div>';
       }
-      return nodeDetail(picked);
+      return nodeDetail(picked, cur.graph.shapeTerms);
     }
     if (state.end && cur && !state.node) {
       var endMod = cur.graph.modules[state.end];
       if (endMod) {
-        return '<p class="kicker">MODULE DETAIL</p><h2>' + esc(endMod.title) + '</h2><p>' + esc(bookCaption(endMod)) + '</p>';
+        var chips = opLine(endMod).split(' · ').filter(Boolean).map(function (name) {
+          return '<span>' + esc(name) + '</span>';
+        }).join('');
+        return '<div class="side-head"><h2>' + esc(endMod.title) + '</h2></div>' +
+          (endMod.summary ? '<p class="lead">' + esc(endMod.summary) + '</p>' : '') +
+          (chips ? '<div class="ops">' + chips + '</div>' : '');
       }
     }
     if (!state.module || !state.node || !cur) {
-      return '<p class="kicker">MODULE DETAIL</p><div class="empty-side">尚未选择模块<br>点击 FUSION 色块查看内部算子，点击其他色块查看 shape、文件和函数。</div>';
+      return '<div class="empty-side">尚未选择模块<br>点击 FUSION 色块查看内部算子，点击其他色块查看 shape、文件和函数。</div>';
     }
     var mod = cur.graph.modules[state.module];
     var pickedOuter = null;
@@ -677,17 +686,35 @@
       }
     }
     if (!pickedOuter) {
-      return '<p class="kicker">MODULE DETAIL</p><div class="empty-side">尚未选择模块<br>点击 FUSION 色块查看内部算子，点击其他色块查看 shape、文件和函数。</div>';
+      return '<div class="empty-side">尚未选择模块<br>点击 FUSION 色块查看内部算子，点击其他色块查看 shape、文件和函数。</div>';
     }
-    return nodeDetail(pickedOuter);
+    return nodeDetail(pickedOuter, cur.graph.shapeTerms);
   }
 
-  function nodeDetail(picked) {
+  function shapeLegend(shape, terms) {
+    if (!shape || !terms || !terms.length) return '';
+    var found = [];
+    for (var i = 0; i < terms.length; i++) {
+      var key = terms[i].key;
+      var re = new RegExp('(?:^|[^A-Za-z0-9_])' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^A-Za-z0-9_])');
+      var matched = re.exec(shape);
+      if (matched) found.push({ at: matched.index, key: key, text: terms[i].text });
+    }
+    found.sort(function (a, b) { return a.at - b.at; });
+    if (!found.length) return '';
+    var rows = '';
+    for (var j = 0; j < found.length; j++) {
+      rows += '<tr><th>' + softBreak(found[j].key) + '</th><td>' + esc(found[j].text) + '</td></tr>';
+    }
+    return '<table class="terms"><caption>形状</caption><tbody>' + rows + '</tbody></table>';
+  }
+
+  function nodeDetail(picked, terms) {
     var kindName = { tensor: '张量', weight: '权重', op: '算子', fusion: '融合', cache: 'KV Cache' }[picked.kind] || picked.kind;
-    return '<p class="kicker">MODULE DETAIL</p><h2>' + esc(picked.name) + '</h2><p>' + esc(kindName) + '</p>' +
-      (picked.shape ? '<p class="shape">' + esc(picked.shape) + '</p>' : '') +
-      '<dl><dt>文件</dt><dd>' + esc(picked.file) + '</dd><dt>函数</dt><dd>' + esc(picked.symbol) + '</dd></dl>' +
-      (picked.detail ? '<p>' + esc(picked.detail) + '</p>' : '');
+    return '<div class="side-head"><h2>' + esc(picked.name) + '</h2><span class="kind">' + esc(kindName) + '</span></div>' +
+      (picked.shape ? '<p class="shape">' + esc(picked.shape) + '</p>' + shapeLegend(picked.shape, terms) : '') +
+      '<table class="src"><caption>代码</caption><tbody><tr><th>文件</th><td>' + softBreak(picked.file) + '</td></tr><tr><th>函数</th><td>' + softBreak(picked.symbol) + '</td></tr></tbody></table>' +
+      (picked.detail ? '<p class="note">' + esc(picked.detail) + '</p>' : '');
   }
 
   function paintSide(cur) {

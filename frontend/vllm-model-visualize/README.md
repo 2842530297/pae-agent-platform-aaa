@@ -42,7 +42,9 @@ Linear 的模块名（`o_proj`、`q_a_proj`、`gate_up_proj`）是权重，放�
 
 RMSNorm 的 gamma 按元素乘，宽度不变，写成 `[hidden → hidden]`。
 
-一张卡片代表两块权重时，两段都写成这种形式，用逗号隔开。Indexer 的 `wk / wq_b` 是 `[hidden → 128 + 64], [q_lora → 64 × 128]`：前半是 `wk_weights_proj`（k_li 的 head_dim 128 再加 index_n_heads 64），后半是 `wq_b`。
+一张卡片代表两块权重时，两段都写成这种形式，用逗号隔开。Indexer 的 `wk / wq_b` 是 `[hidden → 128 + 32], [q_lora → 32 × 128]`：前半是 `wk_weights_proj`（k_li 的 index_head_dim 128 再加 index_n_heads 32），后半是 `wq_b`。
+
+点开卡片，侧栏用表格按这一张卡片里出现的符号作介绍。含义写在该模型的 `graph.shapeTerms` 里，引擎只负责按形状里的词去匹配。`T` 是这一步的 token 数。`64` 不直接写在 Indexer 卡片上：`qk_rope_head_dim` 和 `num_attention_heads` 的配置值是 64，Indexer 的头数是 `index_n_heads = 32`，头宽是 `index_head_dim = 128`。
 
 层视图里的权重卡片宽 150px，形状最多两行，两行都要能看全。融合内部的卡片更宽，也只画两行。空的第二行保持一个空格，避免画出一个 `-`。
 
@@ -85,15 +87,17 @@ GLM5.2 / GLM5.3 的 78 层注意力都走 `npu_sparse_flash_attention`。界面�
 
 `layers[]` 里仍用 `attn: 'dsa'` 记下真正跑 LI 的层，测试靠这个判断。
 
-层的入口是上一层交来的 hidden 和 residual。第 1 层没有上一层的 residual，把 Embedding 的 hidden 抄成第一份，入口核是 `npu_rms_norm`；从第 2 层起入口核是 `npu_add_rms_norm_bias`。注意力之后再一次 `npu_add_rms_norm_bias`，归一化后的 hidden 进 MLP，residual 绕到层尾。本层 MLP 的输出还没加回 residual，这个加法发生在下一层入口，最后一层则发生在 Final Norm。层尾因此有两个输出：MLP 的 hidden，和带下去的 residual。
+层的入口是上一层交来的 hidden 和 residual。第 1 层没有上一层的 residual，把 Embedding 的 hidden 抄成第一份，入口核是 `npu_rms_norm`；从第 2 层起入口核是 `npu_add_rms_norm_bias`。注意力之后再一次 `npu_add_rms_norm_bias`。量化描述里带 `norm.bias` 时，这两次 RMSNorm 和 Final Norm 后面各有一张 `Add`，把 bias 加到送进 Attention、MLP 或 LM Head 的 hidden 上；residual 不加这份 bias，绕到层尾。本层 MLP 的输出还没加回 residual，这个加法发生在下一层入口，最后一层则发生在 Final Norm。层尾因此有两个输出：MLP 的 hidden，和带下去的 residual。
 
 ## 先不放进图里的东西
 
 通信算子先不画。Embedding 只保留 Index、词表范围掩码和 GatherV2，不画 `reduceScatter`。以后若要加，单独做成 `op`，不要写进现有卡片的说明里充数。
 
+Cast 和单独的 quant（进 gate 之前的 `hidden_states.float()`、`npu_dynamic_quant` 这类）不画。它们夹在已经画出的核旁边，不单列卡片。
+
 `npu_hc_pre` / `npu_hc_post` 属于 `Glm5NextForCausalLM`（GLM-5.3-Flash 的 mHC），不要画到 GLM5.2 / GLM5.3 这张图上。
 
-形状用符号宽度（`hidden`、`q_lora_rank`、`intermediate`）。Indexer 的 64 和 128 来自配置里的 `index_n_heads` 和 `index_head_dim`，跟旁边 `q_li`、`k_li` 的形状一致。
+形状用符号宽度（`hidden`、`q_lora_rank`、`intermediate`）。Indexer 的 32 和 128 来自配置里的 `index_n_heads` 和 `index_head_dim`，跟旁边 `q_li`、`k_li` 的形状一致。
 
 ## 加一个模型
 

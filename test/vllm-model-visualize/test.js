@@ -111,7 +111,7 @@ function shapeLines(text, w) {
   return lines;
 }
 var layerWeight = {
-  ninw: 1, npostw: 1, w_mla: 1, wo: 1, ow: 1, wk: 1,
+  ninw: 1, ninb: 1, npostw: 1, npostb: 1, w_mla: 1, wo: 1, ow: 1, wk: 1,
   wg: 1, w1: 1, w2: 1, wgu: 1, wd: 1
 };
 Object.keys(graph.modules).forEach(function (id) {
@@ -123,6 +123,8 @@ Object.keys(graph.modules).forEach(function (id) {
   });
 });
 assert.ok(has('resid', 'name', 'npu_add_rms_norm_bias'), '层内含残差 norm');
+assert.strictEqual(graph.modules.resid.nodes.filter(function (n) { return n.name === 'Add'; }).length, 2, '入口和注意力后各一次 bias Add');
+assert.ok(has('fnorm', 'name', 'Add'), 'Final Norm 后有 bias Add');
 assert.strictEqual(graph.bookends.head[0].id, 'embed');
 assert.strictEqual(graph.bookends.tail[0].id, 'fnorm');
 assert.strictEqual(graph.bookends.tail[1].id, 'lmhead');
@@ -149,6 +151,15 @@ var liNode = graph.modules.li.nodes.filter(function (n) { return n.id === 'li'; 
 assert.strictEqual(liNode.kind, 'op', 'lightning indexer 是单次调用');
 assert.ok(!liNode.inner, '单次调用没有内部图');
 
+assert.ok(graph.shapeTerms && graph.shapeTerms.length > 5, 'shape 符号有介绍');
+function term(key) {
+  return graph.shapeTerms.filter(function (t) { return t.key === key; })[0];
+}
+assert.ok(term('T').text.indexOf('token') >= 0, 'T 是 token 数');
+assert.ok(term('128').text.indexOf('index_head_dim') >= 0, '128 是 indexer 头宽');
+assert.ok(term('32').text.indexOf('index_n_heads') >= 0, '32 是 indexer 头数');
+assert.ok(term('qk_rope_head_dim').text.indexOf('64') >= 0, 'RoPE 头维配置是 64');
+assert.ok(!graph.modules.li.nodes.some(function (n) { return n.shape.indexOf('64') >= 0; }), 'Indexer 头数按配置是 32');
 assert.strictEqual(typeof graph.layout, 'function', '层视图由模型自己排');
 var modelSrc = fs.readFileSync(path.join(root, 'models/glm5.js'), 'utf8');
 assert.ok(modelSrc.indexOf('mods.li') >= 0, 'GLM 层视图画出 LI 模块');

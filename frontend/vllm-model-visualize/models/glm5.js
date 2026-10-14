@@ -40,7 +40,7 @@
   }
 
   var sfaNodes = [
-    node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', 'T 是这一步的 token 数。', 0, 0),
+    node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 0),
     node('w_mla', 'weight', 'MLA weights', '[hidden → q_lora, kv_lora]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '入口两段：weight_dq 是 [hidden → q_lora_rank]，weight_dkv_kr 是 [hidden → kv_lora_rank + qk_rope_head_dim]。weight_uq_qr、weight_uk 在融合内部，各自也是 [入 → 出]。外加 q/kv RMSNorm gamma。', 1, 0),
     node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。W8A8 时调用前还有 npu_dynamic_quant。点开查看内部。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
@@ -71,8 +71,8 @@
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
     node('kv', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'npu_kv_rmsnorm_rope_cache 按 slot 写入的分页 KV。sparse flash 再按 topk 读回来。', 2, 2),
     node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '只供给外挂的 Indexer，不进 sparse flash。', 3, 1),
-    node('wk', 'weight', 'wk / wq_b', '[hidden → 128 + 64], [q_lora → 64 × 128]', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 从 hidden 一次投出 k_li（head_dim 128）和 indexer weights（index_n_heads 64）。wq_b 把 q_c 从 q_lora_rank 投成 q_li（64 × 128）。', 4, 1),
-    node('qli', 'tensor', 'q_li', '[T, 64, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b，量化时走 npu_quant_matmul，再 RoPE。index_n_heads = 64。', 3, 2),
+    node('wk', 'weight', 'wk / wq_b', '[hidden → 128 + 32], [q_lora → 32 × 128]', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 从 hidden 一次投出 k_li（index_head_dim 128）和 indexer weights（index_n_heads 32）。wq_b 把 q_c 从 q_lora_rank 投成 q_li（32 × 128）。', 4, 1),
+    node('qli', 'tensor', 'q_li', '[T, 32, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b，量化时走 npu_quant_matmul，再 RoPE。index_n_heads = 32，index_head_dim = 128。', 3, 2),
     node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 之后的 indexer K，下一步写入 Indexer cache。', 4, 2),
     node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache。', 4, 3),
     node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。', 3, 3),
@@ -97,8 +97,8 @@
 
   var liNodes = [
     node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'query_norm 打开时才有。只供给外挂 Indexer，不进 sparse flash。', 0, 0),
-    node('wk', 'weight', 'wk / wq_b', '[hidden → 128 + 64], [q_lora → 64 × 128]', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 从 hidden 一次投出 k_li（head_dim 128）和 indexer weights（index_n_heads 64）。wq_b 把 q_c 从 q_lora_rank 投成 q_li（64 × 128）。量化时 q 侧走 npu_quant_matmul。', 1, 0),
-    node('qli', 'tensor', 'q_li', '[T, 64, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b 之后再 RoPE。index_n_heads = 64，head_dim = 128。', 0, 1),
+    node('wk', 'weight', 'wk / wq_b', '[hidden → 128 + 32], [q_lora → 32 × 128]', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 从 hidden 一次投出 k_li（index_head_dim 128）和 indexer weights（index_n_heads 32）。wq_b 把 q_c 从 q_lora_rank 投成 q_li（32 × 128）。量化时 q 侧走 npu_quant_matmul。', 1, 0),
+    node('qli', 'tensor', 'q_li', '[T, 32, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b 之后再 RoPE。index_n_heads = 32，index_head_dim = 128。', 0, 1),
     node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 和 RoPE 之后的 indexer K。', 1, 1),
     node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'DeviceOperator.scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache，不是刚算出的 k_li。', 1, 2),
     node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。', 0, 2),
@@ -221,6 +221,28 @@
 
   var graph = {
     source: '算子顺序来自 /root/vllm-ascend 的 AscendGlmMoeDsaForCausalLM forward。版本线 0.30。',
+    shapeTerms: [
+      { key: 'T', text: '这一步的 token 数。Prefill 是本步序列长度，decode 通常每个请求是 1。' },
+      { key: 'hidden', text: 'hidden_size，GLM5.2 / 5.3 是 6144。' },
+      { key: 'local_heads', text: '本卡的 query 头数。模型 num_attention_heads = 64，张量并行后再切开。' },
+      { key: 'kv_lora_rank', text: 'MLA 压缩后的 KV 宽度，配置值 512。' },
+      { key: 'q_lora_rank', text: 'Q 的低秩宽度，配置值 2048。' },
+      { key: 'qk_rope_head_dim', text: '每个头里做 RoPE 的那一段，配置值 64。' },
+      { key: 'qk_nope_head_dim', text: '每个头里不做 RoPE 的那一段，配置值 192。' },
+      { key: 'qk_head_dim', text: 'qk_nope_head_dim 加 qk_rope_head_dim，配置值 256。' },
+      { key: 'v_head_dim', text: 'V 每个头的宽度，配置值 256。' },
+      { key: 'intermediate', text: '前 3 层稠密 FFN 的中间宽度，intermediate_size = 12288。' },
+      { key: 'moe_intermediate', text: '专家 FFN 的中间宽度，moe_intermediate_size = 2048。' },
+      { key: 'top_k', text: '每个 token 选中的专家数，num_experts_per_tok = 8。' },
+      { key: 'num_experts', text: '路由专家总数，n_routed_experts = 256。' },
+      { key: 'vocab', text: '词表大小，vocab_size = 154880。' },
+      { key: 'n', text: '按专家派发之后的行数。一个 token 会复制到它选中的每个专家上，所以通常大于 T。' },
+      { key: '2048', text: 'index_topk。Lightning Indexer 为每个 token 选出的历史位置个数。' },
+      { key: '128', text: 'index_head_dim。Indexer 每个头的宽度，q_li 和 k_li 都是这个宽度。' },
+      { key: '32', text: 'index_n_heads。Indexer 的 query 头数。wk 里的 128 + 32 是 k_li 的宽度再拼上 indexer weights。' },
+      { key: '1', text: 'Indexer 的 K 只有 1 个头。' },
+      { key: '2', text: 'gate 和 up 拼在同一张量里，所以这一维是两倍中间宽度。' }
+    ],
     bookends: {
       head: [{ id: 'embed', label: 'Embedding' }],
       tail: [
@@ -288,18 +310,24 @@
       resid: {
         label: 'Residual',
         title: 'Residual',
-        summary: '每层两次残差 norm。入口把上一层 MLP 加进 residual；注意力之后再加一次，然后才进 MLP。',
+        summary: '每层两次残差 norm。量化描述里带 norm.bias 时，每次归一化后面再单独加一次 bias，然后才进 Attention 或 MLP。',
         nodes: [
           node('hprev', 'tensor', 'hidden_states', '[T, hidden]', PATCH, '_patched_forward', '上一层 MLP 的输出。第 1 层这里是 Embedding 的输出。', 0, 0),
           node('rprev', 'tensor', 'residual', '[T, hidden]', PATCH, '_patched_forward', '上一层交回的 residual。第 1 层进来时是空的，层内把它抄成 Embedding 的 hidden_states。', 1, 0),
           node('ninw', 'weight', 'input_layernorm', '[hidden → hidden]', LN, 'AscendRMSNorm', '注意力前 RMSNorm 的 gamma，按元素乘，宽度不变。', 2, 1),
-          node('nin', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '层入口。L1 没有 residual，这一次是 npu_rms_norm，profiling 里是 RmsNorm。L2 起把上一层 MLP 输出加进 residual，profiling 里是 AddRmsNormBias。归一化后的 hidden 送进 Attention，加完的和继续当 residual。', 1, 1),
-          node('npostw', 'weight', 'post_attention_layernorm', '[hidden → hidden]', LN, 'AscendRMSNorm', '注意力后 RMSNorm 的 gamma，按元素乘，宽度不变。', 2, 2),
-          node('npost', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '注意力输出加进 residual，再 RMSNorm。profiling 里这一下是 FFN/MoE 半层的起点 AddRmsNormBias。归一化后的 hidden 送进 MLP，residual 绕过 MLP 交到层尾。', 1, 2)
+          node('nin', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '层入口。L1 没有 residual，这一次是 npu_rms_norm，profiling 里是 RmsNorm。L2 起把上一层 MLP 输出加进 residual，profiling 里是 AddRmsNormBias。加完的和继续当 residual。归一化后的 hidden 再加 bias。', 1, 1),
+          node('ninb', 'weight', 'input_layernorm.bias', '[hidden → hidden]', LN, 'AscendRMSNorm', '量化描述里带 norm.bias 时才有。加在入口 RMSNorm 之后，宽度不变。', 2, 2),
+          node('ninadd', 'op', 'Add', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '入口 RMSNorm 之后的 bias。有 residual 时它是 npu_add_rms_norm_bias 的 bias 参数，profiling 里紧跟 AddRmsNorm 单独出现；L1 是 npu_rms_norm 之后的 x.add_(bias)。没有这份 bias 就没有这一步。加完送进 Attention。', 1, 2),
+          node('npostw', 'weight', 'post_attention_layernorm', '[hidden → hidden]', LN, 'AscendRMSNorm', '注意力后 RMSNorm 的 gamma，按元素乘，宽度不变。', 2, 3),
+          node('npost', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '注意力输出加进 residual，再 RMSNorm。profiling 里这一下是 FFN/MoE 半层的起点 AddRmsNormBias。residual 绕过后面的 Add 和 MLP，交到层尾。', 1, 3),
+          node('npostb', 'weight', 'post_attention_layernorm.bias', '[hidden → hidden]', LN, 'AscendRMSNorm', '量化描述里带 norm.bias 时才有。加在注意力后 RMSNorm 之后，宽度不变。', 2, 4),
+          node('npostadd', 'op', 'Add', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '注意力后 RMSNorm 的 bias，profiling 里是 AddRmsNorm 后面单独的 Add。加在送进 FFN 或 MoE 的 hidden 上，不加进 residual。', 1, 4)
         ],
         edges: [
           ['hprev', 'nin'], ['rprev', 'nin'], ['ninw', 'nin'],
-          ['nin', 'npost'], ['npostw', 'npost']
+          ['nin', 'ninadd'], ['ninb', 'ninadd'],
+          ['nin', 'npost'], ['npostw', 'npost'],
+          ['npost', 'npostadd'], ['npostb', 'npostadd']
         ]
       },
       embed: {
@@ -331,11 +359,13 @@
           node('nh', 'tensor', 'L78 hidden_states', '[T, hidden]', PATCH, '_patched_forward', '最后一层 layer() 的第一个返回值，是这一层 MLP 的输出。这一支还没加回残差。', 0, 0),
           node('nr', 'tensor', 'L78 residual', '[T, hidden]', PATCH, '_patched_forward', '最后一层 layer() 的第二个返回值。从第 1 层起每层都把残差带出来，MLP 这一支要到这里才加回去。', 1, 0),
           node('ng', 'weight', 'norm', '[hidden → hidden]', LN, 'AscendRMSNorm', 'model.norm 的 gamma，按元素乘，宽度不变。', 2, 0),
-          node('nn', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', 'self.norm(hidden_states, residual) 走到这里，调用 torch.ops._C_ascend.npu_add_rms_norm_bias。设备核是 AddRmsNormBias。bias 只在量化描述里带 norm.bias 时才有。', 1, 1),
-          node('no', 'tensor', 'hidden_states', '[T, hidden]', PATCH, '_patched_forward', '加完残差并做完 RMSNorm，送给 LM head。', 1, 2)
+          node('nn', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', 'self.norm(hidden_states, residual) 走到这里，调用 torch.ops._C_ascend.npu_add_rms_norm_bias。设备核是 AddRmsNormBias。', 1, 1),
+          node('nb', 'weight', 'norm.bias', '[hidden → hidden]', LN, 'AscendRMSNorm', '量化描述里带 norm.bias 时才有。加在最终 RMSNorm 之后，宽度不变。', 2, 2),
+          node('nadd', 'op', 'Add', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '最终 RMSNorm 的 bias。profiling 里是 AddRmsNorm 后面单独的 Add。没有这份 bias 就没有这一步。', 1, 2),
+          node('no', 'tensor', 'hidden_states', '[T, hidden]', PATCH, '_patched_forward', '加完残差、RMSNorm 和 bias，送给 LM head。', 1, 3)
         ],
         edges: [
-          ['nh', 'nn'], ['nr', 'nn'], ['ng', 'nn'], ['nn', 'no']
+          ['nh', 'nn'], ['nr', 'nn'], ['ng', 'nn'], ['nn', 'nadd'], ['nb', 'nadd'], ['nadd', 'no']
         ]
       },
       lmhead: {
@@ -390,8 +420,13 @@
     add('n-in', 'op', rec(resid, 'nin'), 'resid', cx(CX, 250), y, 250, H);
     add('n-in-w', 'weight', rec(resid, 'ninw'), 'resid', cx(CX + 250, W), y, W, H);
     link('n-in-w', 'n-in');
-    link('n-in', 'a-h');
+    link('n-in', 'n-in-add');
     y += 108;
+    add('n-in-add', 'op', rec(resid, 'ninadd'), 'resid', cx(CX, 180), y, 180, H);
+    add('n-in-b', 'weight', rec(resid, 'ninb'), 'resid', cx(CX + 250, W), y, W, H);
+    link('n-in-b', 'n-in-add', 'left');
+    link('n-in-add', 'a-h');
+    y += 132;
     add('a-h', 'tensor', rec(attn, 'h'), attnKey, cx(CX - 120, W), y, W, H);
     add('a-w', 'weight', rec(attn, 'w_mla'), attnKey, cx(CX + 120, W), y, W, H);
     link('a-h', 'a-prolog');
@@ -452,7 +487,12 @@
     add('n-post', 'op', rec(resid, 'npost'), 'resid', cx(CX, 250), y, 250, H);
     add('n-post-w', 'weight', rec(resid, 'npostw'), 'resid', cx(CX + 250, W), y, W, H);
     link('n-post-w', 'n-post');
-    link('n-post', 'm-h', 'down', 'low');
+    link('n-post', 'n-post-add');
+    y += 108;
+    add('n-post-add', 'op', rec(resid, 'npostadd'), 'resid', cx(CX, 180), y, 180, H);
+    add('n-post-b', 'weight', rec(resid, 'npostb'), 'resid', cx(CX + 250, W), y, W, H);
+    link('n-post-b', 'n-post-add', 'left');
+    link('n-post-add', 'm-h', 'down', 'low');
     y += 132;
 
     if (sec.mlp === 'moe') {

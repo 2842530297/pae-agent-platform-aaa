@@ -83,11 +83,45 @@ assert.ok(has('ffn', 'name', 'npu_quant_matmul'), 'FFN 含 quant matmul');
 assert.ok(has('ffn', 'name', 'npu_swiglu'), 'FFN 含 swiglu');
 assert.ok(has('embed', 'name', 'GatherV2'), 'Embedding 含 GatherV2');
 assert.ok(has('embed', 'name', 'GreaterEqual'), '前处理含词表掩码');
-assert.ok(has('embed', 'name', 'reduceScatter'), '前处理含 reduceScatter');
+assert.ok(!has('embed', 'name', 'reduceScatter'), 'Embedding 先不画通信算子');
 assert.ok(has('fnorm', 'name', 'npu_add_rms_norm_bias'), 'Final Norm 含 add rmsnorm');
 assert.ok(has('lmhead', 'name', 'F.linear'), 'LM Head 含 linear');
 assert.ok(has('lmhead', 'name', 'ArgMaxV2'), '后处理含 ArgMax');
 assert.ok(has('embed', 'name', 'Index'), '前处理含 Index');
+
+function eachNode(mod, visit) {
+  mod.nodes.forEach(function (n) {
+    visit(n);
+    if (n.inner) n.inner.nodes.forEach(visit);
+  });
+}
+function shapeLines(text, w) {
+  var max = Math.max(8, Math.floor((w - 20) / 5.8));
+  var rest = text || '';
+  var lines = [];
+  while (rest.length > max) {
+    var cut = rest.lastIndexOf(',', max);
+    if (cut < 4) cut = rest.lastIndexOf(' ', max);
+    if (cut < 4) cut = max;
+    var take = rest.charAt(cut) === ',' ? cut + 1 : cut;
+    lines.push(rest.slice(0, take).trim());
+    rest = rest.slice(take).trim();
+  }
+  if (rest) lines.push(rest);
+  return lines;
+}
+var layerWeight = {
+  ninw: 1, npostw: 1, w_mla: 1, wo: 1, ow: 1, wk: 1,
+  wg: 1, w1: 1, w2: 1, wgu: 1, wd: 1
+};
+Object.keys(graph.modules).forEach(function (id) {
+  eachNode(graph.modules[id], function (n) {
+    if (n.kind !== 'weight') return;
+    assert.ok(n.shape.indexOf('→') >= 0, id + ' ' + n.name + ' 权重形状要用 →');
+    var width = layerWeight[n.id] ? 150 : 230;
+    assert.ok(shapeLines(n.shape, width).length <= 2, id + ' ' + n.name + ' 形状要在卡片上两行内写完');
+  });
+});
 assert.ok(has('resid', 'name', 'npu_add_rms_norm_bias'), '层内含残差 norm');
 assert.strictEqual(graph.bookends.head[0].id, 'embed');
 assert.strictEqual(graph.bookends.tail[0].id, 'fnorm');

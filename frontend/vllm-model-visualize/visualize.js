@@ -101,31 +101,37 @@
     return a === b ? 'L' + a : 'L' + a + '–L' + b;
   }
 
-  function bookBtn(b, g) {
-    var mod = g.modules && g.modules[b.id];
-    var ops = '';
-    if (mod) {
-      ops = mod.nodes.filter(function (n) { return n.kind === 'op'; }).map(function (n) { return n.name; }).join(' · ');
-    }
+  function opLine(mod) {
+    if (!mod) return '';
+    return mod.nodes.filter(function (n) { return n.kind === 'op'; }).map(function (n) { return n.name; }).join(' · ');
+  }
+
+  function bookCaption(mod) {
+    var summary = mod && mod.summary ? mod.summary : '';
+    var ops = opLine(mod);
+    if (summary && ops) return summary + ' ' + ops;
+    return summary || ops;
+  }
+
+  function bookBtn(b) {
     var on = state.end === b.id ? ' is-on' : '';
-    return '<button type="button" class="book' + on + '" data-end="' + esc(b.id) + '"><b>' + esc(b.label) + '</b>' +
-      (ops ? '<small>' + esc(ops) + '</small>' : '') + '</button>';
+    return '<button type="button" class="book' + on + '" data-end="' + esc(b.id) + '"><b>' + esc(b.label) + '</b></button>';
   }
 
   function pipe(cur) {
     var g = cur.graph;
     var html = '<div class="pipe">';
     (g.bookends && g.bookends.head || []).forEach(function (b) {
-      html += bookBtn(b, g) + '<span class="chev">›</span>';
+      html += bookBtn(b) + '<span class="chev">›</span>';
     });
     g.sections.forEach(function (sec, i) {
       var on = !state.end && i === state.section ? ' is-on' : '';
-      html += '<button type="button" class="pill' + on + '" data-section="' + i + '"><b>' + layerSpan(sec) + '</b><small>' + esc(sec.title) + ' · ' + esc(sec.note) + '</small></button>';
+      html += '<button type="button" class="pill' + on + '" data-section="' + i + '"><b>' + layerSpan(sec) + '</b></button>';
       html += '<span class="chev">›</span>';
     });
     (g.bookends && g.bookends.tail || []).forEach(function (b, i) {
       if (i) html += '<span class="chev">›</span>';
-      html += bookBtn(b, g);
+      html += bookBtn(b);
     });
     html += '</div>';
     return html;
@@ -803,7 +809,7 @@
     }
     if (state.end && cur && cur.graph.modules[state.end]) {
       var endMod = cur.graph.modules[state.end];
-      return '<div class="ghead"><div><h2>' + esc(endMod.title) + '</h2><p>' + esc(endMod.summary || '') + '</p></div>' + legend() + '</div>';
+      return '<div class="ghead"><div><h2>' + esc(endMod.title) + '</h2><p>' + esc(bookCaption(endMod)) + '</p></div>' + legend() + '</div>';
     }
     return '<div class="ghead"><div><h2>' + layerSpan(sec) + ' 同构</h2><p>' + esc(sec.title) + ' · ' + esc(sec.note) + '</p></div>' + legend() + '</div>';
   }
@@ -825,7 +831,7 @@
     if (state.end && cur && !state.node) {
       var endMod = cur.graph.modules[state.end];
       if (endMod) {
-        return '<p class="kicker">MODULE DETAIL</p><h2>' + esc(endMod.title) + '</h2><p>' + esc(endMod.summary || '') + '</p>';
+        return '<p class="kicker">MODULE DETAIL</p><h2>' + esc(endMod.title) + '</h2><p>' + esc(bookCaption(endMod)) + '</p>';
       }
     }
     if (!state.module || !state.node || !cur) {

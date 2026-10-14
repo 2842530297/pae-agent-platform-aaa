@@ -281,6 +281,8 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 
 显存页额外约定：本地公式、离线 config；`PA.memory.estimate` 与屏幕同一套 `evaluateFromConfig`；预填只走壳，不传 CSV。
 
+模型算子路径页的方框、连线和数据规则见 [../frontend/vllm-model-visualize/README.md](../frontend/vllm-model-visualize/README.md)。
+
 改 URL 时给旧路径加 307（见 `app.py` 的 `_LEGACY_PREFIX`），避免缓存里的旧 iframe src 再 404。
 
 ### 壳内直接写 HTML
@@ -298,6 +300,7 @@ Gradio 从 `frontend/shell/index.html` 抽出 `<body>` 再**去掉其中的 `<sc
 | 查询总线 | `node test/query/core.js` |
 | Profiling 读数 / 导入解析 | `node test/workload-analysis/test.js` |
 | 显存公式 | `node test/kv-calculator/unit.mjs` |
+| 模型算子路径 | `node test/vllm-model-visualize/test.js` |
 | 新静态挂载 / 新 hash | `PYTHONPATH=. python3 test/verify_frontend.py` 与 `test/verify_static_cache.py` |
 
 新页要在 `verify_frontend.py` 里断言 URL 返回 200，且不是 `{"detail":"Not Found"}`。

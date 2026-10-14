@@ -149,9 +149,14 @@ var liNode = graph.modules.li.nodes.filter(function (n) { return n.id === 'li'; 
 assert.strictEqual(liNode.kind, 'op', 'lightning indexer 是单次调用');
 assert.ok(!liNode.inner, '单次调用没有内部图');
 
+assert.strictEqual(typeof graph.layout, 'function', '层视图由模型自己排');
+var modelSrc = fs.readFileSync(path.join(root, 'models/glm5.js'), 'utf8');
+assert.ok(modelSrc.indexOf('mods.li') >= 0, 'GLM 层视图画出 LI 模块');
+assert.ok(modelSrc.indexOf('Lightning Indexer') >= 0);
 var view = fs.readFileSync(path.join(root, 'visualize.js'), 'utf8');
-assert.ok(view.indexOf('modules.li') >= 0, '页面画出 LI 模块');
-assert.ok(view.indexOf('Lightning Indexer') >= 0);
+assert.ok(view.indexOf('.layout(') >= 0, '引擎调用模型的 layout');
+assert.ok(view.indexOf('scene.frames') >= 0, '虚线框来自模型');
+assert.ok(view.indexOf('Lightning Indexer') < 0, '引擎不写某个模型的模块名');
 assert.ok(view.indexOf('data-back') >= 0, '融合内部可以返回');
 assert.ok(view.indexOf('fusionScene') >= 0);
 assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');

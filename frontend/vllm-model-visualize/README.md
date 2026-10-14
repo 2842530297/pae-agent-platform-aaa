@@ -2,14 +2,14 @@
 
 页面 `/vllm-model-visualize` 按模型和版本画出 NPU 上的算子路径。图是对照 vllm-ascend 的 forward 手写进 `models/*.js` 的，浏览器不解析 Python，也不读 Profiling 耗时。
 
-`visualize.js` 只负责画。模型差异放在 `models/` 里，相似模型共用一个文件。GLM5.2 和 GLM5.3 都是 `GlmMoeDsa` / `AscendGlmMoeDsaForCausalLM`，写在 `models/glm5.js`。
+`visualize.js` 是画图引擎。模型的算子和层内摆放都放在 `models/` 里，相似模型共用一个文件。GLM5.2 和 GLM5.3 都是 `GlmMoeDsa` / `AscendGlmMoeDsaForCausalLM`，写在 `models/glm5.js`。
 
 ## 文件
 
 | 文件 | 写什么 |
 |------|--------|
-| `models/<family>.js` | 版本表、层配方、模块、方框、边 |
-| `visualize.js` | 层视图、融合内部、首尾列图。不要把某个模型的名字写进这里 |
+| `models/<family>.js` | 版本表、层配方、模块、方框、边，以及这张图的 `layout(section, api)` |
+| `visualize.js` | 颜色、卡片、连线、顶栏、侧栏、融合点开、首尾列布局。调用 `graph.layout`，按返回的 `frames` 和 `residuals` 画虚线框和残差箭头。不要把某个模型的名字写进这里 |
 | `index.html` | 用 script 标签按顺序引入 `vendor/x6.js`、各个 `models/*.js`、`visualize.js` |
 | `vendor/x6.js` | 已固定的 `@antv/x6` 2.18.1，不要重新生成 |
 | `test/vllm-model-visualize/test.js` | 层数、模块、边、权重形状 |
@@ -98,8 +98,11 @@ GLM5.2 / GLM5.3 的 78 层注意力都走 `npu_sparse_flash_attention`。界面�
 ## 加一个模型
 
 1. 顺着该模型在 vllm-ascend 里的 forward，把算子、权重和形状写入 `models/<family>.js`。
-2. 在 `index.html` 里于 `visualize.js` 之前加上这个 script。
-3. 给 `test/vllm-model-visualize/test.js` 补上层数、模块和「每个 weight 的形状都含 `→`」。
-4. 跑 `node test/vllm-model-visualize/test.js`。
+2. 在同一文件里写 `graph.layout(section, api)`。`api.add` 放卡片，`api.link` 连线，`api.frame(ids, title)` 套模块名，`api.residual(from, to, into)` 画残差箭头。设好 `api.scene.height` 后返回 `api.scene`。首尾和融合内部不用写 layout，引擎按节点的 `col` / `row` 排。
+3. 在 `index.html` 里于 `visualize.js` 之前加上这个 script。
+4. 给 `test/vllm-model-visualize/test.js` 补上层数、模块和「每个 weight 的形状都含 `→`」。
+5. 跑 `node test/vllm-model-visualize/test.js`。
+
+层里的算子和位置只改这个模型文件。新的方框种类，或一条所有模型都要用的走线，才改 `visualize.js`。
 
 静态页的 JS 由前端直接挂载，改完刷新即可。改了 `index.html` 或壳的挂载时要重启前端进程。

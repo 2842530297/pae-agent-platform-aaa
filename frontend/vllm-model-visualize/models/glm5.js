@@ -357,6 +357,183 @@
     }
   };
 
+  graph.layout = function (sec, api) {
+    var mods = this.modules;
+    var attnKey = sec.attn;
+    var attn = mods[attnKey];
+    var mlp = mods[sec.mlp];
+    var li = sec.li ? mods.li : null;
+    var resid = mods.resid;
+    var W = 150;
+    var H = 62;
+    var CX = 280;
+
+    function rec(mod, id) {
+      if (!mod) return null;
+      for (var i = 0; i < mod.nodes.length; i++) {
+        if (mod.nodes[i].id === id) return mod.nodes[i];
+      }
+      return null;
+    }
+    function cx(center, w) {
+      return center - w / 2;
+    }
+    var add = api.add;
+    var link = api.link;
+
+    var y = 8;
+    add('h-prev', 'tensor', rec(resid, 'hprev'), 'resid', cx(CX - 120, W), y, W, H);
+    add('r-prev', 'tensor', rec(resid, 'rprev'), 'resid', cx(CX + 120, W), y, W, H);
+    link('h-prev', 'n-in');
+    link('r-prev', 'n-in');
+    y += 108;
+    add('n-in', 'op', rec(resid, 'nin'), 'resid', cx(CX, 250), y, 250, H);
+    add('n-in-w', 'weight', rec(resid, 'ninw'), 'resid', cx(CX + 250, W), y, W, H);
+    link('n-in-w', 'n-in');
+    link('n-in', 'a-h');
+    y += 108;
+    add('a-h', 'tensor', rec(attn, 'h'), attnKey, cx(CX - 120, W), y, W, H);
+    add('a-w', 'weight', rec(attn, 'w_mla'), attnKey, cx(CX + 120, W), y, W, H);
+    link('a-h', 'a-prolog');
+    link('a-w', 'a-prolog');
+    y += 108;
+    add('a-prolog', 'fusion', rec(attn, 'prolog'), attnKey, cx(CX, 210), y, 210, H);
+    if (li) {
+      add('a-qc', 'tensor', rec(li, 'qc'), 'li', 700, y, W, H);
+      add('a-wk', 'weight', rec(li, 'wk'), 'li', 860, y, W, H);
+      link('a-prolog', 'a-qc', 'right');
+      link('a-qc', 'a-qli');
+      link('a-wk', 'a-kli');
+    }
+    y += 108;
+    add('a-ql', 'tensor', rec(attn, 'ql'), attnKey, 36, y, W, H);
+    add('a-qpe', 'tensor', rec(attn, 'qpe'), attnKey, 198, y, W, H);
+    add('a-kv', 'cache', rec(attn, 'kv'), attnKey, 360, y, W, H);
+    link('a-prolog', 'a-ql', 'down', '', -80);
+    link('a-prolog', 'a-qpe', 'down', '', -7);
+    link('a-prolog', 'a-kv', 'down', '', 80);
+    link('a-ql', 'a-sfa', 'down', 'src');
+    link('a-qpe', 'a-sfa', 'down', 'src');
+    link('a-kv', 'a-sfa', 'down', 'src');
+    if (li) {
+      add('a-qli', 'tensor', rec(li, 'qli'), 'li', 700, y, W, H);
+      add('a-kli', 'tensor', rec(li, 'kli'), 'li', 860, y, W, H);
+      link('a-qli', 'a-li', 'down', 'src');
+      link('a-kli', 'a-kcache', 'down', 'src');
+      y += 108;
+      add('a-kcache', 'cache', rec(li, 'kcache'), 'li', 860, y, W, H);
+      link('a-kcache', 'a-li', 'down', 'src');
+      y += 108;
+      add('a-li', rec(li, 'li').kind, rec(li, 'li'), 'li', cx(840, 220), y, 220, H);
+      link('a-li', 'a-topk');
+    }
+    y += 108;
+    add('a-sfa', 'op', rec(attn, 'sfa'), attnKey, 36, y, 474, H);
+    add('a-topk', 'tensor', li ? rec(li, 'topk') : rec(attn, 'topk'), li ? 'li' : attnKey, li ? cx(840, W) : 700, y, W, H);
+    link('a-topk', 'a-sfa', 'left');
+    link('a-sfa', 'a-ao');
+    y += 108;
+    add('a-ao', 'tensor', rec(attn, 'ao'), attnKey, cx(CX - 120, W), y, W, H);
+    add('a-wo', 'weight', rec(attn, 'wo'), attnKey, cx(CX + 120, W), y, W, H);
+    link('a-ao', 'a-vup');
+    link('a-wo', 'a-vup');
+    y += 108;
+    add('a-vup', 'op', rec(attn, 'vup'), attnKey, cx(CX, 230), y, 230, H);
+    link('a-vup', 'a-vu');
+    y += 108;
+    add('a-vu', 'tensor', rec(attn, 'vu'), attnKey, cx(CX - 120, W), y, W, H);
+    add('a-ow', 'weight', rec(attn, 'ow'), attnKey, cx(CX + 120, W), y, W, H);
+    link('a-vu', 'a-o');
+    link('a-ow', 'a-o');
+    y += 108;
+    add('a-o', 'op', rec(attn, 'o'), attnKey, cx(CX, 220), y, 220, H);
+    link('a-o', 'n-post');
+    y += 108;
+    add('n-post', 'op', rec(resid, 'npost'), 'resid', cx(CX, 250), y, 250, H);
+    add('n-post-w', 'weight', rec(resid, 'npostw'), 'resid', cx(CX + 250, W), y, W, H);
+    link('n-post-w', 'n-post');
+    link('n-post', 'm-h', 'down', 'low');
+    y += 132;
+
+    if (sec.mlp === 'moe') {
+      add('m-h', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-wg', 'weight', rec(mlp, 'wg'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-h', 'm-gate');
+      link('m-wg', 'm-gate');
+      y += 108;
+      add('m-gate', 'op', rec(mlp, 'topk'), sec.mlp, cx(CX, 210), y, 210, H);
+      link('m-gate', 'm-ids');
+      link('m-gate', 'm-wts');
+      y += 108;
+      add('m-ids', 'tensor', rec(mlp, 'ids'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-wts', 'tensor', rec(mlp, 'wts'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-ids', 'm-gmm1', 'skirt', 'card');
+      link('m-ids', 'm-fuse', 'skirt', 'out');
+      link('m-wts', 'm-fuse', 'skirt', 'right');
+      y += 108;
+      add('m-h2', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-w1', 'weight', rec(mlp, 'w1'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-h2', 'm-gmm1');
+      link('m-w1', 'm-gmm1');
+      y += 108;
+      add('m-gmm1', 'op', rec(mlp, 'gmm1'), sec.mlp, cx(CX, 210), y, 210, H);
+      link('m-gmm1', 'm-up');
+      y += 108;
+      add('m-up', 'tensor', rec(mlp, 'up'), sec.mlp, cx(CX, W), y, W, H);
+      link('m-up', 'm-swiglu');
+      y += 108;
+      add('m-swiglu', 'op', rec(mlp, 'swiglu'), sec.mlp, cx(CX, 180), y, 180, H);
+      link('m-swiglu', 'm-act');
+      y += 108;
+      add('m-act', 'tensor', rec(mlp, 'act'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-w2', 'weight', rec(mlp, 'w2'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-act', 'm-gmm2');
+      link('m-w2', 'm-gmm2');
+      y += 108;
+      add('m-gmm2', 'op', rec(mlp, 'gmm2'), sec.mlp, cx(CX, 210), y, 210, H);
+      link('m-gmm2', 'm-fuse');
+      y += 108;
+      add('m-fuse', 'fusion', rec(mlp, 'fuse'), sec.mlp, 70, y, 420, H);
+      link('m-fuse', 'm-out');
+    } else {
+      add('m-h', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-wgu', 'weight', rec(mlp, 'wgu'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-h', 'm-gu');
+      link('m-wgu', 'm-gu');
+      y += 108;
+      add('m-gu', 'op', rec(mlp, 'gu'), sec.mlp, cx(CX, 220), y, 220, H);
+      link('m-gu', 'm-swiglu');
+      y += 108;
+      add('m-swiglu', 'op', rec(mlp, 'swiglu'), sec.mlp, cx(CX - 120, W), y, W, H);
+      add('m-wd', 'weight', rec(mlp, 'wd'), sec.mlp, cx(CX + 120, W), y, W, H);
+      link('m-swiglu', 'm-down');
+      link('m-wd', 'm-down');
+      y += 108;
+      add('m-down', 'op', rec(mlp, 'down'), sec.mlp, cx(CX, 220), y, 220, H);
+      link('m-down', 'm-out');
+    }
+    y += 108;
+    add('m-out', 'tensor', rec(mlp, 'out'), sec.mlp, cx(CX, W), y, W, H);
+    add('m-res', 'tensor', rec(mlp, 'res'), sec.mlp, 36, y, W, H);
+    y += H + 28;
+
+    var liMember = { 'a-qc': 1, 'a-wk': 1, 'a-qli': 1, 'a-kli': 1, 'a-kcache': 1, 'a-li': 1, 'a-topk': 1 };
+    var attnIds = [];
+    var liIds = [];
+    var mlpIds = [];
+    api.scene.nodes.forEach(function (n) {
+      if (liMember[n.id]) liIds.push(n.id);
+      else if (n.id.indexOf('a-') === 0) attnIds.push(n.id);
+      if (n.id.indexOf('m-') === 0 && n.id !== 'm-out' && n.id !== 'm-res') mlpIds.push(n.id);
+    });
+    api.frame(attnIds, 'Attention');
+    if (li) api.frame(liIds, sec.li === 'some' ? 'Lightning Indexer · 仅 LI 层' : 'Lightning Indexer');
+    api.frame(mlpIds, mlp && mlp.label === 'MoE' ? 'MoE' : 'FFN');
+    api.residual('n-post', 'm-res', 'top');
+    api.scene.height = y;
+    return api.scene;
+  };
+
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({
     id: 'glm5',

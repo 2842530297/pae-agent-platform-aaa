@@ -47,17 +47,19 @@ assert.strictEqual(Object.keys(seen).length, 78);
 assert.strictEqual(graph.sections.length, 2);
 assert.strictEqual(graph.sections[0].from, 0);
 assert.strictEqual(graph.sections[0].to, 2);
+assert.strictEqual(graph.sections[0].li, 'all');
 assert.strictEqual(graph.sections[1].from, 3);
 assert.strictEqual(graph.sections[1].to, 77);
+assert.strictEqual(graph.sections[1].li, 'some');
 assert.ok(!graph.sections[1].cycle, '后 75 层不逐层展开');
 
-['sfa', 'dsa', 'ffn', 'moe'].forEach(function (id) {
+['sfa', 'dsa', 'li', 'ffn', 'moe', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
   var mod = graph.modules[id];
   assert.ok(mod && mod.nodes.length > 0, id);
   var ids = {};
   mod.nodes.forEach(function (n) {
     assert.ok(n.file && n.symbol && n.shape, id + ' ' + n.id + ' 缺 file/symbol/shape');
-    assert.ok(n.kind === 'tensor' || n.kind === 'weight' || n.kind === 'op' || n.kind === 'fusion', n.kind);
+    assert.ok(n.kind === 'tensor' || n.kind === 'weight' || n.kind === 'op' || n.kind === 'fusion' || n.kind === 'cache', n.kind);
     ids[n.id] = true;
   });
   mod.edges.forEach(function (e) {
@@ -71,12 +73,54 @@ function has(mod, field, text) {
   });
 }
 assert.ok(has('sfa', 'symbol', '_should_skip_indexer_init'), 'SFA 标出共享 Indexer');
+assert.ok(has('li', 'name', 'npu_lightning_indexer'), 'LI 含 lightning indexer');
+assert.ok(has('li', 'name', 'q_li'), 'LI 含 q_li');
+assert.ok(has('li', 'name', 'k_li'), 'LI 含 k_li');
 assert.ok(has('dsa', 'name', 'npu_lightning_indexer'), 'DSA 含 lightning indexer');
 assert.ok(has('dsa', 'name', 'npu_sparse_flash_attention'), 'DSA 含 sparse flash');
 assert.ok(has('moe', 'name', 'dispatch_ffn_combine'), 'MoE 含 dispatch_ffn_combine');
 assert.ok(has('ffn', 'name', 'npu_quant_matmul'), 'FFN 含 quant matmul');
 assert.ok(has('ffn', 'name', 'npu_swiglu'), 'FFN 含 swiglu');
+assert.ok(has('embed', 'name', 'GatherV2'), 'Embedding 含 GatherV2');
+assert.ok(has('embed', 'name', 'GreaterEqual'), '前处理含词表掩码');
+assert.ok(has('embed', 'name', 'reduceScatter'), '前处理含 reduceScatter');
+assert.ok(has('fnorm', 'name', 'npu_add_rms_norm_bias'), 'Final Norm 含 add rmsnorm');
+assert.ok(has('lmhead', 'name', 'F.linear'), 'LM Head 含 linear');
+assert.ok(has('lmhead', 'name', 'ArgMaxV2'), '后处理含 ArgMax');
+assert.ok(has('embed', 'name', 'Index'), '前处理含 Index');
+assert.ok(has('resid', 'name', 'npu_add_rms_norm_bias'), '层内含残差 norm');
+assert.strictEqual(graph.bookends.head[0].id, 'embed');
+assert.strictEqual(graph.bookends.tail[0].id, 'fnorm');
+assert.strictEqual(graph.bookends.tail[1].id, 'lmhead');
 
+function innerOps(mod, id) {
+  var node = graph.modules[mod].nodes.filter(function (n) { return n.id === id; })[0];
+  assert.ok(node && node.kind === 'fusion' && node.inner, mod + ' ' + id + ' 可点开');
+  var ids = {};
+  var ops = 0;
+  node.inner.nodes.forEach(function (n) {
+    assert.ok(n.file && n.symbol && n.shape, id + ' 内部 ' + n.id);
+    ids[n.id] = true;
+    if (n.kind === 'op') ops += 1;
+  });
+  node.inner.edges.forEach(function (e) {
+    assert.ok(ids[e[0]] && ids[e[1]], id + ' 内部边 ' + e.join('->'));
+  });
+  assert.ok(ops >= 2, id + ' 内部至少两个算子');
+}
+innerOps('sfa', 'prolog');
+innerOps('dsa', 'prolog');
+innerOps('moe', 'fuse');
+var liNode = graph.modules.li.nodes.filter(function (n) { return n.id === 'li'; })[0];
+assert.strictEqual(liNode.kind, 'op', 'lightning indexer 是单次调用');
+assert.ok(!liNode.inner, '单次调用没有内部图');
+
+var view = fs.readFileSync(path.join(root, 'visualize.js'), 'utf8');
+assert.ok(view.indexOf('modules.li') >= 0, '页面画出 LI 模块');
+assert.ok(view.indexOf('Lightning Indexer') >= 0);
+assert.ok(view.indexOf('data-back') >= 0, '融合内部可以返回');
+assert.ok(view.indexOf('fusionScene') >= 0);
+assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');
 var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.ok(html.indexOf('models/glm5.js') >= 0);
 assert.ok(html.indexOf('visualize.js') >= 0);

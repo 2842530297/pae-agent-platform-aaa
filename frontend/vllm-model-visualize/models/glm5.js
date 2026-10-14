@@ -15,10 +15,15 @@
   var DEV = 'vllm_ascend/device/device_op.py';
   var W8 = 'vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py';
   var ACT = 'vllm_ascend/ops/activation.py';
+  var LN = 'vllm_ascend/ops/layernorm.py';
+  var DISP = 'vllm_ascend/ops/fused_moe/token_dispatcher.py';
   var ROUTER = 'vllm_ascend/ops/fused_moe/router/fused_topk_router.py';
   var COMM = 'vllm_ascend/ops/fused_moe/moe_comm_method.py';
   var EXP = 'vllm_ascend/ops/fused_moe/routed_experts.py';
   var MMLP = 'vllm_ascend/ops/fused_moe/moe_mlp.py';
+  var VEMB = 'vllm_ascend/ops/vocab_parallel_embedding.py';
+  var RUN = 'vllm_ascend/worker/model_runner_v1.py';
+  var SAMP = 'vllm_ascend/sample/sampler.py';
 
   function node(id, kind, name, shape, file, symbol, detail, col, row) {
     return {
@@ -37,52 +42,71 @@
   var sfaNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', 'T 是这一步的 token 数。', 0, 0),
     node('w_mla', 'weight', 'MLA weights', 'weight_dq, weight_uq_qr, weight_uk, weight_dkv_kr', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '外加 q/kv RMSNorm gamma。', 1, 0),
-    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '同时把 k_nope、k_pe 写入 paged cache。W8A8 时先 npu_dynamic_quant。本层没有 Indexer。', 0, 1),
+    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。W8A8 时调用前还有 npu_dynamic_quant。点开查看内部。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
-    node('kv', 'tensor', 'k_nope, k_pe', 'paged cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'prolog 写入的 KV，sparse flash 再按 topk 读回来。', 2, 2),
+    node('kv', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'npu_kv_rmsnorm_rope_cache 按 slot 写入的分页 KV。sparse flash 再按 topk 读回来。', 2, 2),
     node('topk', 'tensor', 'topk_indices', '[T, 2048]', PATCH, '_should_skip_indexer_init', '本层 indexer_types 为 shared，不建 Indexer，复用前面跑过 LI 的层写入的 top-k。', 3, 2),
     node('sfa', 'op', 'npu_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', '吃 ql_nope、q_pe、kv cache 和 topk。sparse_block_size = 1，sparse_mode = 3。', 0, 3),
     node('ao', 'tensor', 'attn_out', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._execute_sparse_flash_attention_process', '', 0, 4),
-    node('wo', 'weight', 'W_UV / o_proj', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 4),
+    node('wo', 'weight', 'W_UV', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 4),
     node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '用 W_UV 把 V 从 kv_lora_rank 升到 v_head_dim。', 0, 5),
-    node('o', 'op', 'o_proj', '[T, hidden]', SFA, 'AscendSparseFlashAttention._finalize_o_proj', '', 0, 6),
+    node('vu', 'tensor', 'v', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 6),
+    node('ow', 'weight', 'o_proj', '[local_heads × v_head_dim → hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '输出投影的 Linear 权重。', 1, 6),
+    node('o', 'op', 'npu_quant_matmul', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '_finalize_o_proj 里是 self.o_proj(attn_output)。W8A8 dynamic 先 npu_dynamic_quant，再这一次 npu_quant_matmul。', 0, 7),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 7)
   ];
   var sfaEdges = [
     ['h', 'prolog'], ['w_mla', 'prolog'],
     ['prolog', 'ql'], ['prolog', 'qpe'], ['prolog', 'kv'],
     ['ql', 'sfa'], ['qpe', 'sfa'], ['kv', 'sfa'], ['topk', 'sfa'],
-    ['sfa', 'ao'], ['ao', 'vup'], ['wo', 'vup'], ['vup', 'o'], ['o', 'out']
+    ['sfa', 'ao'], ['ao', 'vup'], ['wo', 'vup'], ['vup', 'vu'], ['vu', 'o'], ['ow', 'o'], ['o', 'out']
   ];
 
   var dsaNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 0),
     node('w_mla', 'weight', 'MLA weights', 'weight_dq, weight_uq_qr, weight_uk, weight_dkv_kr', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 0),
-    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, q_c, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'query_norm 打开，q_c 分给旁边的 Lightning Indexer。KV 同时写入 cache。', 0, 1),
+    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, q_c, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。query_norm 打开时分出 q_c。点开查看内部。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
-    node('kv', 'tensor', 'k_nope, k_pe', 'paged cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 2, 2),
+    node('kv', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'npu_kv_rmsnorm_rope_cache 按 slot 写入的分页 KV。sparse flash 再按 topk 读回来。', 2, 2),
     node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '只供给外挂的 Indexer，不进 sparse flash。', 3, 1),
     node('wk', 'weight', 'wk / wq_b', 'head_dim 128', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 产出 k_li 和 indexer weights；wq_b 把 q_c 投成 q_li。', 4, 1),
     node('qli', 'tensor', 'q_li', '[T, 64, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b，量化时走 npu_quant_matmul，再 RoPE。index_n_heads = 64。', 3, 2),
-    node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 之后写入 Indexer cache，topk 核读的是这份 cache。', 4, 2),
-    node('li', 'fusion', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，sparse_count = 2048，sparse_mode = 3。glm_moe_dsa 才走这条。', 3, 3),
+    node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 之后的 indexer K，下一步写入 Indexer cache。', 4, 2),
+    node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache。', 4, 3),
+    node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。', 3, 3),
     node('topk', 'tensor', 'topk_indices', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写进 topk_indices_buffer，后面 shared SFA 层直接复用。', 3, 4),
     node('sfa', 'op', 'npu_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', '与 SFA 层同一个 sparse flash，topk 从旁边的 Indexer 汇入。', 0, 4),
     node('ao', 'tensor', 'attn_out', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._execute_sparse_flash_attention_process', '', 0, 5),
-    node('wo', 'weight', 'W_UV / o_proj', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 5),
+    node('wo', 'weight', 'W_UV', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 5),
     node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 6),
-    node('o', 'op', 'o_proj', '[T, hidden]', SFA, 'AscendSparseFlashAttention._finalize_o_proj', '', 0, 7),
+    node('vu', 'tensor', 'v', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 7),
+    node('ow', 'weight', 'o_proj', '[local_heads × v_head_dim → hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '输出投影的 Linear 权重。', 1, 7),
+    node('o', 'op', 'npu_quant_matmul', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '_finalize_o_proj 里是 self.o_proj(attn_output)。W8A8 dynamic 先 npu_dynamic_quant，再这一次 npu_quant_matmul。', 0, 8),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 8)
   ];
   var dsaEdges = [
     ['h', 'prolog'], ['w_mla', 'prolog'],
     ['prolog', 'ql'], ['prolog', 'qpe'], ['prolog', 'kv'], ['prolog', 'qc'],
     ['qc', 'qli'], ['wk', 'qli'], ['wk', 'kli'],
-    ['qli', 'li'], ['kli', 'li'], ['li', 'topk'],
+    ['qli', 'li'], ['kli', 'kcache'], ['kcache', 'li'], ['li', 'topk'],
     ['ql', 'sfa'], ['qpe', 'sfa'], ['kv', 'sfa'], ['topk', 'sfa'],
-    ['sfa', 'ao'], ['ao', 'vup'], ['wo', 'vup'], ['vup', 'o'], ['o', 'out']
+    ['sfa', 'ao'], ['ao', 'vup'], ['wo', 'vup'], ['vup', 'vu'], ['vu', 'o'], ['ow', 'o'], ['o', 'out']
+  ];
+
+  var liNodes = [
+    node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'query_norm 打开时才有。只供给外挂 Indexer，不进 sparse flash。', 0, 0),
+    node('wk', 'weight', 'wk / wq_b', 'head_dim 128', IDX, 'AscendSFAIndexer.forward_k', 'wk_weights_proj 从 hidden 产出 k_li 和 indexer weights；wq_b 把 q_c 投成 q_li。量化时 q 侧走 npu_quant_matmul。', 1, 0),
+    node('qli', 'tensor', 'q_li', '[T, 64, 128]', IDX, 'AscendSFAIndexer.forward', 'wq_b 之后再 RoPE。index_n_heads = 64，head_dim = 128。', 0, 1),
+    node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 和 RoPE 之后的 indexer K。', 1, 1),
+    node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'DeviceOperator.scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache，不是刚算出的 k_li。', 1, 2),
+    node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。', 0, 2),
+    node('topk', 'tensor', 'topk_indices', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写入 topk_indices_buffer，从侧面送进 sparse flash。同组里不跑 LI 的层直接复用这份 top-k。', 0, 3)
+  ];
+  var liEdges = [
+    ['qc', 'qli'], ['wk', 'qli'], ['wk', 'kli'],
+    ['qli', 'li'], ['kli', 'kcache'], ['kcache', 'li'], ['li', 'topk']
   ];
 
   var ffnNodes = [
@@ -92,7 +116,8 @@
     node('swiglu', 'op', 'npu_swiglu', '[T, intermediate]', ACT, 'AscendSiluAndMul.forward', 'torch_npu.npu_swiglu。', 0, 2),
     node('wd', 'weight', 'down_proj', '[intermediate → hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '', 1, 3),
     node('down', 'op', 'npu_quant_matmul', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '', 0, 3),
-    node('out', 'tensor', 'hidden_states', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '', 0, 4)
+    node('out', 'tensor', 'hidden_states', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '这一层的第一个返回值，MLP 的输出。还没和 residual 相加。', 0, 4),
+    node('res', 'tensor', 'residual', '[T, hidden]', PATCH, '_patched_forward', '第 1 层进来时 residual 是空的，把 Embedding 的 hidden_states 抄成第一份。之后每一层收到的都是上一层交回来的这份和。本层 MLP 还没加进去。', 1, 4)
   ];
   var ffnEdges = [
     ['h', 'gu'], ['wgu', 'gu'], ['gu', 'swiglu'], ['swiglu', 'down'], ['wd', 'down'], ['down', 'out']
@@ -101,9 +126,9 @@
   var moeNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', ROUTER, 'AscendFusedMoERouter._compute_routing', '第 4 层起的后半段。', 0, 0),
     node('wg', 'weight', 'gate.weight', '[hidden → num_experts]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 1, 0),
-    node('topk', 'op', 'moe_gating_top_k', 'topk_ids, topk_weights', ROUTER, 'AscendFusedMoERouter._compute_routing', 'DeviceOperator.moe_gating_top_k。', 0, 1),
-    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 0, 2),
-    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 1, 2),
+    node('topk', 'op', 'moe_gating_top_k', 'topk_ids, topk_weights', DEV, 'torch.ops._C_ascend.moe_gating_top_k', 'A2/A3 走这个算子。A5 的同名入口是 torch_npu.npu_moe_gating_top_k。', 0, 1),
+    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。送进 dispatch_ffn_combine：dispatch 按它派发，combine 也按它把专家输出收回 token 序。', 0, 2),
+    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。送进 dispatch_ffn_combine，combine 时按它把专家输出加回 token。', 1, 2),
     node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', 'w13_weight，含 scale。', 1, 3),
     node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '按 topk 派到专家后的第一段 GEMM。', 0, 3),
     node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '', 0, 4),
@@ -111,15 +136,76 @@
     node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', '', 0, 6),
     node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 1, 7),
     node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 0, 7),
-    node('fuse', 'fusion', 'dispatch_ffn_combine', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', 'MC2 融合把上面的 gmm1 → npu_swiglu → gmm2 收成这一个算子，并带上 dispatch / combine。use_mega_moe 时改走 mega_moe。', 0, 8),
-    node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 9)
+    node('fuse', 'fusion', 'dispatch_ffn_combine', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '一次调用里做完 dispatch、gmm1、npu_swiglu、gmm2、combine。use_mega_moe 时改走 mega_moe。点开查看内部。', 0, 8),
+    node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '这一层的第一个返回值，MLP 的输出。还没和 residual 相加。', 0, 9),
+    node('res', 'tensor', 'residual', '[T, hidden]', PATCH, '_patched_forward', '第 1 层进来时 residual 是空的，把 Embedding 的 hidden_states 抄成第一份。之后每一层收到的都是上一层交回来的这份和。本层 MLP 还没加进去。', 1, 9)
   ];
   var moeEdges = [
     ['h', 'topk'], ['wg', 'topk'], ['topk', 'ids'], ['topk', 'wts'],
     ['ids', 'gmm1'], ['h', 'gmm1'], ['w1', 'gmm1'],
     ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-    ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'fuse'], ['fuse', 'out']
+    ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'], ['fuse', 'out']
   ];
+
+  var INSIDE = '这一步收在外面的融合核里，未融合时单独是这个算子。';
+  var prologInner = {
+    nodes: [
+      node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'npu_mla_prolog_v3', '', 1, 0),
+      node('wdq', 'weight', 'weight_dq', '[hidden → q_lora_rank]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'fused_qkv_a_proj 的 q 段，NZ。对应 Linear q_a_proj。', 0, 1),
+      node('qdown', 'op', 'npu_quant_matmul', '[T, q_lora_rank]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + '吃 weight_dq。', 1, 1),
+      node('kvdown', 'op', 'npu_quant_matmul', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + '吃 weight_dkv_kr。', 2, 1),
+      node('wdkv', 'weight', 'weight_dkv_kr', '[hidden → kv_lora_rank + qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'fused_qkv_a_proj 的 kv 段，NZ。对应 Linear kv_a_proj。', 3, 1),
+      node('qlora', 'tensor', 'q_lora', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', '', 1, 2),
+      node('kvpack', 'tensor', 'kv_lora, k_rope', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 2, 2),
+      node('qrms', 'op', 'npu_rms_norm', '[T, q_lora_rank]', LN, 'torch_npu.npu_rms_norm', INSIDE + 'gamma 是 rmsnorm_gamma_cq，模块名 q_a_layernorm。', 1, 3),
+      node('kvcache', 'op', 'npu_kv_rmsnorm_rope_cache', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', INSIDE + '未融合路径是 exec_kv 这一次调用：nope 段 rmsnorm、k 的 RoPE，然后按 slot 写入下面的 kv cache。cache_mode = PA。', 2, 3),
+      node('kstore', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', '写入分页 KV cache。k_nope 进 kv_cache[0]，k_pe 进 kv_cache[1]。sparse flash 按 topk 从这里读。', 2, 4),
+      node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', 'query_norm 打开时分给 Lightning Indexer。', 1, 4),
+      node('wuq', 'weight', 'weight_uq_qr', '[q_lora_rank → local_heads × qk_head_dim]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'q_proj 的权重，NZ。乘完再拆成 q_nope 和 q_rope。', 0, 5),
+      node('qup', 'op', 'npu_quant_matmul', '[T, local_heads, qk_head_dim]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + '吃 weight_uq_qr。', 1, 5),
+      node('qnope', 'tensor', 'q_nope', '[T, local_heads, qk_nope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 0, 6),
+      node('wuk', 'weight', 'weight_uk', '[qk_nope_head_dim → kv_lora_rank]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'W_UK_T。把 q_nope 从 qk_nope_head_dim 投到 kv_lora_rank。', 1, 6),
+      node('qrope', 'tensor', 'q_rope', '[T, local_heads, qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 2, 6),
+      node('uk', 'op', 'npu_transpose_batchmatmul', '[T, local_heads, kv_lora_rank]', SFA, 'torch_npu.npu_transpose_batchmatmul', INSIDE + '吃 weight_uk。', 0, 7),
+      node('qroper', 'op', 'npu_interleave_rope', '[T, local_heads, qk_rope_head_dim]', SFA, 'torch_npu.npu_interleave_rope', INSIDE + '未融合路径是 rope_single。', 2, 7),
+      node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'npu_mla_prolog_v3', '', 0, 8),
+      node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 2, 8)
+    ],
+    edges: [
+      ['h', 'qdown'], ['h', 'kvdown'], ['wdq', 'qdown'], ['wdkv', 'kvdown'],
+      ['qdown', 'qlora'], ['qlora', 'qrms'], ['qrms', 'qc'], ['qc', 'qup'], ['wuq', 'qup'],
+      ['qup', 'qnope'], ['qup', 'qrope'], ['qnope', 'uk'], ['wuk', 'uk'], ['uk', 'ql'],
+      ['qrope', 'qroper'], ['qroper', 'qpe'],
+      ['kvdown', 'kvpack'], ['kvpack', 'kvcache'], ['kvcache', 'kstore']
+    ]
+  };
+  var moeInner = {
+    nodes: [
+      node('h', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 0),
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。dispatch 和 combine 都吃它，未融合时参数名是 expert_ids。', 1, 0),
+      node('disp', 'op', 'npu_moe_distribute_dispatch_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_dispatch_v2', INSIDE + '按 topk_ids 把 token 派到专家。', 0, 1),
+      node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight1，含 scale1、bias1。', 0, 2),
+      node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 3),
+      node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_swiglu', INSIDE + 'swiglu_limit 来自 moe config。', 0, 4),
+      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 5),
+      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight2，含 scale2、bias2。', 0, 6),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。未融合时 combine 的参数名是 expert_scales。', 1, 7),
+      node('comb', 'op', 'npu_moe_distribute_combine_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_combine_v2', INSIDE + '按 topk_ids 收回 token 序，再按 topk_weights 加权。', 0, 7),
+      node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 8)
+    ],
+    edges: [
+      ['h', 'disp'], ['ids', 'disp', 'down', '', 70], ['ids', 'comb', 'skirt', 'right'],
+      ['disp', 'gmm1'], ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
+      ['act', 'gmm2'], ['gmm2', 'comb'], ['wts', 'comb'], ['comb', 'out']
+    ]
+  };
+
+  function attachInner(list, id, inner) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].inner = inner;
+  }
+  attachInner(sfaNodes, 'prolog', prologInner);
+  attachInner(dsaNodes, 'prolog', prologInner);
+  attachInner(moeNodes, 'fuse', moeInner);
 
   function pushLayers(layers, n, attn, mlp, title) {
     for (var i = 0; i < n; i++) layers.push({ attn: attn, mlp: mlp, title: title });
@@ -138,8 +224,8 @@
     bookends: {
       head: [{ id: 'embed', label: 'Embedding' }],
       tail: [
-        { id: 'norm', label: 'Final Norm' },
-        { id: 'lm', label: 'LM Head' }
+        { id: 'fnorm', label: 'Final Norm' },
+        { id: 'lmhead', label: 'LM Head' }
       ]
     },
     sections: [
@@ -149,6 +235,7 @@
         to: 2,
         note: '3 层同构，都会跑 LI',
         attn: 'sfa',
+        li: 'all',
         mlp: 'ffn'
       },
       {
@@ -157,6 +244,7 @@
         to: 77,
         note: '75 层同构，每四层只有一层跑 LI',
         attn: 'sfa',
+        li: 'some',
         mlp: 'moe'
       }
     ],
@@ -168,6 +256,13 @@
         summary: '没有本层 Indexer 权重，复用共享 top-k，再做 sparse flash。',
         nodes: sfaNodes,
         edges: sfaEdges
+      },
+      li: {
+        label: 'LI',
+        title: 'Lightning Indexer',
+        summary: '外挂在 SFA 旁边。q_c 产出 q_li 直接进 top-k 核；k_li 先写入 Indexer 的 kv cache，核再从 cache 读。',
+        nodes: liNodes,
+        edges: liEdges
       },
       dsa: {
         label: 'DSA',
@@ -189,6 +284,76 @@
         summary: 'router 选出专家后，dispatch_ffn_combine 一次做完专家 FFN。',
         nodes: moeNodes,
         edges: moeEdges
+      },
+      resid: {
+        label: 'Residual',
+        title: 'Residual',
+        summary: '每层两次残差 norm。入口把上一层 MLP 加进 residual；注意力之后再加一次，然后才进 MLP。',
+        nodes: [
+          node('hprev', 'tensor', 'hidden_states', '[T, hidden]', PATCH, '_patched_forward', '上一层 MLP 的输出。第 1 层这里是 Embedding 的输出。', 0, 0),
+          node('rprev', 'tensor', 'residual', '[T, hidden]', PATCH, '_patched_forward', '上一层交回的 residual。第 1 层进来时是空的，层内把它抄成 Embedding 的 hidden_states。', 1, 0),
+          node('ninw', 'weight', 'input_layernorm', '[hidden]', LN, 'AscendRMSNorm', '注意力前 RMSNorm 的 gamma。', 2, 1),
+          node('nin', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '层入口。L1 没有 residual，这一次是 npu_rms_norm，profiling 里是 RmsNorm。L2 起把上一层 MLP 输出加进 residual，profiling 里是 AddRmsNormBias。归一化后的 hidden 送进 Attention，加完的和继续当 residual。', 1, 1),
+          node('npostw', 'weight', 'post_attention_layernorm', '[hidden]', LN, 'AscendRMSNorm', '注意力后 RMSNorm 的 gamma。', 2, 2),
+          node('npost', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', '注意力输出加进 residual，再 RMSNorm。profiling 里这一下是 FFN/MoE 半层的起点 AddRmsNormBias。归一化后的 hidden 送进 MLP，residual 绕过 MLP 交到层尾。', 1, 2)
+        ],
+        edges: [
+          ['hprev', 'nin'], ['rprev', 'nin'], ['ninw', 'nin'],
+          ['nin', 'npost'], ['npostw', 'npost']
+        ]
+      },
+      embed: {
+        label: 'Embedding',
+        title: 'Embedding',
+        summary: '前处理：Index 取出 token id，词表切分时做掩码，GatherV2 查表，再 reduceScatter。',
+        nodes: [
+          node('idx', 'op', 'Index', '[T]', RUN, 'torch.index_select', '前处理。从 batch 的 token 表里取出本步 id。设备核 aclnnIndex，在查表之前。', 0, 0),
+          node('ids', 'tensor', 'input_ids', '[T]', PATCH, '_patched_forward', '本步 token id。', 0, 1),
+          node('ge', 'op', 'GreaterEqual', '[T]', VEMB, 'AscendVocabParallelEmbedding._mask_input_for_vocab_range', '词表切分时的范围掩码。input >= 本卡词表起点。单卡整表不做这一步。', 0, 2),
+          node('lt', 'op', 'Less', '[T]', VEMB, 'AscendVocabParallelEmbedding._mask_input_for_vocab_range', 'input < 本卡词表终点。', 0, 3),
+          node('land', 'op', 'LogicalAnd', '[T]', VEMB, 'AscendVocabParallelEmbedding._mask_input_for_vocab_range', '两端比较合成 vocab_mask。', 0, 4),
+          node('sub', 'op', 'Sub', '[T]', VEMB, 'AscendVocabParallelEmbedding._mask_input_for_vocab_range', '把 id 减去本卡词表起点。', 0, 5),
+          node('mul', 'op', 'Mul', '[T]', VEMB, 'AscendVocabParallelEmbedding._mask_input_for_vocab_range', '掩码乘上偏移后的 id，范围外变成 0。', 0, 6),
+          node('ew', 'weight', 'embed_tokens', '[vocab → hidden]', VEMB, 'AscendVocabParallelEmbedding', '词表权重，按 vocab 维切到各卡。', 1, 7),
+          node('emb', 'op', 'GatherV2', '[T, hidden]', VEMB, 'UnquantizedEmbeddingMethod.embedding', '查表。调用是 F.embedding，设备核是 GatherV2（aclnnEmbedding）。', 0, 7),
+          node('rs', 'op', 'reduceScatter', '[T, hidden]', VEMB, 'AscendVocabParallelEmbedding._forward_with_token_exchange', '查表之后把各卡词表分片收回到 token 所属卡。设备核 hcom_reduceScatter_。单卡没有这一步。', 0, 8),
+          node('eh', 'tensor', 'hidden_states', '[T, hidden]', VEMB, 'AscendVocabParallelEmbedding.forward', '查表结果，送进第 1 层的 input_layernorm。', 0, 9)
+        ],
+        edges: [
+          ['idx', 'ids'], ['ids', 'ge'], ['ge', 'lt'], ['lt', 'land'], ['land', 'sub'], ['sub', 'mul'],
+          ['mul', 'emb'], ['ew', 'emb'], ['emb', 'rs'], ['rs', 'eh']
+        ]
+      },
+      fnorm: {
+        label: 'Final Norm',
+        title: 'Final Norm',
+        summary: '两个输入都是 L78 的返回值。左边是 MLP 输出，中间是层里带出的残差，加法在这个核里完成。',
+        nodes: [
+          node('nh', 'tensor', 'L78 hidden_states', '[T, hidden]', PATCH, '_patched_forward', '最后一层 layer() 的第一个返回值，是这一层 MLP 的输出。这一支还没加回残差。', 0, 0),
+          node('nr', 'tensor', 'L78 residual', '[T, hidden]', PATCH, '_patched_forward', '最后一层 layer() 的第二个返回值。从第 1 层起每层都把残差带出来，MLP 这一支要到这里才加回去。', 1, 0),
+          node('ng', 'weight', 'norm', '[hidden]', LN, 'AscendRMSNorm', 'model.norm 的 gamma。', 2, 0),
+          node('nn', 'op', 'npu_add_rms_norm_bias', '[T, hidden]', LN, 'AscendRMSNorm.forward_oot', 'self.norm(hidden_states, residual) 走到这里，调用 torch.ops._C_ascend.npu_add_rms_norm_bias。设备核是 AddRmsNormBias。bias 只在量化描述里带 norm.bias 时才有。', 1, 1),
+          node('no', 'tensor', 'hidden_states', '[T, hidden]', PATCH, '_patched_forward', '加完残差并做完 RMSNorm，送给 LM head。', 1, 2)
+        ],
+        edges: [
+          ['nh', 'nn'], ['nr', 'nn'], ['ng', 'nn'], ['nn', 'no']
+        ]
+      },
+      lmhead: {
+        label: 'LM Head',
+        title: 'LM Head',
+        summary: '最后一个 PP rank 把隐状态投到词表，greedy 采样再做一次 ArgMax。',
+        nodes: [
+          node('lh', 'tensor', 'hidden_states', '[T, hidden]', VEMB, 'AscendLogitsProcessor._apply_head', 'final norm 的输出。', 0, 0),
+          node('lw', 'weight', 'lm_head', '[hidden → vocab]', VEMB, 'ParallelLMHead', '词表方向切分的输出权重。', 1, 0),
+          node('lg', 'op', 'F.linear', '[T, vocab]', VEMB, 'AscendLogitsProcessor._apply_head', '默认 quant_method 是 UnquantizedEmbeddingMethod，apply 就是 NPU 上的 F.linear。lm_head 被量化时改走 npu_quant_matmul。多卡再把各卡的词表段收齐。', 0, 1),
+          node('lo', 'tensor', 'logits', '[T, vocab]', VEMB, 'AscendLogitsProcessor._get_logits', '词表 logit。', 0, 2),
+          node('am', 'op', 'ArgMaxV2', '[T]', SAMP, 'AscendSampler.greedy_sample', '后处理。greedy 采样是 logits.argmax。profiling 里设备核是 ArgMaxV2，主模型在它这里结束。这份 GLM 样本是 PP 前 20 层，ArgMax 在最后一张卡。', 0, 3),
+          node('tok', 'tensor', 'next_token', '[T]', SAMP, 'AscendSampler.greedy_sample', '采样得到的 token id。', 0, 4)
+        ],
+        edges: [
+          ['lh', 'lg'], ['lw', 'lg'], ['lg', 'lo'], ['lo', 'am'], ['am', 'tok']
+        ]
       }
     }
   };

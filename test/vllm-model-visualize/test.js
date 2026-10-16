@@ -204,20 +204,22 @@ assert.strictEqual(dg.layers[40].attn, 'c4');
 assert.strictEqual(dg.layers[41].attn, 'c128');
 assert.strictEqual(dg.layers[42].attn, 'c4');
 assert.strictEqual(dg.layers[42].mlp, 'moe');
-var dSeen = {};
-dg.sections.forEach(function (sec) {
-  for (var i = sec.from; i <= sec.to; i++) {
-    assert.ok(!dSeen[i], 'DSV4 层重复 ' + i);
-    dSeen[i] = true;
-  }
-});
-assert.strictEqual(Object.keys(dSeen).length, 43);
-assert.strictEqual(dg.sections.length, 3);
+assert.strictEqual(dg.sections.length, 4);
 assert.strictEqual(dg.sections[0].from, 0);
 assert.strictEqual(dg.sections[0].to, 1);
+assert.strictEqual(dg.sections[0].attn, 'swa');
 assert.strictEqual(dg.sections[1].from, 2);
-assert.strictEqual(dg.sections[2].from, 3);
-assert.strictEqual(dg.sections[2].to, 42);
+assert.strictEqual(dg.sections[1].to, 2);
+assert.strictEqual(dg.sections[1].attn, 'c4');
+assert.strictEqual(dg.sections[1].mlp, 'moe_hash');
+assert.strictEqual(dg.sections[1].li, 'all');
+assert.strictEqual(dg.sections[2].attn, 'c128');
+assert.ok(!dg.sections[2].li);
+assert.ok(dg.sections[2].title.indexOf('L4+2i（i:0-19）') === 0);
+assert.strictEqual(dg.sections[3].attn, 'c4');
+assert.strictEqual(dg.sections[3].mlp, 'moe');
+assert.strictEqual(dg.sections[3].li, 'all');
+assert.ok(dg.sections[3].title.indexOf('L5+2i（i:0-19）') === 0);
 ['hc_pre', 'hc_post', 'swa', 'c4', 'c128', 'li', 'moe_hash', 'moe', 'resid', 'embed', 'fnorm', 'lmhead'].forEach(function (id) {
   var mod = dg.modules[id];
   assert.ok(mod && mod.nodes.length > 0, 'DSV4 ' + id);
@@ -320,21 +322,19 @@ assert.strictEqual(pg.layers[58].attn, 'c4');
 assert.strictEqual(pg.layers[59].attn, 'c128');
 assert.strictEqual(pg.layers[60].attn, 'c4');
 assert.strictEqual(pg.layers[60].mlp, 'moe');
-var pSeen = {};
-pg.sections.forEach(function (sec) {
-  for (var i = sec.from; i <= sec.to; i++) {
-    assert.ok(!pSeen[i], 'DSV4-Pro 层重复 ' + i);
-    pSeen[i] = true;
-  }
-});
-assert.strictEqual(Object.keys(pSeen).length, 61);
-assert.strictEqual(pg.sections.length, 3);
+assert.strictEqual(pg.sections.length, 4);
 assert.strictEqual(pg.sections[0].attn, 'c128');
 assert.strictEqual(pg.sections[0].from, 0);
 assert.strictEqual(pg.sections[0].to, 1);
-assert.strictEqual(pg.sections[2].from, 3);
-assert.strictEqual(pg.sections[2].to, 60);
-assert.strictEqual(pg.sections[2].attn, 'c4');
+assert.strictEqual(pg.sections[1].from, 2);
+assert.strictEqual(pg.sections[1].attn, 'c4');
+assert.strictEqual(pg.sections[1].mlp, 'moe_hash');
+assert.strictEqual(pg.sections[2].attn, 'c128');
+assert.ok(!pg.sections[2].li);
+assert.ok(pg.sections[2].title.indexOf('L4+2i（i:0-28）') === 0);
+assert.strictEqual(pg.sections[3].attn, 'c4');
+assert.strictEqual(pg.sections[3].mlp, 'moe');
+assert.ok(pg.sections[3].title.indexOf('L5+2i（i:0-28）') === 0);
 assert.ok(pg.dims.D && pg.dims.D.indexOf('7168') >= 0, 'Pro D=7168');
 assert.ok(pg.dims.E && pg.dims.E.indexOf('384') >= 0, 'Pro E=384');
 assert.ok(pg.dims.I && pg.dims.I.indexOf('3072') >= 0, 'Pro I=3072');

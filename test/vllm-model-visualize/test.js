@@ -6,12 +6,15 @@ var path = require('path');
 var vm = require('vm');
 
 var root = path.join(__dirname, '../../frontend/vllm-model-visualize');
-var code = fs.readFileSync(path.join(root, 'models/glm5.js'), 'utf8');
-var sandbox = { window: {}, console: console };
-vm.createContext(sandbox);
-vm.runInContext(code, sandbox);
+function loadModel(rel) {
+  var code = fs.readFileSync(path.join(root, rel), 'utf8');
+  var sandbox = { window: {}, console: console };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+  return sandbox.window.PAE_VLLM_MODELS;
+}
 
-var models = sandbox.window.PAE_VLLM_MODELS;
+var models = loadModel('models/glm5.js');
 assert.strictEqual(models.length, 1, '一个模型族');
 var glm = models[0];
 assert.strictEqual(glm.id, 'glm5');
@@ -173,10 +176,173 @@ assert.ok(view.indexOf('fusionScene') >= 0);
 assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');
 var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.ok(html.indexOf('models/glm5.js') >= 0);
+assert.ok(html.indexOf('models/deepseek_v4.js') >= 0);
 assert.ok(html.indexOf('visualize.js') >= 0);
 var app = fs.readFileSync(path.join(__dirname, '../../frontend/app.py'), 'utf8');
 assert.ok(app.indexOf('"/vllm-model-visualize"') >= 0);
 var shell = fs.readFileSync(path.join(__dirname, '../../frontend/shell/shell.js'), 'utf8');
 assert.ok(shell.indexOf("'vllm-model-visualize'") >= 0);
 
-console.log('通过 ' + graph.layers.length + ' 层，模块 ' + Object.keys(graph.modules).join(','));
+console.log('通过 GLM ' + graph.layers.length + ' 层，模块 ' + Object.keys(graph.modules).join(','));
+
+/* —— DeepSeek-V4-Flash —— */
+var dsv4Models = loadModel('models/deepseek_v4.js');
+assert.strictEqual(dsv4Models.length, 2);
+var dsv4 = dsv4Models[0];
+assert.strictEqual(dsv4.id, 'deepseek_v4_flash');
+assert.strictEqual(dsv4.label, 'DeepSeek-V4-Flash');
+assert.strictEqual(dsv4.versions[0].id, '0.30');
+var dg = dsv4.graphs.dsa;
+assert.strictEqual(dg.layers.length, 43);
+assert.strictEqual(dg.layers[0].attn, 'swa');
+assert.strictEqual(dg.layers[0].mlp, 'moe_hash');
+assert.strictEqual(dg.layers[2].attn, 'c4');
+assert.strictEqual(dg.layers[2].mlp, 'moe_hash');
+assert.strictEqual(dg.layers[3].attn, 'c128');
+assert.strictEqual(dg.layers[3].mlp, 'moe');
+assert.strictEqual(dg.layers[40].attn, 'c4');
+assert.strictEqual(dg.layers[41].attn, 'c128');
+assert.strictEqual(dg.layers[42].attn, 'c4');
+assert.strictEqual(dg.layers[42].mlp, 'moe');
+var dSeen = {};
+dg.sections.forEach(function (sec) {
+  for (var i = sec.from; i <= sec.to; i++) {
+    assert.ok(!dSeen[i], 'DSV4 层重复 ' + i);
+    dSeen[i] = true;
+  }
+});
+assert.strictEqual(Object.keys(dSeen).length, 43);
+assert.strictEqual(dg.sections.length, 3);
+assert.strictEqual(dg.sections[0].from, 0);
+assert.strictEqual(dg.sections[0].to, 1);
+assert.strictEqual(dg.sections[1].from, 2);
+assert.strictEqual(dg.sections[2].from, 3);
+assert.strictEqual(dg.sections[2].to, 42);
+['hc_pre', 'hc_post', 'swa', 'c4', 'c128', 'li', 'moe_hash', 'moe', 'resid', 'embed', 'fnorm', 'lmhead'].forEach(function (id) {
+  var mod = dg.modules[id];
+  assert.ok(mod && mod.nodes.length > 0, 'DSV4 ' + id);
+  var ids = {};
+  mod.nodes.forEach(function (n) {
+    assert.ok(n.file && n.symbol && n.shape != null, 'DSV4 ' + id + ' ' + n.id);
+    ids[n.id] = true;
+  });
+  mod.edges.forEach(function (e) {
+    assert.ok(ids[e[0]] && ids[e[1]], 'DSV4 ' + id + ' 边 ' + e.join('->'));
+  });
+});
+function dHas(mod, field, text) {
+  return dg.modules[mod].nodes.some(function (n) {
+    return String(n[field] || '').indexOf(text) >= 0 || String(n.name || '').indexOf(text) >= 0;
+  });
+}
+assert.ok(dHas('hc_pre', 'name', 'npu_hc_pre_v2'), 'DSV4 mHC pre');
+assert.ok(dHas('hc_post', 'name', 'npu_hc_post'), 'DSV4 mHC post');
+assert.ok(dHas('li', 'name', 'npu_quant_lightning_indexer_v2'), 'DSV4 lightning indexer');
+assert.ok(dHas('li', 'name', 'rotate_activation'), 'DSV4 Indexer Hadamard');
+assert.ok(dHas('c4', 'name', 'npu_sparse_attn_sharedkv'), 'DSV4 SparseAttn');
+assert.ok(dHas('c4', 'name', 'compressor'), 'DSV4 attn compressor');
+assert.ok(dHas('c4', 'name', 'npu_transpose_batchmatmul'), 'DSV4 o_proj grouped BMM');
+assert.ok(dHas('moe', 'name', 'dispatch_ffn_combine'), 'DSV4 MoE fuse');
+assert.ok(dHas('moe_hash', 'name', 'moe_gating_top_k_hash'), 'DSV4 hash MoE');
+assert.ok(dHas('embed', 'name', 'GatherV2'), 'DSV4 Embedding');
+assert.ok(dHas('embed', 'name', 'repeat'), 'DSV4 hc expand');
+assert.ok(dHas('fnorm', 'name', 'hc_head'), 'DSV4 hc_head');
+assert.ok(!dHas('hc_pre', 'name', 'HcPreInvRms'), 'DSV4 不用旧 profiling 名 HcPreInvRms');
+var oaNode = dg.modules.c4.nodes.filter(function (n) { return n.id === 'oa'; })[0];
+assert.ok(oaNode && oaNode.shape.indexOf('[T, n_g,') >= 0, 'DSV4 oa 用分组 [T,n_g,…]');
+assert.ok(!dg.dims.B_bmm, 'DSV4 不再用错误的 B_bmm=1');
+assert.ok(dg.dims.state_dim && dg.dims.state_dim.indexOf('2×coff') >= 0, 'DSV4 dims 含 state_dim');
+assert.ok(dg.dims.g_h && dg.dims.g_h.indexOf('4096') >= 0, 'DSV4 dims 含 g_h');
+innerOps = function (mod, id) {
+  var node = dg.modules[mod].nodes.filter(function (n) { return n.id === id; })[0];
+  assert.ok(node && node.kind === 'fusion' && node.inner, 'DSV4 ' + mod + ' ' + id);
+  var ids = {};
+  var ops = 0;
+  node.inner.nodes.forEach(function (n) {
+    assert.ok(n.file && n.symbol && n.shape != null, id + ' 内部 ' + n.id);
+    ids[n.id] = true;
+    if (n.kind === 'op') ops += 1;
+  });
+  node.inner.edges.forEach(function (e) {
+    assert.ok(ids[e[0]] && ids[e[1]], id + ' 内部边 ' + e.join('->'));
+  });
+  assert.ok(ops >= 2, id + ' 内部至少两个算子');
+};
+innerOps('hc_pre', 'pre');
+innerOps('moe', 'fuse');
+innerOps('li', 'cmp');
+var hcInner = dg.modules.hc_pre.nodes.filter(function (n) { return n.id === 'pre'; })[0].inner;
+assert.ok(hcInner.nodes.some(function (n) { return n.name === 'inv_rms'; }), 'hc_pre 内含 inv_rms');
+assert.ok(hcInner.nodes.some(function (n) { return n.name === 'hc_split_sinkhorn'; }), 'hc_pre 内含 Sinkhorn');
+Object.keys(dg.modules).forEach(function (id) {
+  eachNode(dg.modules[id], function (n) {
+    if (n.kind !== 'weight') return;
+    // Linear 用 [in → out]；RMSNorm γ 等是长度维 [D]
+    assert.ok(n.shape.indexOf('→') >= 0 || /^\[[^\]]+\]$/.test(n.shape), 'DSV4 ' + id + ' ' + n.name);
+  });
+});
+assert.ok(dHas('moe', 'name', 'dispatch_ffn_combine'), 'DSV4 MoE fuse name');
+var fuseNode = dg.modules.moe.nodes.filter(function (n) { return n.id === 'fuse'; })[0];
+assert.ok(fuseNode && fuseNode.shape.indexOf('weight') < 0 && fuseNode.shape.indexOf('scale') < 0 && fuseNode.shape.indexOf('[E_loc, D, 2×I]') >= 0, 'DSV4 fuse schema 去掉 weight/scale 名称');
+assert.ok(dg.shapeTerms && dg.shapeTerms.length > 5, 'DSV4 侧栏用 shapeTerms');
+assert.ok(dg.shapeTerms.some(function (t) { return t.key === 'D' && t.text.indexOf('4096') >= 0; }), 'DSV4 shapeTerms 含 D');
+assert.ok(dg.modules.resid.nodes.some(function (n) { return n.id === 'ninw' && n.shape === '[D]'; }), 'DSV4 RMSNorm γ 为 [D]');
+assert.strictEqual(typeof dg.layout, 'function');
+assert.ok(dg.dims && dg.dims.D && dg.dims.D.indexOf('4096') >= 0, 'DSV4 dims 含 D=4096');
+assert.ok(dg.dims.hc && dg.dims.hc.indexOf('4') >= 0, 'DSV4 dims 含 hc=4');
+assert.ok(dg.dims.q_lora && dg.dims.q_lora.indexOf('1024') >= 0, 'DSV4 dims 含 q_lora');
+assert.ok(dg.dims.topk && dg.dims.topk.indexOf('512') >= 0, 'DSV4 dims 含 topk');
+assert.ok(dg.dims.hc_parts && dg.dims.hc_parts.indexOf('3') >= 0, 'DSV4 dims 含 hc_parts=3');
+assert.ok(dg.dims.kd && dg.dims.kd.indexOf('1') >= 0, 'DSV4 dims 含 kd=1');
+assert.ok(dg.dims.B_npu && dg.dims.B_npu.indexOf('1') >= 0, 'DSV4 dims 含 B_npu=1');
+assert.ok(dg.dims.B_kv && dg.dims.B_kv.indexOf('get_dsv4_block_sizes') >= 0, 'DSV4 B_kv 写明查找表');
+assert.ok(dg.dims.H_kv && dg.dims.H_kv.indexOf('num_key_value_heads') >= 0, 'DSV4 H_kv 写明 config 字段');
+assert.ok(dg.dims.N_blk && dg.dims.N_blk.indexOf('KV cache') >= 0, 'DSV4 N_blk 写明分配来源');
+assert.ok(!graph.dims, 'GLM5 不维护 dims');
+console.log('通过 DSV4 ' + dg.layers.length + ' 层，模块 ' + Object.keys(dg.modules).join(','));
+
+/* —— DeepSeek-V4-Pro —— 与 Flash 共用同一 graph 构造器（AscendDeepseekV4ForCausalLM），
+ * 仅 dims 与 compress_ratios 层配方不同：61 层，首两层 C128、末层 C4。 */
+var dsv4Pro = dsv4Models[1];
+assert.strictEqual(dsv4Pro.id, 'deepseek_v4_pro');
+assert.strictEqual(dsv4Pro.label, 'DeepSeek-V4-Pro');
+assert.strictEqual(dsv4Pro.versions[0].id, '0.30');
+var pg = dsv4Pro.graphs.dsa;
+assert.strictEqual(pg.layers.length, 61);
+assert.strictEqual(pg.layers[0].attn, 'c128');
+assert.strictEqual(pg.layers[0].mlp, 'moe_hash');
+assert.strictEqual(pg.layers[1].attn, 'c128');
+assert.strictEqual(pg.layers[2].attn, 'c4');
+assert.strictEqual(pg.layers[2].mlp, 'moe_hash');
+assert.strictEqual(pg.layers[3].attn, 'c128');
+assert.strictEqual(pg.layers[3].mlp, 'moe');
+assert.strictEqual(pg.layers[58].attn, 'c4');
+assert.strictEqual(pg.layers[59].attn, 'c128');
+assert.strictEqual(pg.layers[60].attn, 'c4');
+assert.strictEqual(pg.layers[60].mlp, 'moe');
+var pSeen = {};
+pg.sections.forEach(function (sec) {
+  for (var i = sec.from; i <= sec.to; i++) {
+    assert.ok(!pSeen[i], 'DSV4-Pro 层重复 ' + i);
+    pSeen[i] = true;
+  }
+});
+assert.strictEqual(Object.keys(pSeen).length, 61);
+assert.strictEqual(pg.sections.length, 3);
+assert.strictEqual(pg.sections[0].attn, 'c128');
+assert.strictEqual(pg.sections[0].from, 0);
+assert.strictEqual(pg.sections[0].to, 1);
+assert.strictEqual(pg.sections[2].from, 3);
+assert.strictEqual(pg.sections[2].to, 60);
+assert.strictEqual(pg.sections[2].attn, 'c4');
+assert.ok(pg.dims.D && pg.dims.D.indexOf('7168') >= 0, 'Pro D=7168');
+assert.ok(pg.dims.E && pg.dims.E.indexOf('384') >= 0, 'Pro E=384');
+assert.ok(pg.dims.I && pg.dims.I.indexOf('3072') >= 0, 'Pro I=3072');
+assert.ok(pg.dims.q_lora && pg.dims.q_lora.indexOf('1536') >= 0, 'Pro q_lora=1536');
+assert.ok(pg.dims.topk && pg.dims.topk.indexOf('1024') >= 0, 'Pro index_topk=1024');
+assert.ok(pg.dims.n_g && pg.dims.n_g.indexOf('16') >= 0, 'Pro o_groups=16');
+assert.strictEqual(typeof pg.layout, 'function', 'Pro 复用同一 layout');
+['hc_pre', 'hc_post', 'swa', 'c4', 'c128', 'li', 'moe_hash', 'moe', 'resid', 'embed', 'fnorm', 'lmhead'].forEach(function (id) {
+  assert.ok(pg.modules[id] && pg.modules[id].nodes.length > 0, 'DSV4-Pro ' + id);
+});
+console.log('通过 DSV4-Pro ' + pg.layers.length + ' 层，模块 ' + Object.keys(pg.modules).join(','));

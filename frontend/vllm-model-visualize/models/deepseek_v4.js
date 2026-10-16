@@ -312,21 +312,36 @@
     }
     return layers;
   }
+  function arithSpan(idxs) {
+    var a = idxs[0] + 1;
+    var step = idxs.length > 1 ? idxs[1] - idxs[0] : 2;
+    return 'L' + a + '+' + step + 'i（i:0-' + (idxs.length - 1) + '）';
+  }
   function buildSections(V) {
     var n = V.numLayers;
     var headR = V.compressRatios[0];
     var headName = headR === 0 ? 'SWA' : headR === 4 ? 'C4' : 'C128';
     var headAttn = headR === 0 ? 'swa' : headR === 4 ? 'c4' : 'c128';
+    var c4 = [];
+    var c128 = [];
+    for (var i = 2; i < n; i++) {
+      if (V.compressRatios[i] === 4) c4.push(i);
+      else if (V.compressRatios[i] === 128) c128.push(i);
+    }
+    var c4Rest = c4.slice(1);
     return [
       { title: headName + ' + MoE', from: 0, to: 1,
         note: (headR === 0 ? 'compress_ratio=0，纯滑动窗口' : 'compress_ratio=128，首两层走 HCA/C128') + '；L1–L' + V.numHashLayers + ' MoE 用 hash 路由',
         attn: headAttn, mlp: 'moe_hash' },
-      { title: 'C4 + MoE', from: 2, to: 2,
-        note: '首个 CSA/C4：Indexer + Compressor；仍是 hash MoE',
+      { title: 'C4 / CSA + hash MoE', from: c4[0], to: c4[0],
+        note: '首个 CSA/C4：Indexer + Compressor；cmp_ratio=4、coff=2。L' + V.numHashLayers + ' 仍走 hash MoE，与后续 C4 不同。',
         attn: 'c4', li: 'all', mlp: 'moe_hash' },
-      { title: 'C4 / C128 + MoE', from: 3, to: n - 1,
-        note: '从 L4 起到末层：偶层 CSA/C4（Indexer），奇层 HCA/C128（仅 compressor）；界面按 C4 画，避免与上一格重复再拆一张末层图',
-        attn: 'c4', li: 'c4', mlp: 'moe' }
+      { title: arithSpan(c128) + ' · C128 / HCA + MoE', from: c128[0], to: c128[c128.length - 1],
+        note: 'compress_ratio=128：无 Indexer；Compressor cmp_ratio=128、coff=1。',
+        attn: 'c128', mlp: 'moe' },
+      { title: arithSpan(c4Rest) + ' · C4 / CSA + MoE', from: c4Rest[0], to: c4Rest[c4Rest.length - 1],
+        note: 'compress_ratio=4：Indexer + Compressor；cmp_ratio=4、coff=2；routed MoE。',
+        attn: 'c4', li: 'all', mlp: 'moe' }
     ];
   }
   var layers = buildLayers(V);

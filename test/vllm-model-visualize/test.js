@@ -177,6 +177,9 @@ assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');
 var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.ok(html.indexOf('models/glm5.js') >= 0);
 assert.ok(html.indexOf('models/deepseek_v4.js') >= 0);
+assert.ok(html.indexOf('models/qwen3_5_397B.js') >= 0);
+assert.ok(html.indexOf('models/qwen3_8_2.4T.js') >= 0);
+assert.ok(html.indexOf('models/qwen3_5_397B.js') < html.indexOf('visualize.js'));
 assert.ok(html.indexOf('visualize.js') >= 0);
 var app = fs.readFileSync(path.join(__dirname, '../../frontend/app.py'), 'utf8');
 assert.ok(app.indexOf('"/vllm-model-visualize"') >= 0);
@@ -346,3 +349,134 @@ assert.strictEqual(typeof pg.layout, 'function', 'Pro 复用同一 layout');
   assert.ok(pg.modules[id] && pg.modules[id].nodes.length > 0, 'DSV4-Pro ' + id);
 });
 console.log('通过 DSV4-Pro ' + pg.layers.length + ' 层，模块 ' + Object.keys(pg.modules).join(','));
+
+function exercise(graph) {
+  graph.sections.forEach(function (sec) {
+    var scene = { nodes: [], edges: [], frames: [], residuals: [], height: 0, width: 0 };
+    var api = {
+      scene: scene,
+      add: function (id, kind, record, mod, x, y, w) {
+        assert.ok(record, (sec.label || sec.title) + ' 缺节点 ' + id);
+        scene.nodes.push({ id: id, x: x, w: w });
+      },
+      link: function (a, b) { scene.edges.push({ a: a, b: b }); },
+      frame: function (ids, title) {
+        assert.ok(title && ids.length, '空框');
+        scene.frames.push({ ids: ids });
+      },
+      residual: function (a, b) { scene.residuals.push({ from: a, to: b }); }
+    };
+    var out = graph.layout(sec, api);
+    assert.strictEqual(out, scene);
+    var ids = {};
+    scene.nodes.forEach(function (n) {
+      assert.ok(!ids[n.id], '重复卡片 ' + n.id);
+      ids[n.id] = true;
+      assert.ok(n.x >= 0 && n.x + n.w <= scene.width, n.id + ' 超出画布 ' + (n.x + n.w) + '/' + scene.width);
+    });
+    scene.edges.forEach(function (e) {
+      assert.ok(ids[e.a] && ids[e.b], e.a + '->' + e.b);
+    });
+    scene.frames.forEach(function (frame) {
+      frame.ids.forEach(function (id) { assert.ok(ids[id], '框外 ' + id); });
+    });
+    scene.residuals.forEach(function (r) {
+      assert.ok(ids[r.from] && ids[r.to], '残差');
+    });
+    assert.ok(scene.height > 400, '层视图高度');
+  });
+}
+
+function checkQwen(model, nLayer, nGdn, nFull, banned) {
+  assert.strictEqual(model.versions.length, 1);
+  assert.strictEqual(model.versions[0].id, '0.30.0rc2');
+  assert.strictEqual(model.versions[0].graph, 'main');
+  var g = model.graphs.main;
+  assert.strictEqual(g.layers.length, nLayer);
+  var gdn = 0;
+  var full = 0;
+  g.layers.forEach(function (layer, i) {
+    var expectFull = i % 4 === 3;
+    assert.strictEqual(layer.attn, expectFull ? 'full' : 'gdn', 'L' + (i + 1));
+    assert.strictEqual(layer.mlp, 'moe');
+    if (expectFull) full += 1;
+    else gdn += 1;
+  });
+  assert.strictEqual(gdn, nGdn);
+  assert.strictEqual(full, nFull);
+  assert.strictEqual(g.sections.length, 2);
+  assert.strictEqual(g.sections[0].attn, 'gdn');
+  assert.strictEqual(g.sections[1].attn, 'full');
+  assert.ok(g.sections[0].label && g.sections[1].label);
+  ['gdn', 'full', 'moe', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
+    var mod = g.modules[id];
+    assert.ok(mod && mod.nodes.length > 0, model.id + ' ' + id);
+    var ids = {};
+    mod.nodes.forEach(function (n) {
+      assert.ok(n.file && n.symbol && n.shape, model.id + ' ' + id + ' ' + n.id);
+      assert.ok(n.kind === 'tensor' || n.kind === 'weight' || n.kind === 'op' || n.kind === 'fusion' || n.kind === 'cache', n.kind);
+      if (n.kind === 'weight') {
+        assert.ok(n.shape.indexOf('→') >= 0, n.name);
+        assert.ok(shapeLines(n.shape, 150).length <= 2, model.id + ' ' + n.name + ' ' + n.shape);
+      }
+      ids[n.id] = true;
+      banned.forEach(function (word) {
+        assert.ok(String(n.name).indexOf(word) < 0, model.id + ' 不该出现 ' + word);
+      });
+      if (n.inner) {
+        n.inner.nodes.forEach(function (inner) {
+          assert.ok(inner.file && inner.symbol && inner.shape, inner.id);
+          if (inner.kind === 'weight') assert.ok(inner.shape.indexOf('→') >= 0, inner.name);
+        });
+      }
+    });
+    mod.edges.forEach(function (e) {
+      assert.ok(ids[e[0]] && ids[e[1]], model.id + ' ' + id + ' ' + e.join('->'));
+    });
+  });
+  assert.strictEqual(g.bookends.head[0].id, 'embed');
+  assert.strictEqual(g.bookends.tail[0].id, 'fnorm');
+  assert.strictEqual(g.bookends.tail[1].id, 'lmhead');
+  assert.strictEqual(typeof g.layout, 'function');
+  exercise(g);
+  return g;
+}
+
+var banned = ['npu_sparse_flash_attention', 'npu_lightning_indexer', 'dispatch_ffn_combine', 'npu_mla_prolog'];
+var q35 = checkQwen(loadModel('models/qwen3_5_397B.js')[0], 60, 45, 15, banned);
+var q38 = checkQwen(loadModel('models/qwen3_8_2.4T.js')[0], 92, 69, 23, banned);
+assert.ok(q35.modules.full.nodes.some(function (n) { return n.name === 'triton_split_qkv_rmsnorm_mrope' && n.kind === 'fusion' && n.inner; }));
+assert.ok(!q38.modules.full.nodes.some(function (n) { return n.name === 'triton_split_qkv_rmsnorm_mrope'; }));
+assert.ok(q38.modules.full.nodes.some(function (n) { return n.name === 'npu_rotary_embedding'; }));
+assert.ok(q38.modules.full.nodes.some(function (n) { return n.name === 'npu_gemma_rms_norm'; }));
+function flat(mods) {
+  var out = [];
+  mods.forEach(function (mod) {
+    mod.nodes.forEach(function (n) {
+      out.push(n);
+      if (n.inner) n.inner.nodes.forEach(function (inner) { out.push(inner); });
+    });
+  });
+  return out;
+}
+[q35, q38].forEach(function (g) {
+  var core = g.modules.gdn.nodes.filter(function (n) { return n.name === 'qwen_gdn_attention_core'; })[0];
+  assert.ok(core && core.kind === 'fusion' && core.inner, g.source);
+  var ids = {};
+  core.inner.nodes.forEach(function (n) { ids[n.id] = true; });
+  core.inner.edges.forEach(function (e) {
+    assert.ok(ids[e[0]] && ids[e[1]], e.join('->'));
+  });
+  var caches = g.modules.gdn.nodes.filter(function (n) { return n.kind === 'cache'; });
+  assert.strictEqual(caches.length, 2);
+  caches.forEach(function (n) { assert.strictEqual(n.name, 'kv cache'); });
+  var kv = g.modules.full.nodes.filter(function (n) { return n.kind === 'cache'; });
+  assert.strictEqual(kv.length, 1);
+  assert.strictEqual(kv[0].name, 'kv cache');
+});
+['causal_conv1d_update', 'recurrent_gated_delta_rule', 'fused_gdn_gating', 'moe_gating_top_k', 'npu_grouped_matmul', 'npu_swiglu', 'npu_fused_infer_attention_score', 'npu_scatter_pa_kv_cache'].forEach(function (name) {
+  assert.ok(flat([q35.modules.gdn, q35.modules.full, q35.modules.moe]).some(function (n) { return n.name === name; }), 'qwen3_5 ' + name);
+  assert.ok(flat([q38.modules.gdn, q38.modules.full, q38.modules.moe]).some(function (n) { return n.name === name; }), 'qwen3_8 ' + name);
+});
+
+console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.layers.length + ' 层');

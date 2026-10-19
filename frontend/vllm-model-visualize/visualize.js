@@ -735,7 +735,7 @@
       paperGraph = null;
     }
     var scene = sceneFor(cur, sec);
-    stage.innerHTML = pipe(cur) + headHtml(sec, cur) + '<div class="paper-wrap"><div id="paper"></div></div>';
+    stage.innerHTML = '<div class="stage-head">' + pipe(cur) + headHtml(sec, cur) + '</div><div class="stage-scroll"><div class="paper-wrap"><div id="paper"></div></div></div>';
     draw(scene);
     paintSide(cur);
   }

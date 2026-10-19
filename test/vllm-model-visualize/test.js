@@ -480,3 +480,92 @@ function flat(mods) {
 });
 
 console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.layers.length + ' 层');
+
+// Qwen3.5/3.6-35B-A3B：两代同构的 MoE 35B，隐藏维 2048，256 专家选 8。
+(function () {
+  assert.ok(html.indexOf('models/qwen3_x_35b.js') >= 0, 'index.html 挂载 qwen3_x_35b.js');
+  assert.ok(html.indexOf('models/qwen3_x_35b.js') < html.indexOf('visualize.js'));
+  var model = loadModel('models/qwen3_x_35b.js')[0];
+  assert.strictEqual(model.id, 'qwen3_x_35b');
+  assert.strictEqual(model.label, 'Qwen3.5/3.6-35B-A3B');
+  assert.strictEqual(model.versions.length, 1);
+  assert.strictEqual(model.versions[0].id, '0.30.0rc2');
+  assert.strictEqual(model.versions[0].graph, 'main');
+  var g = checkQwen(model, 40, 30, 10, banned);
+  assert.ok(g.modules.full.nodes.some(function (n) { return n.name === 'triton_split_qkv_rmsnorm_mrope' && n.kind === 'fusion' && n.inner; }));
+  console.log('通过 Qwen3.5/3.6-35B-A3B ' + g.layers.length + ' 层');
+})();
+
+// Qwen3.5/3.6/3.8-27B：三代同构的 dense 27B，和 397B 同家族但 FFN 不稀疏。
+(function () {
+  assert.ok(html.indexOf('models/qwen3_x_27B.js') >= 0, 'index.html 挂载 qwen3_x_27B.js');
+  assert.ok(html.indexOf('models/qwen3_x_27B.js') < html.indexOf('visualize.js'));
+  var model = loadModel('models/qwen3_x_27B.js')[0];
+  assert.strictEqual(model.id, 'qwen3_x_27B');
+  assert.strictEqual(model.label, 'Qwen3.5/3.6/3.8-27B');
+  assert.strictEqual(model.versions.length, 1);
+  assert.strictEqual(model.versions[0].id, '0.30.0rc2');
+  assert.strictEqual(model.versions[0].graph, 'main');
+  var g = model.graphs.main;
+  assert.strictEqual(g.layers.length, 64);
+  var gdn = 0;
+  var full = 0;
+  g.layers.forEach(function (layer, i) {
+    var expectFull = i % 4 === 3;
+    assert.strictEqual(layer.attn, expectFull ? 'full' : 'gdn', 'L' + (i + 1));
+    assert.strictEqual(layer.mlp, 'mlp', 'L' + (i + 1) + ' dense FFN');
+    if (expectFull) full += 1;
+    else gdn += 1;
+  });
+  assert.strictEqual(gdn, 48);
+  assert.strictEqual(full, 16);
+  assert.strictEqual(g.sections.length, 2);
+  assert.strictEqual(g.sections[0].attn, 'gdn');
+  assert.strictEqual(g.sections[1].attn, 'full');
+  assert.strictEqual(g.sections[0].label, 'GDN · 48 层');
+  assert.strictEqual(g.sections[1].label, 'Full · 16 层');
+  ['gdn', 'full', 'mlp', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
+    var mod = g.modules[id];
+    assert.ok(mod && mod.nodes.length > 0, model.id + ' ' + id);
+    var ids = {};
+    mod.nodes.forEach(function (n) {
+      assert.ok(n.file && n.symbol && n.shape, model.id + ' ' + id + ' ' + n.id);
+      assert.ok(n.kind === 'tensor' || n.kind === 'weight' || n.kind === 'op' || n.kind === 'fusion' || n.kind === 'cache', n.kind);
+      if (n.kind === 'weight') {
+        assert.ok(n.shape.indexOf('→') >= 0, n.name);
+        assert.ok(shapeLines(n.shape, 150).length <= 2, model.id + ' ' + n.name + ' ' + n.shape);
+      }
+      ids[n.id] = true;
+      banned.forEach(function (word) {
+        assert.ok(String(n.name).indexOf(word) < 0, model.id + ' 不该出现 ' + word);
+      });
+      if (n.inner) {
+        n.inner.nodes.forEach(function (inner) {
+          assert.ok(inner.file && inner.symbol && inner.shape, inner.id);
+          if (inner.kind === 'weight') assert.ok(inner.shape.indexOf('→') >= 0, inner.name);
+        });
+      }
+    });
+    mod.edges.forEach(function (e) {
+      assert.ok(ids[e[0]] && ids[e[1]], model.id + ' ' + id + ' ' + e.join('->'));
+    });
+  });
+  assert.strictEqual(g.bookends.head[0].id, 'embed');
+  assert.strictEqual(g.bookends.tail[0].id, 'fnorm');
+  assert.strictEqual(g.bookends.tail[1].id, 'lmhead');
+  assert.strictEqual(typeof g.layout, 'function');
+  exercise(g);
+  assert.ok(g.modules.full.nodes.some(function (n) { return n.name === 'triton_split_qkv_rmsnorm_mrope' && n.kind === 'fusion' && n.inner; }));
+  var core = g.modules.gdn.nodes.filter(function (n) { return n.name === 'qwen_gdn_attention_core'; })[0];
+  assert.ok(core && core.kind === 'fusion' && core.inner, g.source);
+  var coreIds = {};
+  core.inner.nodes.forEach(function (n) { coreIds[n.id] = true; });
+  core.inner.edges.forEach(function (e) {
+    assert.ok(coreIds[e[0]] && coreIds[e[1]], e.join('->'));
+  });
+  var caches = g.modules.gdn.nodes.filter(function (n) { return n.kind === 'cache'; });
+  assert.strictEqual(caches.length, 2);
+  var kv = g.modules.full.nodes.filter(function (n) { return n.kind === 'cache'; });
+  assert.strictEqual(kv.length, 1);
+  console.log('通过 Qwen3.5/3.6/3.8-27B 检查（64 层，48 GDN + 16 Full，dense FFN）');
+})();

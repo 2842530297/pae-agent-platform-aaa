@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,8 +16,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gradio as gr
+import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
@@ -41,6 +43,42 @@ GUIDE = FRONT / "guide"
 AGENT = FRONT / "agent"
 QUERY = FRONT / "query"
 SKILLS = ROOT / "skills"
+
+# Morning snapshot published by hucheng-star/vllm-ascend-monitor.
+# The Windows task pushes data/state.json at 07:00 Shanghai; this process
+# caches the body so each page view does not hit GitHub.
+_SNAPSHOT_URL = (
+    "https://raw.githubusercontent.com/hucheng-star/vllm-ascend-monitor/main/data/state.json"
+)
+_SNAPSHOT_TTL_S = 600
+_SNAPSHOT_MIN_REFRESH_S = 30
+_snapshot_cache: dict[str, object] = {"at": 0.0, "body": b""}
+
+
+async def _community_daily_snapshot(refresh: bool) -> Response:
+    now = time.monotonic()
+    cached = _snapshot_cache["body"]
+    age = now - float(_snapshot_cache["at"])
+    if isinstance(cached, bytes) and cached and age < (_SNAPSHOT_MIN_REFRESH_S if refresh else _SNAPSHOT_TTL_S):
+        return Response(content=cached, media_type="application/json", headers={"Cache-Control": "no-store"})
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=True) as client:
+            resp = await client.get(_SNAPSHOT_URL, headers={"User-Agent": "pae-community-daily", "Accept": "application/json"})
+            resp.raise_for_status()
+    except httpx.HTTPError:
+        if isinstance(cached, bytes) and cached:
+            return Response(content=cached, media_type="application/json", headers={"Cache-Control": "no-store"})
+        return Response(
+            content=b'{"error":"snapshot unavailable"}',
+            status_code=502,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+    body = resp.content
+    _snapshot_cache["at"] = now
+    _snapshot_cache["body"] = body
+    return Response(content=body, media_type="application/json", headers={"Cache-Control": "no-store"})
+
 
 # Cached iframe src from older shells.
 _LEGACY_PREFIX = (
@@ -259,6 +297,10 @@ def create_app() -> FastAPI:
     @app.get("/health")
     def health():
         return {"ok": True, "service": "pae-frontend"}
+
+    @app.get("/api/v1/community-daily/snapshot")
+    async def community_daily_snapshot(refresh: int = 0):
+        return await _community_daily_snapshot(bool(refresh))
 
     @app.middleware("http")
     async def legacy_static(request: Request, call_next):

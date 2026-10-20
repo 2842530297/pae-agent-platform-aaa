@@ -584,8 +584,9 @@ html.pae-theme-dark .home-mount-row.is-on { background:rgba(77,163,255,.08); }
 .home-dz .dzClear:hover { border-color:var(--bad); color:var(--bad); }
 #homeMountSched { margin-top:0; }
 .home-grid {
-  display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));
-  gap:16px; padding:22px 36px 36px; max-width:none;
+  display:grid; grid-template-columns:repeat(auto-fill, 260px);
+  justify-content:start; gap:16px; padding:22px 36px 36px;
+  max-width:calc(36px * 2 + 260px * 4 + 16px * 3);
 }
 .home-card,
 button.home-card {

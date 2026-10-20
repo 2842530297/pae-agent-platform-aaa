@@ -183,6 +183,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/kv-calculator/` | 显存计算 |
 | `/vllm-scheduler/` | 调度仿真 |
 | `/host-analysis/` | Host 线程分析 |
+| `/community-daily/` | 社区日报。页面读 `/api/v1/community-daily/snapshot`，该接口转发监控仓库每天 07:00 推送的 `state.json` |
 | `/guide/` | 使用说明 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
 | `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
@@ -196,6 +197,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/api/v1/stats/pageview` | 同源上报打开次数（POST） |
 | `/api/v1/feedback` | 同源意见收集展示页（GET）与提交（POST） |
 | `/api/v1/feedback/summary` | 意见列表 JSON |
+| `/api/v1/community-daily/snapshot` | 社区日报快照。前端代拉 `hucheng-star/vllm-ascend-monitor` 的 `data/state.json`，进程内缓存 10 分钟 |
 | `/health` | 前端存活 |
 
 ## 静态资源怎么缓存

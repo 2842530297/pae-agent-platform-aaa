@@ -198,8 +198,11 @@ def main() -> None:
             client.get("/community-daily/"),
             "/community-daily/",
             "社区日报",
-            "daily.css",
-            "内容还没有接入",
+            "styles.css",
+            "features.js",
+            "app.js",
+            "/api/v1/community-daily/snapshot",
+            "vLLM-Ascend 社区洞察看板",
         )
         _ok(
             client.get("/community-daily/?embed=1&theme=light"),

@@ -8,6 +8,7 @@
     'vllm-scheduler': { title: '调度仿真' },
     'host-analysis': { title: 'Host分析' },
     'vllm-model-visualize': { title: '模型结构分析' },
+    'community-daily': { title: '社区日报' },
     guide: { title: '使用说明' }
   };
   var KV_LOCAL = '/kv-calculator/';
@@ -15,8 +16,9 @@
   var HOST_LOCAL = '/host-analysis/';
   var GUIDE_LOCAL = '/guide/';
   var MODEL_LOCAL = '/vllm-model-visualize/';
+  var DAILY_LOCAL = '/community-daily/';
   var current = 'home';
-  var loaded = { workload: false, kv: false, scheduler: false, host: false, guide: false, model: false };
+  var loaded = { workload: false, kv: false, scheduler: false, host: false, guide: false, model: false, daily: false };
   var profilingCtx = null;
 
   var KEY = 'paeSid';
@@ -189,7 +191,7 @@
     if (document.body) document.body.classList.toggle('dark', dark);
     try { localStorage.setItem('paeTheme', dark ? 'dark' : 'light'); } catch (e) {}
     try {
-      ['frame-workload', 'frame-kv', 'frame-scheduler', 'frame-host', 'frame-guide', 'frame-model'].forEach(function (id) {
+      ['frame-workload', 'frame-kv', 'frame-scheduler', 'frame-host', 'frame-guide', 'frame-model', 'frame-daily'].forEach(function (id) {
         var frame = document.getElementById(id);
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: dark ? 'dark' : 'light' }, window.location.origin);
@@ -234,7 +236,7 @@
   }
 
   function markNav(page) {
-    ['home', 'workload-analysis', 'kv-calculator', 'vllm-scheduler', 'host-analysis', 'vllm-model-visualize', 'guide'].forEach(function (id) {
+    ['home', 'workload-analysis', 'kv-calculator', 'vllm-scheduler', 'host-analysis', 'vllm-model-visualize', 'community-daily', 'guide'].forEach(function (id) {
       var el = document.getElementById('nav-' + id);
       if (el) el.classList.toggle('is-active', id === page);
     });
@@ -409,6 +411,24 @@
     } catch (e) {}
   }
 
+  function ensureDaily() {
+    var frame = document.getElementById('frame-daily');
+    if (!frame) return;
+    if (!loaded.daily) {
+      frame.addEventListener('load', function () {
+        try {
+          frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+        } catch (e) {}
+      });
+      frame.src = DAILY_LOCAL + '?embed=1&theme=' + currentTheme();
+      loaded.daily = true;
+      return;
+    }
+    try {
+      frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
+    } catch (e) {}
+  }
+
   function ensureGuide() {
     var frame = document.getElementById('frame-guide');
     if (!frame) return;
@@ -439,6 +459,7 @@
     if (page === 'host-analysis') ensureHost();
     if (page === 'guide') ensureGuide();
     if (page === 'vllm-model-visualize') ensureModel();
+    if (page === 'community-daily') ensureDaily();
     if (location.hash.replace(/^#/, '') !== page) {
       history.replaceState(null, '', '#' + page);
     }

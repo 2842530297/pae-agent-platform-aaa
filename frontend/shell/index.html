@@ -45,6 +45,7 @@
   <a class="nav-btn" id="nav-vllm-scheduler" href="#vllm-scheduler" data-page="vllm-scheduler">调度仿真</a>
   <a class="nav-btn" id="nav-host-analysis" href="#host-analysis" data-page="host-analysis">Host分析</a>
   <a class="nav-btn" id="nav-vllm-model-visualize" href="#vllm-model-visualize" data-page="vllm-model-visualize">模型结构分析</a>
+  <a class="nav-btn" id="nav-community-daily" href="#community-daily" data-page="community-daily">社区日报</a>
   <a class="nav-btn" id="nav-guide" href="#guide" data-page="guide">使用说明</a>
   <p class="nav-note">Profiling / 显存 / 调度 / Host 都在浏览器本地解析，不上传原始文件。右侧助手跨页面常驻。</p>
 </aside>
@@ -201,6 +202,15 @@
           <p>按模型和 vllm-ascend 版本查看算子路径。当前是 GLM5.2 / GLM5.3。</p>
           <p class="home-open">打开</p>
         </button>
+        <button type="button" class="home-card" data-page="community-daily">
+          <div class="home-card-top">
+            <span class="home-icon daily">日报</span>
+            <span class="home-badge">新页面</span>
+          </div>
+          <div class="home-name">社区日报</div>
+          <p>打开社区日报。内容放在这个页面里，随后接入。</p>
+          <p class="home-open">打开</p>
+        </button>
         <button type="button" class="home-card" data-page="host-analysis">
           <div class="home-card-top">
             <span class="home-icon host">Host</span>
@@ -223,6 +233,9 @@
     </section>
     <section id="view-vllm-model-visualize" class="view" data-page="vllm-model-visualize" hidden>
       <iframe id="frame-model" title="模型结构分析" src="about:blank"></iframe>
+    </section>
+    <section id="view-community-daily" class="view" data-page="community-daily" hidden>
+      <iframe id="frame-daily" title="社区日报" src="about:blank"></iframe>
     </section>
     <section id="view-host-analysis" class="view" data-page="host-analysis" hidden>
       <iframe id="frame-host" title="Host分析" src="about:blank"></iframe>

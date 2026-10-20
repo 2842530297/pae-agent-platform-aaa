@@ -35,6 +35,7 @@ _HTML_PREFIXES = (
     "/vllm-scheduler",
     "/host-analysis",
     "/vllm-model-visualize",
+    "/community-daily",
     "/guide",
     "/shell",
 )

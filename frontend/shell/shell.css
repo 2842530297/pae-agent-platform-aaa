@@ -22,6 +22,7 @@ html.pae-theme-light {
   --home-icon-sched-bg:#fef3c7; --home-icon-sched-fg:#b45309;
   --home-icon-host-bg:#ede9fe; --home-icon-host-fg:#6d28d9;
   --home-icon-path-bg:#cffafe; --home-icon-path-fg:#0e7490;
+  --home-icon-daily-bg:#ffe4e6; --home-icon-daily-fg:#be123c;
   --md-heading:#0f172a; --md-strong:#0f172a; --md-em:#475569;
   --md-th-fg:#475569; --md-pre-fg:#1e293b; --md-code-fg:#1d4ed8;
   --err-fg:#dc2626;
@@ -53,6 +54,7 @@ html.pae-theme-dark {
   --home-icon-sched-bg:#3a2a10; --home-icon-sched-fg:#fbbf24;
   --home-icon-host-bg:#24183a; --home-icon-host-fg:#c4b5fd;
   --home-icon-path-bg:#12343a; --home-icon-path-fg:#67e8f9;
+  --home-icon-daily-bg:#3a1820; --home-icon-daily-fg:#fda4af;
   --md-heading:#eef4fb; --md-strong:#eef4fb; --md-em:#c5d6e8;
   --md-th-fg:#c5d6e8; --md-pre-fg:#dce8f4; --md-code-fg:#b8d4ff;
   --err-fg:#ff9ba0;
@@ -619,6 +621,7 @@ button.home-card:hover {
 .home-icon.sched { background:var(--home-icon-sched-bg); color:var(--home-icon-sched-fg); }
 .home-icon.host { background:var(--home-icon-host-bg); color:var(--home-icon-host-fg); }
 .home-icon.path { background:var(--home-icon-path-bg); color:var(--home-icon-path-fg); }
+.home-icon.daily { background:var(--home-icon-daily-bg); color:var(--home-icon-daily-fg); }
 .home-badge {
   flex:0 0 auto; margin:0; font-size:11px; color:var(--fg3); font-weight:600; line-height:1;
 }
@@ -942,6 +945,9 @@ html.nav-collapsed #pae-html > #pae-shell {
 }
 .gradio-container .prose #pae-html #pae-shell .home-icon.path {
   color:var(--home-icon-path-fg) !important; background:var(--home-icon-path-bg) !important;
+}
+.gradio-container .prose #pae-html #pae-shell .home-icon.daily {
+  color:var(--home-icon-daily-fg) !important; background:var(--home-icon-daily-bg) !important;
 }
 .gradio-container .prose #pae-html #pae-shell .home-badge {
   color:var(--fg3) !important; margin:0 !important;

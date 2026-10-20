@@ -27,7 +27,7 @@ def main() -> None:
 
         home = client.get("/")
         # Gradio 把壳 HTML JSON 转义进页面，href 实际是 href=\"#…\"
-        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis", "nav-vllm-scheduler", "#vllm-scheduler", "nav-host-analysis", "#host-analysis", "nav-guide", "#guide", "使用说明")
+        _ok(home, "/", "pae-shell", "nav-workload-analysis", "#workload-analysis", "nav-vllm-scheduler", "#vllm-scheduler", "nav-host-analysis", "#host-analysis", "nav-community-daily", "#community-daily", "社区日报", "nav-guide", "#guide", "使用说明")
         assert "nav-profiling-ai" not in home.text
 
         _ok(
@@ -44,6 +44,9 @@ def main() -> None:
             "/host-analysis/",
             "frame-guide",
             "/guide/",
+            "frame-daily",
+            "/community-daily/",
+            "'community-daily': { title: '社区日报' }",
             "guide: { title: '使用说明' }",
             ".home-guide-link a",
             "pae-query",
@@ -190,6 +193,20 @@ def main() -> None:
         )
         guide_css = client.get("/guide/guide.css")
         _ok(guide_css, "/guide/guide.css", ".flow", ".step.is-missing")
+
+        _ok(
+            client.get("/community-daily/"),
+            "/community-daily/",
+            "社区日报",
+            "daily.css",
+            "内容还没有接入",
+        )
+        _ok(
+            client.get("/community-daily/?embed=1&theme=light"),
+            "/community-daily/?embed=1",
+            "pae-embed",
+            "社区日报",
+        )
 
         _ok(
             client.get("/host-analysis/"),

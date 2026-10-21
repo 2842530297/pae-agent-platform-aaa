@@ -9,7 +9,7 @@
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
-后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 今日访客（按浏览器会话去重，同会话刷新不加）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`；backend `:8000` 同样可用）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
+后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 本月 / 今日访客（按浏览器会话去重，同会话刷新不加；已有计数并入当前数据里的一个月，之后按自然月留在访问量文件中）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`；backend `:8000` 同样可用）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
 
 ## 启动
 

@@ -52,15 +52,23 @@ def main():
         empty = summary.json()
         assert empty["pv"] == 0 and empty["today_pv"] == 0, empty
         assert empty.get("uv") == 0 and empty.get("today_uv") == 0, empty
+        assert empty.get("month_pv") == 0 and empty.get("month_uv") == 0, empty
+        assert empty.get("month") == datetime.now(_TZ).strftime("%Y-%m"), empty
+        assert isinstance(empty.get("months"), list) and empty["months"], empty
+        assert empty["months"][0]["month"] == empty["month"], empty
+        assert empty["months"][0]["pv"] == 0 and empty["months"][0]["uv"] == 0, empty
         assert "today_date" in empty and "updated_at" in empty
-        assert isinstance(empty.get("pages"), list) and len(empty["pages"]) == 4, empty
+        assert isinstance(empty.get("pages"), list) and len(empty["pages"]) == 5, empty
         assert empty["pages"][0]["id"] == "home" and empty["pages"][0]["pv"] == 0
+        assert empty["pages"][0]["month_pv"] == 0 and empty["pages"][0]["month_uv"] == 0, empty
 
         dash = client.get("/api/v1/stats")
         assert dash.status_code == 200, dash.text
         assert "text/html" in (dash.headers.get("content-type") or "")
         assert "AI可视化负载分析平台 · 访问量" in dash.text
         assert "累计访客" in dash.text
+        assert "本月访客" in dash.text
+        assert "每月" in dash.text
         assert "AI负载分析" in dash.text
 
         assert client.post("/api/v1/stats/pageview").status_code == 401
@@ -69,6 +77,7 @@ def main():
         body = one.json()
         assert body["pv"] == 1 and body["today_pv"] == 1, body
         assert body["uv"] == 1 and body["today_uv"] == 1, body
+        assert body["month_pv"] == 1 and body["month_uv"] == 1, body
 
         time.sleep(1.05)
         # 同会话再次打开：打开次数 +1，访客不去重加一
@@ -77,12 +86,14 @@ def main():
         body = one_again.json()
         assert body["pv"] == 2 and body["today_pv"] == 2, body
         assert body["uv"] == 1 and body["today_uv"] == 1, body
+        assert body["month_pv"] == 2 and body["month_uv"] == 1, body
 
         two = client.post("/api/v1/stats/pageview", headers=S2)
         assert two.status_code == 200, two.text
         body = two.json()
         assert body["pv"] == 3 and body["today_pv"] == 3, body
         assert body["uv"] == 2 and body["today_uv"] == 2, body
+        assert body["month_pv"] == 3 and body["month_uv"] == 2, body
 
         page = client.post(
             "/api/v1/stats/pageview",
@@ -95,6 +106,8 @@ def main():
         assert body["uv"] == 2, body
         pages = {p["id"]: p for p in body["pages"]}
         assert pages["kv-calculator"]["pv"] == 1 and pages["kv-calculator"]["uv"] == 1, body
+        assert pages["kv-calculator"]["month_pv"] == 1 and pages["kv-calculator"]["month_uv"] == 1, body
+        assert body["month_pv"] == 3, body  # 功能页不计整站本月打开
 
         time.sleep(1.05)
         page_again = client.post(
@@ -105,6 +118,7 @@ def main():
         body = page_again.json()
         pages = {p["id"]: p for p in body["pages"]}
         assert pages["kv-calculator"]["pv"] == 2 and pages["kv-calculator"]["uv"] == 1, body
+        assert pages["kv-calculator"]["month_pv"] == 2 and pages["kv-calculator"]["month_uv"] == 1, body
 
         bad_page = client.post(
             "/api/v1/stats/pageview",
@@ -145,6 +159,103 @@ def main():
         assert pages["home"]["pv"] == 4 and pages["home"]["today_pv"] == 0, body
         assert pages["home"]["today_uv"] == 0, body
         assert pages["kv-calculator"]["pv"] == 2 and pages["kv-calculator"]["today_pv"] == 0, body
+        stored_months = {m["month"]: m for m in body["months"]}
+        if yesterday[:7] == body["month"]:
+            assert body["month_pv"] == 11 and body["month_uv"] == 6, body
+            assert pages["home"]["month_pv"] == 4, body
+            assert stored_months[body["month"]]["pv"] == 11, body
+        else:
+            assert body["month_pv"] == 1 and body["month_uv"] == 1, body
+            old = stored_months[yesterday[:7]]
+            assert old["pv"] == 10 and old["uv"] == 5, old
+            old_pages = {p["id"]: p for p in old["pages"]}
+            assert old_pages["home"]["pv"] == 4 and old_pages["home"]["uv"] == 2, old
+            assert pages["home"]["month_pv"] == 0, body
+
+        # 没有月份字段的旧数据整段算作一个月，并写回文件。
+        legacy_day = datetime.now(_TZ).date().isoformat()
+        _STATS.write_text(
+            json.dumps({
+                "pv": 7,
+                "today_pv": 2,
+                "uv": 3,
+                "today_uv": 1,
+                "today_date": legacy_day,
+                "updated_at": "legacy",
+                "site_sids": ["a" * 32],
+                "today_site_sids": ["a" * 32],
+                "pages": {
+                    "home": {"pv": 5, "today_pv": 2, "uv": 2, "today_uv": 1, "sids": ["a" * 32], "today_sids": ["a" * 32]},
+                },
+            }),
+            encoding="utf-8",
+        )
+        legacy = client.get("/api/v1/stats/summary")
+        assert legacy.status_code == 200, legacy.text
+        body = legacy.json()
+        assert body["pv"] == 7 and body["uv"] == 3, body
+        assert body["month"] == legacy_day[:7], body
+        assert body["month_pv"] == 7 and body["month_uv"] == 3, body
+        pages = {p["id"]: p for p in body["pages"]}
+        assert pages["home"]["month_pv"] == 5 and pages["home"]["month_uv"] == 2, body
+        on_disk = json.loads(_STATS.read_text(encoding="utf-8"))
+        assert on_disk["month"] == legacy_day[:7], on_disk
+        assert on_disk["months"][legacy_day[:7]]["pv"] == 7, on_disk["months"]
+        assert on_disk["months"][legacy_day[:7]]["uv"] == 3, on_disk["months"]
+        assert "sids" not in on_disk["months"][legacy_day[:7]], on_disk["months"]
+
+        # 已有月份跨月后保留，新月份从这次访问开始计。
+        prev_day = datetime.now(_TZ).date().replace(day=1) - timedelta(days=1)
+        prev_month = prev_day.strftime("%Y-%m")
+        _STATS.write_text(
+            json.dumps({
+                "pv": 8,
+                "today_pv": 2,
+                "uv": 3,
+                "today_uv": 1,
+                "today_date": prev_day.isoformat(),
+                "month": prev_month,
+                "month_pv": 8,
+                "month_uv": 3,
+                "updated_at": "old-month",
+                "site_sids": ["a" * 32, "b" * 32],
+                "today_site_sids": ["a" * 32],
+                "month_site_sids": ["a" * 32, "b" * 32],
+                "months": {
+                    prev_month: {
+                        "pv": 8,
+                        "uv": 3,
+                        "pages": {"home": {"pv": 4, "uv": 2}},
+                    },
+                },
+                "pages": {
+                    "home": {
+                        "pv": 4, "today_pv": 1, "month_pv": 4,
+                        "uv": 2, "today_uv": 1, "month_uv": 2,
+                        "sids": ["a" * 32], "today_sids": ["a" * 32], "month_sids": ["a" * 32],
+                    },
+                },
+            }),
+            encoding="utf-8",
+        )
+        rolled_month = client.post("/api/v1/stats/pageview", headers={"X-PAE-Session": "e" * 32})
+        assert rolled_month.status_code == 200, rolled_month.text
+        body = rolled_month.json()
+        cur_month = datetime.now(_TZ).strftime("%Y-%m")
+        assert body["month"] == cur_month, body
+        assert body["pv"] == 9 and body["uv"] == 4, body
+        assert body["today_pv"] == 1 and body["today_uv"] == 1, body
+        assert body["month_pv"] == 1 and body["month_uv"] == 1, body
+        stored_months = {m["month"]: m for m in body["months"]}
+        assert stored_months[prev_month]["pv"] == 8 and stored_months[prev_month]["uv"] == 3, stored_months
+        assert stored_months[cur_month]["pv"] == 1 and stored_months[cur_month]["uv"] == 1, stored_months
+        old_pages = {p["id"]: p for p in stored_months[prev_month]["pages"]}
+        assert old_pages["home"]["pv"] == 4 and old_pages["home"]["uv"] == 2, old_pages
+        pages = {p["id"]: p for p in body["pages"]}
+        assert pages["home"]["pv"] == 4 and pages["home"]["month_pv"] == 0, body
+        on_disk = json.loads(_STATS.read_text(encoding="utf-8"))
+        assert on_disk["months"][prev_month]["pv"] == 8, on_disk["months"]
+        assert on_disk["months"][cur_month]["pv"] == 1, on_disk["months"]
 
         fb_empty = client.get("/api/v1/feedback/summary")
         assert fb_empty.status_code == 200, fb_empty.text

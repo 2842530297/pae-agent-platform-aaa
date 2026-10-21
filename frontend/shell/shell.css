@@ -210,7 +210,7 @@ html.chat-collapsed #btnChatToggle {
 .home-visit-stats {
   margin:0; max-width:none; font-size:11px; line-height:1.4;
   color:var(--fg3); letter-spacing:.04em; font-variant-numeric:tabular-nums;
-  white-space:nowrap; flex-shrink:0;
+  white-space:normal; text-align:right; flex-shrink:1;
 }
 .home-visit-stats b { font-weight:600; color:var(--fg2); }
 .home-groups {

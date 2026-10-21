@@ -1,4 +1,8 @@
-"""整站 + 功能页访问：PV（每次打开）与 UV（会话去重），JSON 落盘；/stats 为运维展示页。"""
+"""整站 + 功能页访问：PV（每次打开）与 UV（会话去重），JSON 落盘；/stats 为运维展示页。
+
+累计、本月、今日都记账。没有月份字段的旧数据整段算作一个自然月；
+之后每个自然月的计数写入 months，跨月后旧月份留在文件里。
+"""
 from __future__ import annotations
 
 import json
@@ -25,6 +29,7 @@ _LAST_HIT: dict[str, float] = {}
 _RATE_SEC = 1.0
 _ROOT = Path(__file__).resolve().parent.parent
 _SID_RE = re.compile(r"^[a-f0-9]{32}$")
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
 PAGE_META: dict[str, str] = {
     "home": "工作台",
@@ -43,6 +48,20 @@ def _today() -> str:
     return _now().date().isoformat()
 
 
+def _this_month() -> str:
+    return _now().strftime("%Y-%m")
+
+
+def _month_of(day: str) -> str:
+    if isinstance(day, str) and len(day) >= 7 and _MONTH_RE.fullmatch(day[:7]):
+        return day[:7]
+    return _this_month()
+
+
+def _valid_month(value: object) -> bool:
+    return isinstance(value, str) and bool(_MONTH_RE.fullmatch(value))
+
+
 def stats_path() -> Path:
     raw = (os.environ.get("PAE_STATS_PATH") or "").strip()
     return Path(raw) if raw else _ROOT / "data" / "pageviews.json"
@@ -52,10 +71,13 @@ def _empty_page() -> dict:
     return {
         "pv": 0,
         "today_pv": 0,
+        "month_pv": 0,
         "uv": 0,
         "today_uv": 0,
+        "month_uv": 0,
         "sids": [],
         "today_sids": [],
+        "month_sids": [],
     }
 
 
@@ -67,9 +89,14 @@ def _empty(today: str | None = None) -> dict:
         "uv": 0,
         "today_uv": 0,
         "today_date": day,
+        "month": _month_of(day),
+        "month_pv": 0,
+        "month_uv": 0,
         "updated_at": _now().isoformat(),
         "site_sids": [],
         "today_site_sids": [],
+        "month_site_sids": [],
+        "months": {},
         "pages": {pid: _empty_page() for pid in PAGE_META},
     }
 
@@ -97,58 +124,182 @@ def _norm_sids(raw: object) -> list[str]:
     return out
 
 
-def _normalize_pages(raw_pages: object, today: str, file_day: str) -> dict[str, dict]:
-    src = raw_pages if isinstance(raw_pages, dict) else {}
-    rolled = file_day != today
+def _page_counts(item: dict, *, legacy: bool, rolled_day: bool) -> dict:
+    sids = _norm_sids(item.get("sids"))
+    today_sids = [] if rolled_day else _norm_sids(item.get("today_sids"))
+    pv = _norm_int(item.get("pv"))
+    today_pv = 0 if rolled_day else _norm_int(item.get("today_pv"))
+    uv = _norm_int(item.get("uv"))
+    if uv < len(sids):
+        uv = len(sids)
+    today_uv = 0 if rolled_day else _norm_int(item.get("today_uv"))
+    if not rolled_day and today_uv < len(today_sids):
+        today_uv = len(today_sids)
+    if legacy:
+        month_sids = list(sids)
+        month_pv = pv
+        month_uv = uv
+    else:
+        month_sids = _norm_sids(item.get("month_sids"))
+        month_pv = _norm_int(item.get("month_pv"))
+        month_uv = _norm_int(item.get("month_uv"))
+        if month_uv < len(month_sids):
+            month_uv = len(month_sids)
+    return {
+        "pv": pv,
+        "today_pv": today_pv,
+        "month_pv": month_pv,
+        "uv": uv,
+        "today_uv": today_uv,
+        "month_uv": month_uv,
+        "sids": sids,
+        "today_sids": today_sids,
+        "month_sids": month_sids,
+    }
+
+
+def _normalize_stored_months(raw: object) -> dict[str, dict]:
+    src = raw if isinstance(raw, dict) else {}
     out: dict[str, dict] = {}
-    for pid in PAGE_META:
-        item = src.get(pid)
-        if not isinstance(item, dict):
-            item = {}
-        sids = _norm_sids(item.get("sids"))
-        today_sids = [] if rolled else _norm_sids(item.get("today_sids"))
-        uv = _norm_int(item.get("uv"))
-        if uv < len(sids):
-            uv = len(sids)
-        today_uv = 0 if rolled else _norm_int(item.get("today_uv"))
-        if not rolled and today_uv < len(today_sids):
-            today_uv = len(today_sids)
-        out[pid] = {
+    for key, item in src.items():
+        if not _valid_month(key) or not isinstance(item, dict):
+            continue
+        raw_pages = item.get("pages") if isinstance(item.get("pages"), dict) else {}
+        pages: dict[str, dict] = {}
+        for pid in PAGE_META:
+            page = raw_pages.get(pid) if isinstance(raw_pages.get(pid), dict) else {}
+            pages[pid] = {"pv": _norm_int(page.get("pv")), "uv": _norm_int(page.get("uv"))}
+        out[str(key)] = {
             "pv": _norm_int(item.get("pv")),
-            "today_pv": 0 if rolled else _norm_int(item.get("today_pv")),
-            "uv": uv,
-            "today_uv": today_uv,
-            "sids": sids,
-            "today_sids": today_sids,
+            "uv": _norm_int(item.get("uv")),
+            "pages": pages,
         }
     return out
 
 
-def _normalize(raw: object, today: str) -> dict:
+def _open_month_snapshot(data: dict) -> dict:
+    src = data.get("pages") if isinstance(data.get("pages"), dict) else {}
+    pages: dict[str, dict] = {}
+    for pid in PAGE_META:
+        item = src.get(pid) if isinstance(src.get(pid), dict) else {}
+        pages[pid] = {
+            "pv": _norm_int(item.get("month_pv")),
+            "uv": _norm_int(item.get("month_uv")),
+        }
+    return {
+        "pv": _norm_int(data.get("month_pv")),
+        "uv": _norm_int(data.get("month_uv")),
+        "pages": pages,
+    }
+
+
+def _reset_open_month(data: dict, month: str) -> None:
+    data["month"] = month
+    data["month_pv"] = 0
+    data["month_uv"] = 0
+    data["month_site_sids"] = []
+    pages = data.setdefault("pages", {})
+    for pid in PAGE_META:
+        slot = pages.setdefault(pid, _empty_page())
+        slot["month_pv"] = 0
+        slot["month_uv"] = 0
+        slot["month_sids"] = []
+
+
+def _roll_month(data: dict, month: str) -> bool:
+    """跨月时把未关闭月份的计数写入 months，再从零开始。返回是否跨了月。"""
+    months = data.setdefault("months", {})
+    if data.get("month") == month:
+        months[month] = _open_month_snapshot(data)
+        return False
+    if _valid_month(data.get("month")):
+        months[data["month"]] = _open_month_snapshot(data)
+    _reset_open_month(data, month)
+    months[month] = _open_month_snapshot(data)
+    return True
+
+
+def _sync_open_month(data: dict) -> None:
+    key = data.get("month")
+    if not _valid_month(key):
+        return
+    data.setdefault("months", {})[key] = _open_month_snapshot(data)
+
+
+def _roll_day(data: dict, today: str) -> bool:
+    if data.get("today_date") == today:
+        return False
+    data["today_pv"] = 0
+    data["today_uv"] = 0
+    data["today_date"] = today
+    data["today_site_sids"] = []
+    pages = data.setdefault("pages", {})
+    for pid in PAGE_META:
+        slot = pages.setdefault(pid, _empty_page())
+        slot["today_pv"] = 0
+        slot["today_uv"] = 0
+        slot["today_sids"] = []
+    return True
+
+
+def _normalize(raw: object, today: str) -> tuple[dict, bool]:
     data = raw if isinstance(raw, dict) else {}
     file_day = data.get("today_date") if isinstance(data.get("today_date"), str) else today
     rolled = file_day != today
     day = today if rolled else file_day
+    legacy = not _valid_month(data.get("month"))
+    current_month = _month_of(today)
     site_sids = _norm_sids(data.get("site_sids"))
     today_site_sids = [] if rolled else _norm_sids(data.get("today_site_sids"))
+    pv = _norm_int(data.get("pv"))
+    today_pv = 0 if rolled else _norm_int(data.get("today_pv"))
     uv = _norm_int(data.get("uv"))
     if uv < len(site_sids):
         uv = len(site_sids)
     today_uv = 0 if rolled else _norm_int(data.get("today_uv"))
     if not rolled and today_uv < len(today_site_sids):
         today_uv = len(today_site_sids)
+    if legacy:
+        # 旧文件没有月份：整段累计算作 today_date 所在的那一个月。
+        month = _month_of(file_day)
+        month_pv = pv
+        month_uv = uv
+        month_sids = list(site_sids)
+    else:
+        month = str(data.get("month"))
+        month_pv = _norm_int(data.get("month_pv"))
+        month_sids = _norm_sids(data.get("month_site_sids"))
+        month_uv = _norm_int(data.get("month_uv"))
+        if month_uv < len(month_sids):
+            month_uv = len(month_sids)
+    src_pages = data.get("pages") if isinstance(data.get("pages"), dict) else {}
+    pages: dict[str, dict] = {}
+    for pid in PAGE_META:
+        item = src_pages.get(pid) if isinstance(src_pages.get(pid), dict) else {}
+        pages[pid] = _page_counts(item, legacy=legacy, rolled_day=rolled)
+    stored_months = _normalize_stored_months(data.get("months"))
+    original_current = json.loads(json.dumps(stored_months.get(current_month))) if current_month in stored_months else None
     stamp = data.get("updated_at") if isinstance(data.get("updated_at"), str) else _now().isoformat()
-    return {
-        "pv": _norm_int(data.get("pv")),
-        "today_pv": 0 if rolled else _norm_int(data.get("today_pv")),
+    out = {
+        "pv": pv,
+        "today_pv": today_pv,
         "uv": uv,
         "today_uv": today_uv,
         "today_date": day,
+        "month": month,
+        "month_pv": month_pv,
+        "month_uv": month_uv,
         "updated_at": stamp,
         "site_sids": site_sids,
         "today_site_sids": today_site_sids,
-        "pages": _normalize_pages(data.get("pages"), today, file_day),
+        "month_site_sids": month_sids,
+        "months": stored_months,
+        "pages": pages,
     }
+    month_rolled = _roll_month(out, current_month)
+    snap = out["months"].get(current_month)
+    dirty = legacy or rolled or month_rolled or snap != original_current
+    return out, dirty
 
 
 def _read_unlocked() -> dict:
@@ -160,7 +311,10 @@ def _read_unlocked() -> dict:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return _empty(today)
-    return _normalize(raw, today)
+    data, dirty = _normalize(raw, today)
+    if dirty:
+        _write_unlocked(data)
+    return data
 
 
 def _write_unlocked(data: dict) -> None:
@@ -197,17 +351,55 @@ def _allow(sid: str, bucket: str) -> bool:
     return True
 
 
-def _touch_uv(sids: list[str], today_sids: list[str], uv: int, today_uv: int, sid: str) -> tuple[list[str], list[str], int, int, bool]:
-    """返回 (sids, today_sids, uv, today_uv, is_new_today)."""
-    new_today = False
+def _bump_sid(sids: list[str], count: int, sid: str) -> tuple[list[str], int]:
     if sid not in sids:
-        sids = sids + [sid]
-        uv = int(uv) + 1
-    if sid not in today_sids:
-        today_sids = today_sids + [sid]
-        today_uv = int(today_uv) + 1
-        new_today = True
-    return sids, today_sids, uv, today_uv, new_today
+        return sids + [sid], int(count) + 1
+    return sids, int(count)
+
+
+def _public_months(data: dict) -> list[dict]:
+    months = data.get("months") if isinstance(data.get("months"), dict) else {}
+    open_key = data.get("month") if _valid_month(data.get("month")) else None
+    keys = set(months)
+    if open_key:
+        keys.add(open_key)
+    out: list[dict] = []
+    for key in sorted(keys, reverse=True):
+        if key == open_key:
+            bucket_pages = []
+            for pid, name in PAGE_META.items():
+                item = (data.get("pages") or {}).get(pid) or {}
+                bucket_pages.append({
+                    "id": pid,
+                    "name": name,
+                    "pv": int(item.get("month_pv") or 0),
+                    "uv": int(item.get("month_uv") or 0),
+                })
+            out.append({
+                "month": key,
+                "pv": int(data.get("month_pv") or 0),
+                "uv": int(data.get("month_uv") or 0),
+                "pages": bucket_pages,
+            })
+            continue
+        bucket = months.get(key) if isinstance(months.get(key), dict) else {}
+        raw_pages = bucket.get("pages") if isinstance(bucket.get("pages"), dict) else {}
+        bucket_pages = []
+        for pid, name in PAGE_META.items():
+            item = raw_pages.get(pid) if isinstance(raw_pages.get(pid), dict) else {}
+            bucket_pages.append({
+                "id": pid,
+                "name": name,
+                "pv": int(item.get("pv") or 0),
+                "uv": int(item.get("uv") or 0),
+            })
+        out.append({
+            "month": key,
+            "pv": int(bucket.get("pv") or 0),
+            "uv": int(bucket.get("uv") or 0),
+            "pages": bucket_pages,
+        })
+    return out
 
 
 def _public_summary(data: dict) -> dict:
@@ -219,17 +411,23 @@ def _public_summary(data: dict) -> dict:
             "name": name,
             "pv": int(item.get("pv") or 0),
             "today_pv": int(item.get("today_pv") or 0),
+            "month_pv": int(item.get("month_pv") or 0),
             "uv": int(item.get("uv") or 0),
             "today_uv": int(item.get("today_uv") or 0),
+            "month_uv": int(item.get("month_uv") or 0),
         })
     return {
         "pv": int(data.get("pv") or 0),
         "today_pv": int(data.get("today_pv") or 0),
+        "month_pv": int(data.get("month_pv") or 0),
         "uv": int(data.get("uv") or 0),
         "today_uv": int(data.get("today_uv") or 0),
+        "month_uv": int(data.get("month_uv") or 0),
         "today_date": data.get("today_date"),
+        "month": data.get("month"),
         "updated_at": data.get("updated_at"),
         "pages": pages,
+        "months": _public_months(data),
     }
 
 
@@ -242,29 +440,22 @@ def increment_site(sid: str) -> dict:
     with _LOCK:
         today = _today()
         data = _read_unlocked()
-        if data.get("today_date") != today:
-            data["today_pv"] = 0
-            data["today_uv"] = 0
-            data["today_date"] = today
-            data["today_site_sids"] = []
-            for pid in PAGE_META:
-                data["pages"][pid]["today_pv"] = 0
-                data["pages"][pid]["today_uv"] = 0
-                data["pages"][pid]["today_sids"] = []
+        _roll_day(data, today)
+        _roll_month(data, _month_of(today))
         data["pv"] = int(data["pv"]) + 1
         data["today_pv"] = int(data["today_pv"]) + 1
-        site_sids, today_sids, uv, today_uv, _ = _touch_uv(
-            list(data.get("site_sids") or []),
-            list(data.get("today_site_sids") or []),
-            int(data.get("uv") or 0),
-            int(data.get("today_uv") or 0),
-            sid,
+        data["month_pv"] = int(data.get("month_pv") or 0) + 1
+        data["site_sids"], data["uv"] = _bump_sid(
+            list(data.get("site_sids") or []), int(data.get("uv") or 0), sid,
         )
-        data["site_sids"] = site_sids
-        data["today_site_sids"] = today_sids
-        data["uv"] = uv
-        data["today_uv"] = today_uv
+        data["today_site_sids"], data["today_uv"] = _bump_sid(
+            list(data.get("today_site_sids") or []), int(data.get("today_uv") or 0), sid,
+        )
+        data["month_site_sids"], data["month_uv"] = _bump_sid(
+            list(data.get("month_site_sids") or []), int(data.get("month_uv") or 0), sid,
+        )
         data["updated_at"] = _now().isoformat()
+        _sync_open_month(data)
         _write_unlocked(data)
         return _public_summary(data)
 
@@ -273,30 +464,23 @@ def increment_page(page: str, sid: str) -> dict:
     with _LOCK:
         today = _today()
         data = _read_unlocked()
-        if data.get("today_date") != today:
-            data["today_pv"] = 0
-            data["today_uv"] = 0
-            data["today_date"] = today
-            data["today_site_sids"] = []
-            for pid in PAGE_META:
-                data["pages"][pid]["today_pv"] = 0
-                data["pages"][pid]["today_uv"] = 0
-                data["pages"][pid]["today_sids"] = []
+        _roll_day(data, today)
+        _roll_month(data, _month_of(today))
         slot = data["pages"].setdefault(page, _empty_page())
         slot["pv"] = int(slot.get("pv") or 0) + 1
         slot["today_pv"] = int(slot.get("today_pv") or 0) + 1
-        sids, today_sids, uv, today_uv, _ = _touch_uv(
-            list(slot.get("sids") or []),
-            list(slot.get("today_sids") or []),
-            int(slot.get("uv") or 0),
-            int(slot.get("today_uv") or 0),
-            sid,
+        slot["month_pv"] = int(slot.get("month_pv") or 0) + 1
+        slot["sids"], slot["uv"] = _bump_sid(
+            list(slot.get("sids") or []), int(slot.get("uv") or 0), sid,
         )
-        slot["sids"] = sids
-        slot["today_sids"] = today_sids
-        slot["uv"] = uv
-        slot["today_uv"] = today_uv
+        slot["today_sids"], slot["today_uv"] = _bump_sid(
+            list(slot.get("today_sids") or []), int(slot.get("today_uv") or 0), sid,
+        )
+        slot["month_sids"], slot["month_uv"] = _bump_sid(
+            list(slot.get("month_sids") or []), int(slot.get("month_uv") or 0), sid,
+        )
         data["updated_at"] = _now().isoformat()
+        _sync_open_month(data)
         _write_unlocked(data)
         return _public_summary(data)
 
@@ -320,13 +504,26 @@ def _dashboard_html(data: dict) -> str:
             f"<td>{escape(str(p.get('name') or p.get('id') or ''))}</td>"
             f"<td class='mono'>{escape(str(p.get('id') or ''))}</td>"
             f"<td class='num'>{int(p.get('uv') or 0):,}</td>"
+            f"<td class='num'>{int(p.get('month_uv') or 0):,}</td>"
             f"<td class='num'>{int(p.get('today_uv') or 0):,}</td>"
             f"<td class='num'>{int(p.get('pv') or 0):,}</td>"
+            f"<td class='num'>{int(p.get('month_pv') or 0):,}</td>"
             f"<td class='num'>{int(p.get('today_pv') or 0):,}</td>"
             "</tr>"
         )
     if not rows:
-        rows.append("<tr><td colspan='6'>暂无功能页数据</td></tr>")
+        rows.append("<tr><td colspan='8'>暂无功能页数据</td></tr>")
+    month_rows = []
+    for item in data.get("months") or []:
+        month_rows.append(
+            "<tr>"
+            f"<td>{escape(str(item.get('month') or ''))}</td>"
+            f"<td class='num'>{int(item.get('uv') or 0):,}</td>"
+            f"<td class='num'>{int(item.get('pv') or 0):,}</td>"
+            "</tr>"
+        )
+    if not month_rows:
+        month_rows.append("<tr><td colspan='3'>暂无月份数据</td></tr>")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -343,11 +540,12 @@ def _dashboard_html(data: dict) -> str:
     margin:0; font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
     background:var(--bg); color:var(--fg); line-height:1.5;
   }}
-  main {{ max-width:880px; margin:40px auto; padding:0 20px 48px; }}
+  main {{ max-width:1040px; margin:40px auto; padding:0 20px 48px; }}
   h1 {{ margin:0 0 6px; font-size:22px; letter-spacing:-.02em; }}
+  h2 {{ margin:22px 0 10px; font-size:15px; letter-spacing:-.01em; }}
   .sub {{ margin:0 0 22px; color:var(--muted); font-size:13px; }}
   .cards {{
-    display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:18px;
+    display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; margin-bottom:18px;
   }}
   .card {{
     background:var(--card); border:1px solid var(--bd); border-radius:14px;
@@ -357,7 +555,7 @@ def _dashboard_html(data: dict) -> str:
   .card .value {{ margin-top:6px; font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }}
   .card .hint {{ margin-top:4px; font-size:11px; color:var(--muted); }}
   table {{
-    width:100%; border-collapse:separate; border-spacing:0;
+    width:100%; border-collapse:separate; border-spacing:0; margin-bottom:8px;
     background:var(--card); border:1px solid var(--bd); border-radius:14px;
     overflow:hidden; box-shadow:0 1px 2px rgba(15,23,42,.04);
   }}
@@ -377,27 +575,43 @@ def _dashboard_html(data: dict) -> str:
 <body>
 <main>
   <h1>AI可视化负载分析平台 · 访问量</h1>
-  <p class="sub">访客按浏览器会话去重（同会话刷新不加访客）。打开次数每次刷新都会加。北京时间日历日 · 更新于 {escape(str(data.get("updated_at") or "—"))}</p>
+  <p class="sub">访客按浏览器会话去重（同会话刷新不加访客）。打开次数每次刷新都会加。北京时间自然月与日历日 · 更新于 {escape(str(data.get("updated_at") or "—"))}</p>
   <div class="cards">
     <div class="card"><div class="label">累计访客</div><div class="value">{int(data.get("uv") or 0):,}</div><div class="hint">去重</div></div>
+    <div class="card"><div class="label">本月访客</div><div class="value">{int(data.get("month_uv") or 0):,}</div><div class="hint">去重</div></div>
     <div class="card"><div class="label">今日访客</div><div class="value">{int(data.get("today_uv") or 0):,}</div><div class="hint">去重</div></div>
     <div class="card"><div class="label">累计打开</div><div class="value">{int(data.get("pv") or 0):,}</div><div class="hint">含刷新</div></div>
+    <div class="card"><div class="label">本月打开</div><div class="value">{int(data.get("month_pv") or 0):,}</div><div class="hint">含刷新</div></div>
     <div class="card"><div class="label">今日打开</div><div class="value">{int(data.get("today_pv") or 0):,}</div><div class="hint">含刷新</div></div>
   </div>
   <table>
     <thead>
       <tr>
         <th>功能</th><th>页面 id</th>
-        <th class="num">累计访客</th><th class="num">今日访客</th>
-        <th class="num">累计打开</th><th class="num">今日打开</th>
+        <th class="num">累计访客</th><th class="num">本月访客</th><th class="num">今日访客</th>
+        <th class="num">累计打开</th><th class="num">本月打开</th><th class="num">今日打开</th>
       </tr>
     </thead>
     <tbody>
       {"".join(rows)}
     </tbody>
   </table>
+  <h2>每月</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>月份</th>
+        <th class="num">访客</th>
+        <th class="num">打开</th>
+      </tr>
+    </thead>
+    <tbody>
+      {"".join(month_rows)}
+    </tbody>
+  </table>
   <p class="foot">JSON：<a href="/api/v1/stats/summary">/api/v1/stats/summary</a>
-    · 日期 {escape(str(data.get("today_date") or "—"))}</p>
+    · 日期 {escape(str(data.get("today_date") or "—"))}
+    · 月份 {escape(str(data.get("month") or "—"))}</p>
 </main>
 </body>
 </html>

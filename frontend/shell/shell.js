@@ -55,9 +55,13 @@
     var el = document.getElementById('homeVisitStats');
     if (!el || !data) return;
     var total = Number(data.uv != null ? data.uv : data.pv);
+    var month = Number(data.month_uv != null ? data.month_uv : data.month_pv);
     var today = Number(data.today_uv != null ? data.today_uv : data.today_pv);
     if (!isFinite(total) || !isFinite(today) || total < 0 || today < 0) return;
-    el.innerHTML = '累计访客 <b>' + formatVisit(total) + '</b> · 今日访客 <b>' + formatVisit(today) + '</b>';
+    var html = '累计访客 <b>' + formatVisit(total) + '</b>';
+    if (isFinite(month) && month >= 0) html += ' · 本月访客 <b>' + formatVisit(month) + '</b>';
+    html += ' · 今日访客 <b>' + formatVisit(today) + '</b>';
+    el.innerHTML = html;
     el.hidden = false;
   }
   function pingVisit() {

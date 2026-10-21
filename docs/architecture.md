@@ -7,7 +7,7 @@
 - **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
 - **Host分析**：浏览器本地解析 Host CPU trace（ftrace / xlsx），不上传原文
 
-右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 今日）。
+右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 本月 / 今日，按月留在 `data/pageviews.json`）。
 
 怎么加 Skill / 工具 / 页面见 [extending.md](extending.md)。
 
@@ -193,7 +193,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/api/v1/web-fetch` | 同源网页抓取代理（backend 代拉 HTTPS） |
 | `/api/v1/host-analysis/parse` | 保留的服务端解析接口；工作台不再调用，Host 文件在浏览器本地解析 |
 | `/api/v1/stats` | 同源访问量展示页（整站 + 各功能） |
-| `/api/v1/stats/summary` | 访问量 JSON（累计 / 今日 / 分功能） |
+| `/api/v1/stats/summary` | 访问量 JSON（累计 / 本月 / 今日 / 分月 / 分功能） |
 | `/api/v1/stats/pageview` | 同源上报打开次数（POST） |
 | `/api/v1/feedback` | 同源意见收集展示页（GET）与提交（POST） |
 | `/api/v1/feedback/summary` | 意见列表 JSON |

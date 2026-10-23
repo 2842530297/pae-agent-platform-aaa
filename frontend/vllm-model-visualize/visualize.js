@@ -186,7 +186,7 @@
         if (Math.abs(a.y - b.y) < 8) route = a.x < b.x ? 'right' : 'left';
         else route = 'down';
       }
-      edges.push({ a: a.id, b: b.id, route: route, land: land, sdx: 0, tdx: e[4] || 0 });
+      edges.push({ a: a.id, b: b.id, route: route, land: land, sdx: e[5] || 0, tdx: e[4] || 0 });
     });
     return { nodes: nodes, edges: edges, height: 16 + (maxRow + 1) * pitchY + 28, width: 1040 };
   }
@@ -204,8 +204,8 @@
         var shape = record ? record.shape : '';
         scene.nodes.push(box(id, kind, record, modId, x, yy, w, cardHeight(kind, name, shape, w, h), title));
       },
-      link: function (a, b, route, land, sdx) {
-        scene.edges.push({ a: a, b: b, route: route || 'down', land: land || '', sdx: sdx || 0 });
+      link: function (a, b, route, land, sdx, sdy) {
+        scene.edges.push({ a: a, b: b, route: route || 'down', land: land || '', sdx: sdx || 0, sdy: sdy || 0 });
       },
       frame: function (ids, title) {
         if (ids && ids.length) scene.frames.push({ ids: ids, title: title });
@@ -278,6 +278,24 @@
     return text.slice(0, max - 1) + '…';
   }
 
+  function isSelected(modId, rec) {
+    if (!rec) return false;
+    if (state.focus) return modId === 'fusion-inner' && state.focus === rec.id;
+    return !!(state.node && state.module === modId && state.node === rec.id);
+  }
+
+  function applySelection() {
+    if (!paperGraph) return;
+    paperGraph.getNodes().forEach(function (cell) {
+      var data = cell.getData() || {};
+      if (!data.rec) return;
+      var on = isSelected(data.modId, data.rec);
+      var tone = FILL[data.rec.kind] || FILL.op;
+      cell.attr('body/stroke', on ? '#7c6bb5' : tone.stroke);
+      cell.attr('body/strokeWidth', on ? 2 : 1);
+    });
+  }
+
   function draw(scene) {
     if (paperGraph) {
       paperGraph.dispose();
@@ -288,6 +306,7 @@
     el.style.height = scene.height + 'px';
     var width = scene.width || 760;
     el.style.width = width + 'px';
+    if (el.parentNode) el.parentNode.style.width = width + 'px';
     paperGraph = new window.X6.Graph({
       container: el,
       width: width,
@@ -356,7 +375,7 @@
     });
     scene.nodes.forEach(function (n) {
       var tone = FILL[n.kind] || FILL.op;
-      var selected = state.focus ? (n.modId === 'fusion-inner' && state.focus === n.rec.id) : (state.node && n.rec && state.module === n.modId && state.node === n.rec.id);
+      var selected = isSelected(n.modId, n.rec);
       if (n.kind === 'label') {
         var lines = String(n.title || '').split('\n');
         var attrs = { body: { fill: 'transparent', stroke: 'transparent' } };
@@ -401,7 +420,7 @@
         });
         return;
       }
-      var titles = titleLines(n.title, n.w);
+      var titles = n.lines && n.lines.length ? n.lines : titleLines(n.title, n.w);
       var two = titles.length > 1;
       paperGraph.addNode({
         id: n.id,
@@ -471,7 +490,7 @@
             textAnchor: 'start'
           }
         },
-        data: { rec: n.rec, modId: n.modId }
+        data: { rec: n.rec, modId: n.modId, peers: n.peers || null }
       });
     });
     var FLOW = '#3e6554';
@@ -512,18 +531,31 @@
         var leaveDx = e.land === 'right' ? 40 : (e.land === 'out' ? -40 : 0);
         var sax = ab.x + ab.width / 2 + leaveDx;
         var sbx = bb.x + bb.width / 2;
-        var yLeave = ab.y + ab.height + 16;
+        var yLeave = ab.y + ab.height + 16 + (e.sdy || 0);
         var yEnter = bb.y - 16;
-        var channel = e.land === 'gutter' ? 14 : (e.land === 'right' ? ab.x + ab.width + 18 : (e.land === 'out' ? ab.x - 42 : ab.x - 18));
-        var enterX = e.land === 'gutter' ? sbx : (e.land === 'right' ? bb.x + bb.width - 48 : (e.land === 'out' ? bb.x + 22 : bb.x + 36));
-        vertices = [
-          { x: sax, y: yLeave },
-          { x: channel, y: yLeave },
-          { x: channel, y: yEnter },
-          { x: enterX, y: yEnter }
-        ];
-        source = { cell: e.a, anchor: { name: 'bottom', args: { dx: leaveDx } } };
-        target = { cell: e.b, anchor: { name: 'top', args: { dx: enterX - sbx } } };
+        var channel = e.sdx ? e.sdx : (e.land === 'gutter' ? 14 : (e.land === 'right' ? ab.x + ab.width + 18 : (e.land === 'out' ? ab.x - 42 : ab.x - 18)));
+        var eastHit = e.land === 'east-u' ? -14 : (e.land === 'east-d' ? 14 : 0);
+        if (eastHit) {
+          var yHit = bb.y + bb.height / 2 + eastHit;
+          vertices = [
+            { x: sax, y: yLeave },
+            { x: channel, y: yLeave },
+            { x: channel, y: yHit },
+            { x: bb.x + bb.width, y: yHit }
+          ];
+          source = { cell: e.a, anchor: { name: 'bottom', args: { dx: leaveDx } } };
+          target = { cell: e.b, anchor: { name: 'right', args: { dy: eastHit } } };
+        } else {
+          var enterX = e.land === 'gutter' ? sbx : (e.land === 'right' ? bb.x + bb.width - 48 : (e.land === 'out' ? bb.x + 22 : bb.x + 36));
+          vertices = [
+            { x: sax, y: yLeave },
+            { x: channel, y: yLeave },
+            { x: channel, y: yEnter },
+            { x: enterX, y: yEnter }
+          ];
+          source = { cell: e.a, anchor: { name: 'bottom', args: { dx: leaveDx } } };
+          target = { cell: e.b, anchor: { name: 'top', args: { dx: enterX - sbx } } };
+        }
       } else if (route === 'down') {
         var ax = ab.x + ab.width / 2 + (e.sdx || 0);
         var dx = 0;
@@ -535,13 +567,15 @@
         if (!straight) {
           var gapTop = ab.y + ab.height;
           var bus = e.land === 'low' ? bb.y - 18 : gapTop + Math.max(18, (bb.y - gapTop) / 2);
+          bus += e.sdy || 0;
           vertices = [{ x: ax, y: bus }, { x: bx, y: bus }];
         }
         source = { cell: e.a, anchor: { name: 'bottom', args: { dx: e.sdx || 0 } } };
         target = { cell: e.b, anchor: { name: 'top', args: { dx: dx } } };
       } else {
-        var ay = ab.y + ab.height / 2;
-        var by = bb.y + bb.height / 2;
+        var dy = route === 'left' || route === 'right' ? (e.sdx || 0) : 0;
+        var ay = ab.y + ab.height / 2 + dy;
+        var by = bb.y + bb.height / 2 + dy;
         straight = Math.abs(ay - by) < 1.5;
         var x1 = route === 'right' ? ab.x + ab.width : ab.x;
         var x2 = route === 'right' ? bb.x : bb.x + bb.width;
@@ -616,24 +650,27 @@
     paperGraph.on('node:click', function (args) {
       var data = args.node.getData() || {};
       if (!data.rec) return;
-      if (data.modId === 'fusion-inner') {
-        state.focus = data.rec.id;
-        state.module = 'fusion-inner';
-        state.node = data.rec.id;
-        paint();
-        return;
-      }
       if (data.rec.inner) {
         state.open = { modId: data.modId, id: data.rec.id };
         state.focus = null;
         state.module = data.modId;
         state.node = data.rec.id;
+        state.peers = null;
         paint();
         return;
       }
-      state.module = data.modId;
-      state.node = data.rec.id;
-      paint();
+      if (data.modId === 'fusion-inner') {
+        state.focus = data.rec.id;
+        state.module = 'fusion-inner';
+        state.node = data.rec.id;
+        state.peers = null;
+      } else {
+        state.module = data.modId;
+        state.node = data.rec.id;
+        state.peers = data.peers || null;
+      }
+      paintSide(current());
+      applySelection();
     });
   }
 
@@ -645,9 +682,14 @@
     }
     if (state.end && cur && cur.graph.modules[state.end]) {
       var endMod = cur.graph.modules[state.end];
-      return '<div class="ghead"><div><h2>' + esc(endMod.title) + '</h2><p>' + esc(bookCaption(endMod)) + '</p></div>' + legend() + '</div>';
+      return '<div class="ghead"><div><h2>' + esc(endMod.title) + '</h2><p>' + esc(bookCaption(endMod)) + '</p>' + remarkHtml(cur) + '</div>' + legend() + '</div>';
     }
-    return '<div class="ghead"><div><h2>' + layerSpan(sec) + ' 同构</h2><p>' + esc(sec.title) + ' · ' + esc(sec.note) + '</p></div>' + legend() + '</div>';
+    return '<div class="ghead"><div><h2>' + layerSpan(sec) + ' 同构</h2><p>' + esc(sec.title) + ' · ' + esc(sec.note) + '</p>' + remarkHtml(cur) + '</div>' + legend() + '</div>';
+  }
+
+  function remarkHtml(cur) {
+    if (!cur || !cur.graph || !cur.graph.remark) return '';
+    return '<p>' + esc(cur.graph.remark) + '</p>';
   }
 
   function detailHtml(cur) {
@@ -688,7 +730,16 @@
     if (!pickedOuter) {
       return '<div class="empty-side">尚未选择模块<br>点击 FUSION 色块查看内部算子，点击其他色块查看 shape、文件和函数。</div>';
     }
+    if (state.peers && state.peers.length > 1 && state.peers[0].id === state.node) {
+      return groupDetail(state.peers, cur.graph.shapeTerms);
+    }
     return nodeDetail(pickedOuter, cur.graph.shapeTerms);
+  }
+
+  function groupDetail(recs, terms) {
+    var body = '';
+    for (var i = 0; i < recs.length; i++) body += nodeDetail(recs[i], terms);
+    return body;
   }
 
   function shapeLegend(shape, terms) {
@@ -713,7 +764,9 @@
     var kindName = { tensor: '张量', weight: '权重', op: '算子', fusion: '融合', cache: 'KV Cache' }[picked.kind] || picked.kind;
     return '<div class="side-head"><h2>' + esc(picked.name) + '</h2><span class="kind">' + esc(kindName) + '</span></div>' +
       (picked.shape ? '<p class="shape">' + esc(picked.shape) + '</p>' + shapeLegend(picked.shape, terms) : '') +
-      '<table class="src"><caption>代码</caption><tbody><tr><th>文件</th><td>' + softBreak(picked.file) + '</td></tr><tr><th>函数</th><td>' + softBreak(picked.symbol) + '</td></tr></tbody></table>' +
+      '<table class="src"><caption>代码</caption><tbody><tr><th>文件</th><td>' + softBreak(picked.file) + '</td></tr><tr><th>函数</th><td>' + softBreak(picked.symbol) + '</td></tr>' +
+      (picked.profile ? '<tr><th>Profiling算子名称</th><td>' + String(picked.profile).split('\n').map(softBreak).join('<br>') + '</td></tr>' : '') +
+      '</tbody></table>' +
       (picked.detail ? '<p class="note">' + esc(picked.detail) + '</p>' : '');
   }
 

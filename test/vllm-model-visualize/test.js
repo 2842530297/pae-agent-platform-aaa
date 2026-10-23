@@ -14,8 +14,8 @@ function loadModel(rel) {
   return sandbox.window.PAE_VLLM_MODELS;
 }
 
-var models = loadModel('models/glm5.js');
-assert.strictEqual(models.length, 1, '一个模型族');
+var models = loadModel('models/glm52.js');
+assert.strictEqual(models.length, 1, 'GLM5.2 / 5.3 单独一个文件');
 var glm = models[0];
 assert.strictEqual(glm.id, 'glm5');
 assert.strictEqual(glm.label, 'GLM5.2 / GLM5.3');
@@ -56,6 +56,27 @@ assert.strictEqual(graph.sections[1].to, 77);
 assert.strictEqual(graph.sections[1].li, 'some');
 assert.ok(!graph.sections[1].cycle, '后 75 层不逐层展开');
 
+var glm51Models = loadModel('models/glm51.js');
+assert.strictEqual(glm51Models.length, 1, 'GLM5.1 单独一个文件');
+var glm51 = glm51Models[0];
+assert.strictEqual(glm51.id, 'glm51');
+assert.strictEqual(glm51.label, 'GLM5.1');
+assert.strictEqual(glm51.versions[0].graph, 'dsa');
+var g51 = glm51.graphs.dsa;
+assert.notStrictEqual(g51, graph, '5.1 不引用 5.2 的图');
+assert.notStrictEqual(g51.modules, graph.modules);
+assert.strictEqual(g51.layers.length, 78);
+g51.layers.forEach(function (layer, i) {
+  assert.strictEqual(layer.attn, 'dsa', '5.1 L' + i + ' 每层都有 LI');
+  assert.strictEqual(layer.mlp, i < 3 ? 'ffn' : 'moe');
+});
+assert.strictEqual(g51.sections.length, 2);
+assert.strictEqual(g51.sections[0].li, 'all');
+assert.strictEqual(g51.sections[1].li, 'all');
+assert.ok(g51.sections[1].note.indexOf('每层都跑 LI') >= 0);
+assert.strictEqual(g51.sections[1].mlp, 'moe');
+assert.ok(g51.sections[1].note.indexOf('每四层') < 0);
+
 ['sfa', 'dsa', 'li', 'ffn', 'moe', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
   var mod = graph.modules[id];
   assert.ok(mod && mod.nodes.length > 0, id);
@@ -77,6 +98,30 @@ function has(mod, field, text) {
 }
 assert.ok(has('sfa', 'symbol', '_should_skip_indexer_init'), 'SFA 标出共享 Indexer');
 assert.ok(has('li', 'name', 'npu_lightning_indexer'), 'LI 含 lightning indexer');
+assert.strictEqual(nodeBy('li', 'qrope').name, 'rope_forward_triton_siso');
+assert.strictEqual(nodeBy('li', 'qrope').profile, '_triton_rope_siso');
+assert.strictEqual(nodeBy('li', 'krope').profile, '_triton_rope_siso');
+assert.strictEqual(nodeBy('li', 'wkk').name, 'F.linear');
+assert.strictEqual(nodeBy('li', 'wkk').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(nodeBy('li', 'wkw').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(nodeBy('li', 'knorm').name, 'F.layer_norm');
+assert.strictEqual(nodeBy('li', 'knorm').profile, 'aclnnLayerNormWithImplMode_LayerNormV3WithImplMode_LayerNormV3');
+assert.strictEqual(nodeBy('li', 'qquant').name, 'npu_quantize');
+assert.strictEqual(nodeBy('li', 'qquant').profile, 'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2');
+assert.strictEqual(nodeBy('li', 'qmm').name, 'npu_quant_matmul');
+assert.strictEqual(nodeBy('moe', 'glinear').name, 'F.linear');
+assert.strictEqual(nodeBy('moe', 'glinear').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(nodeBy('embed', 'lnot').name, 'LogicalNot');
+assert.strictEqual(nodeBy('embed', 'lnot').profile, 'aclnnBitwiseNot_LogicalNotAiCore_LogicalNot');
+assert.strictEqual(nodeBy('embed', 'mfill').name, 'MaskedFill');
+assert.strictEqual(nodeBy('embed', 'mfill').profile, 'aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill');
+assert.strictEqual(nodeBy('dsa', 'cat').name, 'torch.cat');
+assert.strictEqual(nodeBy('dsa', 'cat').profile, 'aclnnCat_ConcatD_ConcatD');
+assert.strictEqual(nodeBy('dsa', 'rcache').name, 'reshape_and_cache');
+assert.strictEqual(nodeBy('dsa', 'rcache').profile, 'ReshapeAndCacheNdKernel');
+assert.strictEqual(nodeBy('dsa', 'qtr').name, 'transpose');
+assert.strictEqual(nodeBy('dsa', 'qtr').profile, 'aclnnContiguous_TransposeAiCore_Transpose');
+assert.strictEqual(nodeBy('sfa', 'qtr').profile, 'aclnnContiguous_TransposeAiCore_Transpose');
 assert.ok(has('li', 'name', 'q_li'), 'LI 含 q_li');
 assert.ok(has('li', 'name', 'k_li'), 'LI 含 k_li');
 assert.ok(has('dsa', 'name', 'npu_lightning_indexer'), 'DSA 含 lightning indexer');
@@ -91,6 +136,52 @@ assert.ok(has('fnorm', 'name', 'npu_add_rms_norm_bias'), 'Final Norm 含 add rms
 assert.ok(has('lmhead', 'name', 'F.linear'), 'LM Head 含 linear');
 assert.ok(has('lmhead', 'name', 'ArgMaxV2'), '后处理含 ArgMax');
 assert.ok(has('embed', 'name', 'Index'), '前处理含 Index');
+
+function nodeBy(mod, id) {
+  var found = null;
+  graph.modules[mod].nodes.forEach(function (n) {
+    if (n.id === id) found = n;
+    if (n.inner) n.inner.nodes.forEach(function (inner) {
+      if (inner.id === id) found = inner;
+    });
+  });
+  return found;
+}
+var sfaOp = nodeBy('dsa', 'sfa');
+assert.strictEqual(sfaOp.name, 'npu_sparse_flash_attention');
+assert.strictEqual(sfaOp.profile, 'SparseFlashAttention');
+var vup = nodeBy('dsa', 'vup');
+assert.strictEqual(vup.name, 'npu_transpose_batchmatmul');
+assert.strictEqual(vup.profile, 'batch_matmul_transpose');
+var uk = nodeBy('dsa', 'uk');
+assert.strictEqual(uk.name, 'npu_transpose_batchmatmul');
+assert.strictEqual(uk.profile, 'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2');
+assert.strictEqual(nodeBy('dsa', 'prolog').name, 'npu_mla_prolog_v3');
+assert.strictEqual(nodeBy('dsa', 'prolog').profile, undefined);
+assert.strictEqual(nodeBy('dsa', 'oq').name, 'npu_quantize');
+assert.strictEqual(nodeBy('sfa', 'oq').profile, 'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2');
+assert.strictEqual(nodeBy('ffn', 'gudq').name, 'npu_dynamic_quant');
+assert.strictEqual(nodeBy('ffn', 'downdq').profile, 'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant');
+assert.strictEqual(nodeBy('moe', 'sadd').name, 'torch._foreach_add');
+assert.strictEqual(nodeBy('moe', 'shq').profile, 'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant');
+assert.strictEqual(nodeBy('dsa', 'qkv').name, 'npu_quant_matmul');
+assert.strictEqual(nodeBy('dsa', 'qdown'), null);
+assert.ok(graph.remark.indexOf('Slice') >= 0 && graph.remark.indexOf('AsStrided') >= 0, '形状变换写在备注里');
+['Slice', 'Cast', 'Fill', 'AsStrided'].forEach(function (name) {
+  Object.keys(graph.modules).forEach(function (id) {
+    eachNode(graph.modules[id], function (n) {
+      assert.notStrictEqual(n.name, name, '不单列形状变换 ' + name);
+    });
+  });
+});
+assert.strictEqual(nodeBy('moe', 'fuse').name, 'dispatch_ffn_combine');
+assert.strictEqual(nodeBy('moe', 'fuse').profile, 'DispatchFFNCombine');
+assert.strictEqual(nodeBy('moe', 'gmm1').profile, undefined);
+assert.strictEqual(nodeBy('lmhead', 'am').name, 'ArgMaxV2');
+assert.strictEqual(nodeBy('lmhead', 'am').profile, undefined);
+assert.strictEqual(nodeBy('resid', 'nin').name, 'npu_add_rms_norm_bias');
+assert.strictEqual(nodeBy('resid', 'nin').profile, 'RmsNorm\nAddRmsNormBias');
+assert.ok(fs.readFileSync(path.join(root, 'visualize.js'), 'utf8').indexOf('Profiling算子名称') >= 0);
 
 function eachNode(mod, visit) {
   mod.nodes.forEach(function (n) {
@@ -126,8 +217,10 @@ Object.keys(graph.modules).forEach(function (id) {
   });
 });
 assert.ok(has('resid', 'name', 'npu_add_rms_norm_bias'), '层内含残差 norm');
-assert.strictEqual(graph.modules.resid.nodes.filter(function (n) { return n.name === 'Add'; }).length, 2, '入口和注意力后各一次 bias Add');
-assert.ok(has('fnorm', 'name', 'Add'), 'Final Norm 后有 bias Add');
+assert.strictEqual(graph.modules.resid.nodes.filter(function (n) { return n.name === 'Add'; }).length, 0, 'bias 在 AddRmsNormBias 内部，不另画 Add');
+assert.ok(!has('fnorm', 'name', 'Add'), 'Final Norm 的 bias 不另画 Add');
+assert.ok(has('resid', 'name', 'input_layernorm.bias'), '入口 norm 仍保留 bias 权重');
+assert.ok(has('fnorm', 'name', 'norm.bias'), 'Final Norm 仍保留 bias 权重');
 assert.strictEqual(graph.bookends.head[0].id, 'embed');
 assert.strictEqual(graph.bookends.tail[0].id, 'fnorm');
 assert.strictEqual(graph.bookends.tail[1].id, 'lmhead');
@@ -164,7 +257,7 @@ assert.ok(term('32').text.indexOf('index_n_heads') >= 0, '32 是 indexer 头数'
 assert.ok(term('qk_rope_head_dim').text.indexOf('64') >= 0, 'RoPE 头维配置是 64');
 assert.ok(!graph.modules.li.nodes.some(function (n) { return n.shape.indexOf('64') >= 0; }), 'Indexer 头数按配置是 32');
 assert.strictEqual(typeof graph.layout, 'function', '层视图由模型自己排');
-var modelSrc = fs.readFileSync(path.join(root, 'models/glm5.js'), 'utf8');
+var modelSrc = fs.readFileSync(path.join(root, 'models/glm52.js'), 'utf8');
 assert.ok(modelSrc.indexOf('mods.li') >= 0, 'GLM 层视图画出 LI 模块');
 assert.ok(modelSrc.indexOf('Lightning Indexer') >= 0);
 var view = fs.readFileSync(path.join(root, 'visualize.js'), 'utf8');
@@ -175,7 +268,9 @@ assert.ok(view.indexOf('data-back') >= 0, '融合内部可以返回');
 assert.ok(view.indexOf('fusionScene') >= 0);
 assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');
 var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-assert.ok(html.indexOf('models/glm5.js') >= 0);
+assert.ok(html.indexOf('models/glm52.js') >= 0);
+assert.ok(html.indexOf('models/glm51.js') >= 0);
+assert.ok(html.indexOf('models/glm52.js') < html.indexOf('models/glm51.js'));
 assert.ok(html.indexOf('models/deepseek_v4.js') >= 0);
 assert.ok(html.indexOf('models/qwen3_5_397B.js') >= 0);
 assert.ok(html.indexOf('models/qwen3_8_2.4T.js') >= 0);

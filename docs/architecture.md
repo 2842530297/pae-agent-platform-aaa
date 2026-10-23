@@ -184,7 +184,7 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 | `/vllm-scheduler/` | 调度仿真 |
 | `/host-analysis/` | Host 线程分析 |
 | `/community-daily/` | 社区日报。页面读 `/api/v1/community-daily/snapshot`，该接口转发监控仓库每天 07:00 推送的 `state.json` |
-| `/guide/` | 使用说明 |
+| `/guide/` | 使用说明和案例 |
 | `/agent/` | 助手源码与 `dist/agent.bundle.js` |
 | `/query/` | 查询层：总线、挂载、Profiling / 显存读数 |
 | `/shell/` | `shell.js` / `shell.css` |

@@ -30,7 +30,7 @@ const SYSTEM =
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。' +
-  '用户问怎么用、使用场景或使用说明时：先 activate_skill("usage-guide")，按其中的场景回答，并请用户打开侧栏「使用说明」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。';
+  '用户问怎么用、使用场景、使用说明或案例时：先 activate_skill("usage-guide")，按其中的案例讲使用场景、页面上能看什么、好处，以及怎么和助手配合，并请用户打开侧栏「使用说明和案例」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。社区日报上的 PR、Issue 条数以页面快照为准，不要编。';
 
 let catalog = [];
 const activeSkills = {};
@@ -531,7 +531,8 @@ function systemWithSnap(snap) {
   if (page === 'host-analysis') extra += '用户正在看 Host 线程分析。先 activate_skill("host-analysis")，再用 get_host_context 取数字；尚未在本地打开 trace 则请用户在本页选择文件，不要编造时长。';
   if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
   if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍负载/显存/调度/Host 四项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
-  if (page === 'guide') extra += '用户正在看使用说明。先 activate_skill("usage-guide")，按场景说明可以怎么问；操作顺序以说明页为准。';
+  if (page === 'community-daily') extra += '用户正在看社区日报。合入条数、Issue 数量和支持标记以页面快照为准，不要编。问某个特性怎么和本次 Profiling 或显存配合时，先 activate_skill("usage-guide")，本地数字仍走 profiling-query 或 kv-calculator。';
+  if (page === 'guide') extra += '用户正在看使用说明和案例。先 activate_skill("usage-guide")，按每一节的使用说明和案例讲场景、页面内容和怎么提问；操作顺序以说明页为准。说明页上的调度和 Host 数字是测试数据示例，不要当成用户当前测量。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);

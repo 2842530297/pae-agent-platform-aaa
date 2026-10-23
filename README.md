@@ -55,7 +55,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 
 ## 使用
 
-1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真** / **Host分析**。操作顺序见侧栏 **使用说明**
+1. 工作台先**新建数据组**，再在组内挂载本机 Profiling 目录以及调度三源（服务化日志 / aisbench 请求分布图 / 实测结果）。同一时间只有一组生效；组内多源视为相关联。或侧栏切换 **AI负载分析** / **显存计算** / **调度仿真** / **Host分析**。操作顺序和案例见侧栏 **使用说明和案例**
 2. 负载分析页（嵌在平台里）只看已挂载数据；单独打开 `index.html` 时仍可在页内导入。用 `http://IP` 打开时没有目录授权 API（只在 HTTPS / localhost 提供），会改用系统文件夹选择器；生产建议 HTTPS
 3. 显存计算：同源本地计算器。当前数据组挂载 Profiling（Flash / Pro）后会预填模型与 DP/TP。切到无 Profiling 的组时不会沿用上一组预填。不访问外网
 4. 调度仿真：三源在当前数据组内挂载（分布图是仿真负载，日志填服务化基准，实测锚定 TTFT/TPOT/ISL/OSL，不必一次挂齐）。平台内调度页不导入；单独打开 `index.html` 时仍可在页内导入前三源。调节 `max-num-batched-tokens` / `max-num-seqs` 看 TTFT、TPOT。仿真留在浏览器
@@ -74,7 +74,7 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 | `kv-calculator` | 同源页 + `estimate_memory` 返回每 rank 预算链 GiB |
 | `vllm-scheduler` | 同源页 + `simulate_scheduler` 返回 TTFT / TPOT / E2EL |
 | `host-analysis` | Host 分析页 + `get_host_context` 返回已解析的线程 Top N 与打断指标 |
-| `usage-guide` | 使用说明里的提问场景；不返回测量数字 |
+| `usage-guide` | 使用说明和案例里的场景；不返回测量数字 |
 
 ## 文档与目录
 

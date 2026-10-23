@@ -9,7 +9,7 @@
     'host-analysis': { title: 'Host分析' },
     'vllm-model-visualize': { title: '模型结构分析' },
     'community-daily': { title: '社区日报' },
-    guide: { title: '使用说明' }
+    guide: { title: '使用说明和案例' }
   };
   var KV_LOCAL = '/kv-calculator/';
   var SCHED_LOCAL = '/vllm-scheduler/';

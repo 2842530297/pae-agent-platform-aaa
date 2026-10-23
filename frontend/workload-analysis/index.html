@@ -874,6 +874,7 @@
 })();
 (function () {
   var KEY = 'paeSid';
+  var UKEY = 'paeUid';
   var RE = /^[a-f0-9]{32}$/;
   function makeSid() {
     var bytes = new Uint8Array(16);
@@ -889,7 +890,15 @@
       return s;
     } catch (e) { return window.__paeSid || (window.__paeSid = makeSid()); }
   };
+  window.paeReadUid = function () {
+    try {
+      var s = localStorage.getItem(UKEY) || '';
+      if (!RE.test(s)) { s = makeSid(); localStorage.setItem(UKEY, s); }
+      return s;
+    } catch (e) { return window.__paeUid || (window.__paeUid = makeSid()); }
+  };
   window.paeReadSid();
+  window.paeReadUid();
 })();
 </script>
 <script src="js/util.js?v=3"></script>

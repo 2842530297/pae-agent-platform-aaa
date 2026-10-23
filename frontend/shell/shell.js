@@ -22,6 +22,7 @@
   var profilingCtx = null;
 
   var KEY = 'paeSid';
+  var UKEY = 'paeUid';
   var RE = /^[a-f0-9]{32}$/;
   function makeSid() {
     var bytes = new Uint8Array(16);
@@ -44,8 +45,30 @@
       return window.__paeSid;
     }
   };
+  window.paeReadUid = function () {
+    try {
+      var s = localStorage.getItem(UKEY) || '';
+      if (!RE.test(s)) {
+        s = makeSid();
+        localStorage.setItem(UKEY, s);
+      }
+      window.__paeUid = s;
+      return s;
+    } catch (e) {
+      window.__paeUid = window.__paeUid || makeSid();
+      return window.__paeUid;
+    }
+  };
   window.paePage = function () { return current; };
   window.paeReadSid();
+  window.paeReadUid();
+  function visitHeaders() {
+    return {
+      'Content-Type': 'application/json',
+      'X-PAE-Session': window.paeReadSid(),
+      'X-PAE-User': window.paeReadUid()
+    };
+  }
 
   function formatVisit(n) {
     var s = String(Math.trunc(Number(n) || 0));
@@ -58,18 +81,20 @@
     var month = Number(data.month_uv != null ? data.month_uv : data.month_pv);
     var today = Number(data.today_uv != null ? data.today_uv : data.today_pv);
     if (!isFinite(total) || !isFinite(today) || total < 0 || today < 0) return;
-    var html = '累计访客 <b>' + formatVisit(total) + '</b>';
-    if (isFinite(month) && month >= 0) html += ' · 本月访客 <b>' + formatVisit(month) + '</b>';
-    html += ' · 今日访客 <b>' + formatVisit(today) + '</b>';
+    var html = '累计访客 <b>' + formatVisit(total) + '</b> 人/天';
+    if (isFinite(month) && month >= 0) html += ' · 本月访客 <b>' + formatVisit(month) + '</b> 人/天';
+    html += ' · 今日访客 <b>' + formatVisit(today) + '</b> 人/天';
+    var users = Number(data.users);
+    var fresh = Number(data.today_new);
+    if (isFinite(users) && users >= 0) html += ' · 累计用户 <b>' + formatVisit(users) + '</b> 人';
+    if (isFinite(fresh) && fresh >= 0) html += ' · 今日新增 <b>' + formatVisit(fresh) + '</b> 人';
     el.innerHTML = html;
     el.hidden = false;
   }
   function pingVisit() {
     if (window.__paePvSent) return;
     window.__paePvSent = true;
-    var sid = window.paeReadSid();
-    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
-    fetch('/api/v1/stats/pageview', { method: 'POST', headers: headers, body: '{}' })
+    fetch('/api/v1/stats/pageview', { method: 'POST', headers: visitHeaders(), body: '{}' })
       .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
       .then(paintVisitStats)
       .catch(function () {});
@@ -80,11 +105,9 @@
   function pingPage(page) {
     if (!PAGES[page] || page === lastPvPage) return;
     lastPvPage = page;
-    var sid = window.paeReadSid();
-    var headers = { 'Content-Type': 'application/json', 'X-PAE-Session': sid };
     fetch('/api/v1/stats/pageview', {
       method: 'POST',
-      headers: headers,
+      headers: visitHeaders(),
       body: JSON.stringify({ page: page })
     }).catch(function () {});
   }

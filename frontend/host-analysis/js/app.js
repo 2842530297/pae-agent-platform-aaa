@@ -813,7 +813,31 @@
     }
   }
 
+  function concludeUid() {
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.paeReadUid === "function") {
+        var pu = window.parent.paeReadUid();
+        if (pu) return pu;
+      }
+    } catch (e) {}
+    try {
+      var s = localStorage.getItem("paeUid") || window.__paeUid || "";
+      if (/^[a-f0-9]{32}$/.test(s)) return s;
+      var bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      s = Array.prototype.map.call(bytes, function (b) {
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+      localStorage.setItem("paeUid", s);
+      window.__paeUid = s;
+      return s;
+    } catch (e) {
+      return window.__paeUid || "";
+    }
+  }
+
   function concludeHeaders() {
+    concludeUid();
     var h = { "Content-Type": "application/json", "X-PAE-Session": concludeSid() };
     return h;
   }

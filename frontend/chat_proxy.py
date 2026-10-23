@@ -20,6 +20,9 @@ def _forward_headers(request: Request) -> dict[str, str]:
     sid = request.headers.get("X-PAE-Session")
     if sid:
         headers["X-PAE-Session"] = sid
+    uid = request.headers.get("X-PAE-User")
+    if uid:
+        headers["X-PAE-User"] = uid
     return headers
 
 

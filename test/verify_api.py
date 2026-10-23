@@ -57,6 +57,8 @@ def main():
         assert isinstance(empty.get("months"), list) and empty["months"], empty
         assert empty["months"][0]["month"] == empty["month"], empty
         assert empty["months"][0]["pv"] == 0 and empty["months"][0]["uv"] == 0, empty
+        assert empty.get("users") == 0 and empty.get("month_new") == 0 and empty.get("today_new") == 0, empty
+        assert empty["months"][0]["new"] == 0 and empty["months"][0]["users"] == 0, empty
         assert "today_date" in empty and "updated_at" in empty
         assert isinstance(empty.get("pages"), list) and len(empty["pages"]) == 5, empty
         assert empty["pages"][0]["id"] == "home" and empty["pages"][0]["pv"] == 0
@@ -68,6 +70,10 @@ def main():
         assert "AI可视化负载分析平台 · 访问量" in dash.text
         assert "累计访客" in dash.text
         assert "本月访客" in dash.text
+        assert "人/天" in dash.text
+        assert "累计用户（人）" in dash.text
+        assert "今日新增（人）" in dash.text
+        assert "新增用户（人）" in dash.text
         assert "每月" in dash.text
         assert "AI负载分析" in dash.text
 
@@ -87,6 +93,7 @@ def main():
         assert body["pv"] == 2 and body["today_pv"] == 2, body
         assert body["uv"] == 1 and body["today_uv"] == 1, body
         assert body["month_pv"] == 2 and body["month_uv"] == 1, body
+        assert body["users"] == 0 and body["month_new"] == 0 and body["today_new"] == 0, body
 
         two = client.post("/api/v1/stats/pageview", headers=S2)
         assert two.status_code == 200, two.text
@@ -248,6 +255,7 @@ def main():
         assert body["month_pv"] == 1 and body["month_uv"] == 1, body
         stored_months = {m["month"]: m for m in body["months"]}
         assert stored_months[prev_month]["pv"] == 8 and stored_months[prev_month]["uv"] == 3, stored_months
+        assert stored_months[prev_month]["new"] == 0 and stored_months[prev_month]["users"] == 0, stored_months
         assert stored_months[cur_month]["pv"] == 1 and stored_months[cur_month]["uv"] == 1, stored_months
         old_pages = {p["id"]: p for p in stored_months[prev_month]["pages"]}
         assert old_pages["home"]["pv"] == 4 and old_pages["home"]["uv"] == 2, old_pages
@@ -256,6 +264,112 @@ def main():
         on_disk = json.loads(_STATS.read_text(encoding="utf-8"))
         assert on_disk["months"][prev_month]["pv"] == 8, on_disk["months"]
         assert on_disk["months"][cur_month]["pv"] == 1, on_disk["months"]
+
+        # 用户号与会话号分开。没有用户号只记人天。
+        U1 = "1" * 32
+        U2 = "2" * 32
+        before_users = client.get("/api/v1/stats/summary").json()
+        assert before_users["users"] == 0 and before_users["today_new"] == 0, before_users
+        fresh = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "f" * 32, "X-PAE-User": U1},
+        )
+        assert fresh.status_code == 200, fresh.text
+        body = fresh.json()
+        assert body["uv"] == before_users["uv"] + 1, body
+        assert body["users"] == 1 and body["month_new"] == 1 and body["today_new"] == 1, body
+        months = {m["month"]: m for m in body["months"]}
+        assert months[body["month"]]["new"] == 1 and months[body["month"]]["users"] == 1, body
+        on_disk = json.loads(_STATS.read_text(encoding="utf-8"))
+        assert U1 in on_disk["user_ids"] and U1 not in on_disk["site_sids"], on_disk
+
+        time.sleep(1.05)
+        again = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "f" * 32, "X-PAE-User": U1},
+        )
+        body = again.json()
+        assert body["uv"] == before_users["uv"] + 1, body
+        assert body["users"] == 1 and body["month_new"] == 1 and body["today_new"] == 1, body
+
+        second = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "0" * 32, "X-PAE-User": U2},
+        )
+        body = second.json()
+        assert body["users"] == 2 and body["month_new"] == 2 and body["today_new"] == 2, body
+        assert body["uv"] == before_users["uv"] + 2, body
+
+        page_user = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "6" * 32, "X-PAE-User": "3" * 32},
+            json={"page": "home"},
+        )
+        assert page_user.json()["users"] == 2, page_user.text
+        bad_uid = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "7" * 32, "X-PAE-User": "not-a-user"},
+        )
+        assert bad_uid.json()["users"] == 2 and bad_uid.json()["uv"] == before_users["uv"] + 3, bad_uid.text
+
+        # 跨日只清今日新增。旧用户号不再算今日新增，本月新增保留。
+        yday = (datetime.now(_TZ).date() - timedelta(days=1)).isoformat()
+        cur_month = datetime.now(_TZ).strftime("%Y-%m")
+        kept = json.loads(_STATS.read_text(encoding="utf-8"))
+        kept["today_date"] = yday
+        kept["today_new"] = 2
+        kept["month"] = cur_month
+        kept["month_new"] = 2
+        _STATS.write_text(json.dumps(kept), encoding="utf-8")
+        day_old = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "8" * 32, "X-PAE-User": U1},
+        )
+        body = day_old.json()
+        assert body["today_new"] == 0 and body["users"] == 2, body
+        assert body["month_new"] == 2, body
+        assert body["today_uv"] == 1, body
+
+        # 跨月后旧用户不计入新月份的新增；新用户计入。上月留下当时的新增和累计。
+        prev_day = datetime.now(_TZ).date().replace(day=1) - timedelta(days=1)
+        prev_month = prev_day.strftime("%Y-%m")
+        snap = json.loads(_STATS.read_text(encoding="utf-8"))
+        snap["today_date"] = prev_day.isoformat()
+        snap["month"] = prev_month
+        snap["month_new"] = 2
+        snap["today_new"] = 2
+        snap["users"] = 2
+        snap["user_ids"] = [U1, U2]
+        snap["month_pv"] = int(snap.get("pv") or 0)
+        snap["month_uv"] = int(snap.get("uv") or 0)
+        snap.setdefault("months", {})[prev_month] = {
+            "pv": snap["month_pv"],
+            "uv": snap["month_uv"],
+            "new": 2,
+            "users": 2,
+            "pages": {},
+        }
+        _STATS.write_text(json.dumps(snap), encoding="utf-8")
+        month_old = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "9" * 32, "X-PAE-User": U1},
+        )
+        body = month_old.json()
+        assert body["month"] == cur_month, body
+        assert body["users"] == 2 and body["month_new"] == 0 and body["today_new"] == 0, body
+        stored_months = {m["month"]: m for m in body["months"]}
+        assert stored_months[prev_month]["new"] == 2 and stored_months[prev_month]["users"] == 2, stored_months
+        assert stored_months[cur_month]["new"] == 0 and stored_months[cur_month]["users"] == 2, stored_months
+        U4 = "4" * 32
+        month_new = client.post(
+            "/api/v1/stats/pageview",
+            headers={"X-PAE-Session": "5" * 32, "X-PAE-User": U4},
+        )
+        body = month_new.json()
+        assert body["users"] == 3 and body["month_new"] == 1 and body["today_new"] == 1, body
+        stored_months = {m["month"]: m for m in body["months"]}
+        assert stored_months[prev_month]["new"] == 2 and stored_months[prev_month]["users"] == 2, stored_months
+        assert stored_months[cur_month]["new"] == 1 and stored_months[cur_month]["users"] == 3, stored_months
 
         fb_empty = client.get("/api/v1/feedback/summary")
         assert fb_empty.status_code == 200, fb_empty.text

@@ -1,7 +1,9 @@
 """整站 + 功能页访问：PV（每次打开）与 UV（会话去重），JSON 落盘；/stats 为运维展示页。
 
+访客是人/天：会话号在标签页里，跨日算新访客。用户是人：浏览器本地的用户号，
+首次出现同时计入累计用户、本月新增和今日新增；已知用户号不再增加。
 累计、本月、今日都记账。没有月份字段的旧数据整段算作一个自然月；
-之后每个自然月的计数写入 months，跨月后旧月份留在文件里。
+之后每个自然月的计数写入 months，跨月后旧月份留在文件里。上线前的月份没有用户量。
 """
 from __future__ import annotations
 
@@ -96,6 +98,10 @@ def _empty(today: str | None = None) -> dict:
         "site_sids": [],
         "today_site_sids": [],
         "month_site_sids": [],
+        "user_ids": [],
+        "users": 0,
+        "month_new": 0,
+        "today_new": 0,
         "months": {},
         "pages": {pid: _empty_page() for pid in PAGE_META},
     }
@@ -172,6 +178,8 @@ def _normalize_stored_months(raw: object) -> dict[str, dict]:
         out[str(key)] = {
             "pv": _norm_int(item.get("pv")),
             "uv": _norm_int(item.get("uv")),
+            "new": _norm_int(item.get("new")),
+            "users": _norm_int(item.get("users")),
             "pages": pages,
         }
     return out
@@ -189,6 +197,8 @@ def _open_month_snapshot(data: dict) -> dict:
     return {
         "pv": _norm_int(data.get("month_pv")),
         "uv": _norm_int(data.get("month_uv")),
+        "new": _norm_int(data.get("month_new")),
+        "users": _norm_int(data.get("users")),
         "pages": pages,
     }
 
@@ -197,6 +207,7 @@ def _reset_open_month(data: dict, month: str) -> None:
     data["month"] = month
     data["month_pv"] = 0
     data["month_uv"] = 0
+    data["month_new"] = 0
     data["month_site_sids"] = []
     pages = data.setdefault("pages", {})
     for pid in PAGE_META:
@@ -231,6 +242,7 @@ def _roll_day(data: dict, today: str) -> bool:
         return False
     data["today_pv"] = 0
     data["today_uv"] = 0
+    data["today_new"] = 0
     data["today_date"] = today
     data["today_site_sids"] = []
     pages = data.setdefault("pages", {})
@@ -259,6 +271,12 @@ def _normalize(raw: object, today: str) -> tuple[dict, bool]:
     today_uv = 0 if rolled else _norm_int(data.get("today_uv"))
     if not rolled and today_uv < len(today_site_sids):
         today_uv = len(today_site_sids)
+    user_ids = _norm_sids(data.get("user_ids"))
+    users = _norm_int(data.get("users"))
+    if users < len(user_ids):
+        users = len(user_ids)
+    month_new = 0 if legacy else _norm_int(data.get("month_new"))
+    today_new = 0 if rolled else _norm_int(data.get("today_new"))
     if legacy:
         # 旧文件没有月份：整段累计算作 today_date 所在的那一个月。
         month = _month_of(file_day)
@@ -293,6 +311,10 @@ def _normalize(raw: object, today: str) -> tuple[dict, bool]:
         "site_sids": site_sids,
         "today_site_sids": today_site_sids,
         "month_site_sids": month_sids,
+        "user_ids": user_ids,
+        "users": users,
+        "month_new": month_new,
+        "today_new": today_new,
         "months": stored_months,
         "pages": pages,
     }
@@ -379,6 +401,8 @@ def _public_months(data: dict) -> list[dict]:
                 "month": key,
                 "pv": int(data.get("month_pv") or 0),
                 "uv": int(data.get("month_uv") or 0),
+                "new": int(data.get("month_new") or 0),
+                "users": int(data.get("users") or 0),
                 "pages": bucket_pages,
             })
             continue
@@ -397,6 +421,8 @@ def _public_months(data: dict) -> list[dict]:
             "month": key,
             "pv": int(bucket.get("pv") or 0),
             "uv": int(bucket.get("uv") or 0),
+            "new": int(bucket.get("new") or 0),
+            "users": int(bucket.get("users") or 0),
             "pages": bucket_pages,
         })
     return out
@@ -423,6 +449,9 @@ def _public_summary(data: dict) -> dict:
         "uv": int(data.get("uv") or 0),
         "today_uv": int(data.get("today_uv") or 0),
         "month_uv": int(data.get("month_uv") or 0),
+        "users": int(data.get("users") or 0),
+        "month_new": int(data.get("month_new") or 0),
+        "today_new": int(data.get("today_new") or 0),
         "today_date": data.get("today_date"),
         "month": data.get("month"),
         "updated_at": data.get("updated_at"),
@@ -436,7 +465,19 @@ def read_summary() -> dict:
         return _public_summary(_read_unlocked())
 
 
-def increment_site(sid: str) -> dict:
+def _bump_user(data: dict, uid: str | None) -> None:
+    if not isinstance(uid, str) or not _SID_RE.fullmatch(uid):
+        return
+    ids = list(data.get("user_ids") or [])
+    if uid in ids:
+        return
+    data["user_ids"] = ids + [uid]
+    data["users"] = int(data.get("users") or 0) + 1
+    data["month_new"] = int(data.get("month_new") or 0) + 1
+    data["today_new"] = int(data.get("today_new") or 0) + 1
+
+
+def increment_site(sid: str, uid: str | None = None) -> dict:
     with _LOCK:
         today = _today()
         data = _read_unlocked()
@@ -454,6 +495,7 @@ def increment_site(sid: str) -> dict:
         data["month_site_sids"], data["month_uv"] = _bump_sid(
             list(data.get("month_site_sids") or []), int(data.get("month_uv") or 0), sid,
         )
+        _bump_user(data, uid)
         data["updated_at"] = _now().isoformat()
         _sync_open_month(data)
         _write_unlocked(data)
@@ -520,10 +562,12 @@ def _dashboard_html(data: dict) -> str:
             f"<td>{escape(str(item.get('month') or ''))}</td>"
             f"<td class='num'>{int(item.get('uv') or 0):,}</td>"
             f"<td class='num'>{int(item.get('pv') or 0):,}</td>"
+            f"<td class='num'>{int(item.get('new') or 0):,}</td>"
+            f"<td class='num'>{int(item.get('users') or 0):,}</td>"
             "</tr>"
         )
     if not month_rows:
-        month_rows.append("<tr><td colspan='3'>暂无月份数据</td></tr>")
+        month_rows.append("<tr><td colspan='5'>暂无月份数据</td></tr>")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -575,11 +619,13 @@ def _dashboard_html(data: dict) -> str:
 <body>
 <main>
   <h1>AI可视化负载分析平台 · 访问量</h1>
-  <p class="sub">访客按浏览器会话去重（同会话刷新不加访客）。打开次数每次刷新都会加。北京时间自然月与日历日 · 更新于 {escape(str(data.get("updated_at") or "—"))}</p>
+  <p class="sub">访客按浏览器会话去重，单位是人/天（同会话刷新不加访客）。用户按浏览器去重，单位是人（同一浏览器只在第一次出现时计入）。打开次数每次刷新都会加。北京时间自然月与日历日 · 更新于 {escape(str(data.get("updated_at") or "—"))}</p>
   <div class="cards">
-    <div class="card"><div class="label">累计访客</div><div class="value">{int(data.get("uv") or 0):,}</div><div class="hint">去重</div></div>
-    <div class="card"><div class="label">本月访客</div><div class="value">{int(data.get("month_uv") or 0):,}</div><div class="hint">去重</div></div>
-    <div class="card"><div class="label">今日访客</div><div class="value">{int(data.get("today_uv") or 0):,}</div><div class="hint">去重</div></div>
+    <div class="card"><div class="label">累计访客（人/天）</div><div class="value">{int(data.get("uv") or 0):,}</div><div class="hint">会话去重</div></div>
+    <div class="card"><div class="label">本月访客（人/天）</div><div class="value">{int(data.get("month_uv") or 0):,}</div><div class="hint">会话去重</div></div>
+    <div class="card"><div class="label">今日访客（人/天）</div><div class="value">{int(data.get("today_uv") or 0):,}</div><div class="hint">会话去重</div></div>
+    <div class="card"><div class="label">累计用户（人）</div><div class="value">{int(data.get("users") or 0):,}</div><div class="hint">浏览器去重</div></div>
+    <div class="card"><div class="label">今日新增（人）</div><div class="value">{int(data.get("today_new") or 0):,}</div><div class="hint">首次出现</div></div>
     <div class="card"><div class="label">累计打开</div><div class="value">{int(data.get("pv") or 0):,}</div><div class="hint">含刷新</div></div>
     <div class="card"><div class="label">本月打开</div><div class="value">{int(data.get("month_pv") or 0):,}</div><div class="hint">含刷新</div></div>
     <div class="card"><div class="label">今日打开</div><div class="value">{int(data.get("today_pv") or 0):,}</div><div class="hint">含刷新</div></div>
@@ -588,7 +634,7 @@ def _dashboard_html(data: dict) -> str:
     <thead>
       <tr>
         <th>功能</th><th>页面 id</th>
-        <th class="num">累计访客</th><th class="num">本月访客</th><th class="num">今日访客</th>
+        <th class="num">累计访客（人/天）</th><th class="num">本月访客（人/天）</th><th class="num">今日访客（人/天）</th>
         <th class="num">累计打开</th><th class="num">本月打开</th><th class="num">今日打开</th>
       </tr>
     </thead>
@@ -601,8 +647,10 @@ def _dashboard_html(data: dict) -> str:
     <thead>
       <tr>
         <th>月份</th>
-        <th class="num">访客</th>
+        <th class="num">访客（人/天）</th>
         <th class="num">打开</th>
+        <th class="num">新增用户（人）</th>
+        <th class="num">累计用户（人）</th>
       </tr>
     </thead>
     <tbody>
@@ -641,4 +689,4 @@ async def stats_pageview(request: Request, sid: str = Depends(require_session)):
         return increment_page(page, sid)
     if not _allow(sid, "site"):
         return read_summary()
-    return increment_site(sid)
+    return increment_site(sid, request.headers.get("X-PAE-User"))

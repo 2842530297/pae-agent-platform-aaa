@@ -62,6 +62,40 @@ function sid() {
   }
 }
 
+function uid() {
+  if (window.paeReadUid) {
+    try {
+      const s = window.paeReadUid();
+      if (s) return s;
+    } catch (e) { /* fall through */ }
+  }
+  try {
+    if (window.parent && window.parent !== window && typeof window.parent.paeReadUid === 'function') {
+      const ps = window.parent.paeReadUid();
+      if (ps) return ps;
+    }
+  } catch (e) { /* fall through */ }
+  try {
+    let s = localStorage.getItem('paeUid') || window.__paeUid || '';
+    if (!/^[a-f0-9]{32}$/.test(s)) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      s = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('paeUid', s);
+    }
+    window.__paeUid = s;
+    return s;
+  } catch (e) {
+    if (!window.__paeUid || !/^[a-f0-9]{32}$/.test(window.__paeUid)) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      window.__paeUid = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return window.__paeUid;
+  }
+}
+uid();
+
 let chatHistory = [];
 let chatHistorySid = '';
 /** @type {{ id: number, url: string, final_url: string, text: string }[]} */

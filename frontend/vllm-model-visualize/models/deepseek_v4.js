@@ -51,6 +51,52 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].inner = inner;
   }
 
+  // profile 是 kernel_details.csv 的 Name（自定义核常用 Type，与 Name 相同）。
+  // 只给 fusion / op 填。对照 V4-Pro / V4-Flash kernel_details：SFA=SparseAttnSharedkv，不是 SparseFlashMla。
+  var PROF_QMM = 'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3';
+  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
+  var PROF_MM_V3 = 'aclnnMatmul_MatMulV3Common_MatMulV3';
+  var PROF_TBMM = 'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul';
+  function setProfile(list, id, profile) {
+    if (!list) return;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id && (list[i].kind === 'op' || list[i].kind === 'fusion')) list[i].profile = profile;
+    }
+  }
+  function profileMla(nodes) {
+    setProfile(nodes, 'qa', PROF_QMM);
+    setProfile(nodes, 'qb', PROF_QMM);
+    setProfile(nodes, 'kvm', PROF_QMM);
+    setProfile(nodes, 'ob', PROF_MM_V3);
+    setProfile(nodes, 'qn', 'RmsNormDynamicQuant');
+    setProfile(nodes, 'kvn', 'RmsNorm');
+    setProfile(nodes, 'qrms', 'triton_rms_kernel');
+    setProfile(nodes, 'qrope', 'InplacePartialRotaryMul');
+    setProfile(nodes, 'kvr', 'InplacePartialRotaryMul');
+    setProfile(nodes, 'orope', 'InplacePartialRotaryMul');
+    setProfile(nodes, 'oa', PROF_TBMM);
+    setProfile(nodes, 'sfa', 'SparseAttnSharedkv');
+    setProfile(nodes, 'acmp', 'Compressor');
+  }
+  function profileMoe(nodes, hash) {
+    setProfile(nodes, 'glinear', PROF_MM);
+    setProfile(nodes, 'topk', hash ? 'MoeGatingTopKHash' : 'MoeGatingTopK');
+    setProfile(nodes, 'fuse', 'DispatchFFNCombine');
+  }
+  function profileBookends(mods) {
+    setProfile(mods.resid.nodes, 'nin', 'RmsNorm');
+    setProfile(mods.resid.nodes, 'npost', 'RmsNorm');
+    setProfile(mods.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
+    setProfile(mods.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
+    setProfile(mods.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
+    setProfile(mods.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
+    setProfile(mods.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
+    setProfile(mods.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+    setProfile(mods.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
+    setProfile(mods.fnorm.nodes, 'nn', 'RmsNorm');
+    setProfile(mods.lmhead.nodes, 'lg', PROF_MM);
+  }
+
   /* 算子卡片只写输入 shape；多输入用 ; 分隔。 */
   function io(ins, outs) {
     return ins;
@@ -105,6 +151,10 @@
     ['h', 'pre'], ['w', 'pre'], ['pre', 'y'], ['pre', 'post'], ['pre', 'comb']
   ];
   attachInner(hcPreNodes, 'pre', hcPreInner);
+  setProfile(hcPreNodes, 'pre', 'HcPre');
+  setProfile(hcPreInner.nodes, 'rms', 'HcPreInvRms');
+  setProfile(hcPreInner.nodes, 'lin', PROF_MM_V3);
+  setProfile(hcPreInner.nodes, 'sk', 'HcPreSinkhorn');
 
   var hcPostNodes = [
     node('x', 'tensor', 'branch_out', '[T, D]', MODEL, 'DeepseekV4DecoderLayer.hc_post', '调用前 unsqueeze 成 [B_npu, T, D]。', 0, 0),
@@ -117,6 +167,7 @@
   var hcPostEdges = [
     ['x', 'op'], ['res', 'op'], ['post', 'op'], ['comb', 'op'], ['op', 'out']
   ];
+  setProfile(hcPostNodes, 'op', 'HcPost');
 
   /* —— MLA / SWA prolog —— */
   function mlaNodes(prefixDetail) {
@@ -152,7 +203,7 @@
     node('woa', 'weight', 'wo_a', '[H_q×d_h/n_g → o_lora]×n_g', DSA, 'AscendDSAImpl._wo_a_bmm', '加载后 view 成 [n_g, H_q×d_h/n_g, o_lora]；n_g=o_groups/TP，o_lora=1024。', 1, 2),
     node('oa', 'op', 'npu_transpose_batchmatmul', io('[T, n_g, H_q×d_h/n_g]; [n_g, H_q×d_h/n_g, o_lora]', '[T, n_g, o_lora]'), DSA, 'torch_npu.npu_transpose_batchmatmul', 'attn_out.view(T,n_g,g_h) 后分组 BMM；再 reshape→[T, n_g×o_lora]。FP8 时为 npu_transpose_quant_batchmatmul。', 0, 2),
     node('wob', 'weight', 'wo_b', '[n_g × o_lora → D]', DSA, 'AscendDSAImpl._forward_o_proj', 'RowParallel O up_proj。', 1, 3),
-    node('ob', 'op', 'npu_quant_matmul', io('[T, n_g×o_lora]; [D, n_g×o_lora]', '[T, D]'), W8, 'torch_npu.npu_quant_matmul', 'wo_b；输入来自 oa 的 reshape。', 0, 3),
+    node('ob', 'op', 'npu_quant_matmul', io('[T, n_g×o_lora]; [D, n_g×o_lora]', '[T, D]'), W8, 'torch_npu.npu_quant_matmul', 'wo_b；W8A8 路径是 npu_quant_matmul。这份 Pro/Flash profiling 实际 launch 的是未量化 MatMulV3 / MatMulV2。', 0, 3),
     node('out', 'tensor', 'hidden_states', '[T, D]', OPS_DSA, 'AscendDeepseekSparseAttention.forward', '回给 npu_hc_post。', 0, 4)
   ];
   var oProjEdges = [
@@ -189,7 +240,7 @@
     node('kcache', 'cache', 'indexer k/scale cache', io('[N_blk, bl_s, H_kv, d_idx]; [T_cmp]; [T_cmp, d_idx]', '[N_blk, bl_s, H_kv, d_idx]; [N_blk, bl_s, H_kv, kd]'), IDX, 'AscendIndexerOps.quantize_key_and_update_cache', 'layout_k=PA_BBND；scale 约 [N_blk,bl_s,1,1]。', 1, 2),
     node('ww', 'weight', 'weights_proj', '[D → H_idx]', IDX, 'DeepseekV4Indexer.weights_proj', '', 2, 1),
     node('wts', 'op', 'F.linear', io('[T, D]; [H_idx, D]', '[T, H_idx]'), IDX, 'DeepseekV4Indexer._select_topk_serial', '再 × softmax_scale × H_idx^-0.5。', 2, 2),
-    node('li', 'op', 'npu_quant_lightning_indexer_v2', io('[T, H_idx, d_idx]; [N_blk, bl_s, H_kv, d_idx]; [T, H_idx]; [T, H_idx]; [N_blk, bl_s, H_kv, kd]; [B, m_bl]', '[T, G_li, topk]'), IDX, 'torch.ops._C_ascend.npu_quant_lightning_indexer_v2', 'q 经 quantize_query 为 int8+[T,H_idx] scale；topk=' + V.index_topk + '，cmp_ratio=4，mask_mode=3。', 0, 5),
+    node('li', 'op', 'npu_quant_lightning_indexer_v2', io('[T, H_idx, d_idx]; [N_blk, bl_s, H_kv, d_idx]; [T, H_idx]; [T, H_idx]; [N_blk, bl_s, H_kv, kd]; [B, m_bl]', '[T, G_li, topk]'), IDX, 'torch.ops._C_ascend.npu_quant_lightning_indexer_v2', '代码 API 带 v2 后缀；kernel Type 是 QuantLightningIndexer（Flash）或 VllmQuantLightningIndexer（Pro），没有 V2。', 0, 5),
     node('topk', 'tensor', 'topk_indices', '[T, G_li, topk]', IDX, 'DeepseekV4Indexer.forward', '写入 topk_indices_buffer；IndexCache 时可 skip_topk 复用。', 0, 6)
   ];
   var liEdges = [
@@ -197,6 +248,12 @@
     ['cmp', 'kcache'], ['qi', 'li'], ['kcache', 'li'], ['ww', 'wts'], ['wts', 'li'], ['li', 'topk']
   ];
   attachInner(liNodes, 'cmp', compressorInner);
+  setProfile(compressorInner.nodes, 'proj', PROF_MM);
+  setProfile(liNodes, 'qli', PROF_QMM);
+  setProfile(liNodes, 'qirope', 'InplacePartialRotaryMul');
+  setProfile(liNodes, 'wts', PROF_MM);
+  setProfile(liNodes, 'li', 'QuantLightningIndexer\nVllmQuantLightningIndexer');
+  setProfile(liNodes, 'cmp', 'Compressor');
 
   /* —— 三种注意力 —— */
   function buildAttn(kind) {
@@ -241,18 +298,22 @@
   var swaPack = buildAttn('swa');
   var c4Pack = buildAttn('c4');
   var c128Pack = buildAttn('c128');
+  profileMla(swaPack.nodes);
+  profileMla(c4Pack.nodes);
+  profileMla(c128Pack.nodes);
 
-  /* —— MoE —— 默认路径是单次 dispatch_ffn_combine；层视图仍按 GLM5 画出内部逻辑步骤。 */
+  /* —— MoE —— HcPre 后：RmsNorm → gate MatMulV2 → MoeGatingTopK(Hash) → dispatch_ffn_combine。
+   * 专家 GEMM / SwiGlu 只在融合核内部，不在层视图再画一遍。 */
   var moeInner = {
     nodes: [
       node('h', 'tensor', 'hidden_states', '[T, D]', COMM, 'MoECommMethod.fused_experts', '', 0, 0),
       node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', 'top_k=6；schema 名 expert_idx。', 1, 0),
-      node('disp', 'op', 'dispatch', io('[T, D]; [T, top_k]', '[n, D]; [E_loc]'), COMM, 'dispatch_ffn_combine', INSIDE + '融合核内派发；未融合时可对照 npu_moe_distribute_dispatch_v2。', 0, 1),
-      node('gmm1', 'op', 'npu_grouped_matmul', io('[n, D]; [E_loc, D, 2×I]', '[n, 2 × I]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE + 'I=' + V.I + '；吃 weight1[] / scale1[]。', 0, 2),
-      node('swiglu', 'op', 'npu_swiglu', io('[n, 2×I]', '[n, I]'), MMLP, 'apply_moe_mlp', INSIDE + '量化路径可走 npu_dequant_swiglu_quant；swiglu_limit=10。', 0, 3),
-      node('gmm2', 'op', 'npu_grouped_matmul', io('[n, I]; [E_loc, I, D]', '[n, D]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '吃 weight2[] / scale2[]。', 0, 4),
+      node('disp', 'op', 'dispatch', io('[T, D]; [T, top_k]', '[n, D]; [E_loc]'), COMM, 'dispatch_ffn_combine', INSIDE + '按 topk_ids 派发。', 0, 1),
+      node('gmm1', 'op', 'npu_grouped_matmul', io('[n, D]; [E_loc, D, 2×I]', '[n, 2 × I]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE + 'I=' + V.I + '。', 0, 2),
+      node('swiglu', 'op', 'npu_swiglu', io('[n, 2×I]', '[n, I]'), MMLP, 'apply_moe_mlp', INSIDE, 0, 3),
+      node('gmm2', 'op', 'npu_grouped_matmul', io('[n, I]; [E_loc, I, D]', '[n, D]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE, 0, 4),
       node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '', 1, 5),
-      node('comb', 'op', 'combine', io('[n, D]; [T, top_k]; [T, top_k]', '[T, D]'), COMM, 'dispatch_ffn_combine', INSIDE + '融合核内收回；未融合时可对照 npu_moe_distribute_combine_v2。', 0, 5),
+      node('comb', 'op', 'combine', io('[n, D]; [T, top_k]; [T, top_k]', '[T, D]'), COMM, 'dispatch_ffn_combine', INSIDE + '按 topk 收回 token 序。', 0, 5),
       node('out', 'tensor', 'hidden_states', '[T, D]', COMM, 'MoECommMethod.fused_experts', '另返回 expert_token_nums [E_loc]。', 0, 6)
     ],
     edges: [
@@ -273,32 +334,28 @@
     return [
       node('h', 'tensor', 'hidden_states', '[T, D]', ROUTER, 'AscendFusedMoERouter._compute_routing', 'npu_rms_norm_cast 之后；路由用 FP32 副本。', 0, 0),
       node('wg', 'weight', 'gate.weight', '[D → E]', ROUTER, 'AscendFusedMoERouter._compute_routing', 'E=' + V.E + '，FP32。', 1, 0),
-      node('topk', 'op', gateName, io('[T, D]; [E, D] → scores；再 ' + gateIn, '[T, top_k]; [T, top_k]'), ROUTER, gateSym, gateDetail, 0, 1),
-      node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 0, 2),
-      node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 1, 2),
-      node('w1', 'weight', 'expert w1', '[D → 2 × I]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '本地专家 E_loc；I=' + V.I + '；作为 weight1[] 喂给融合核。', 1, 3),
-      node('gmm1', 'op', 'npu_grouped_matmul', io('[n, D]; [E_loc, D, 2×I]', '[n, 2 × I]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '默认已收进 dispatch_ffn_combine；仅未融合 / mega 拆分时单独 launch。', 0, 3),
-      node('up', 'tensor', 'gate_up', '[n, 2 × I]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '', 0, 4),
-      node('swiglu', 'op', 'npu_swiglu', io('[n, 2 × I]', '[n, I]'), MMLP, 'apply_moe_mlp', INSIDE + '默认已收进融合核。', 0, 5),
-      node('act', 'tensor', 'expert_act', '[n, I]', MMLP, 'apply_moe_mlp', '', 0, 6),
-      node('w2', 'weight', 'expert w2', '[I → D]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '作为 weight2[] 喂给融合核。', 1, 7),
-      node('gmm2', 'op', 'npu_grouped_matmul', io('[n, I]; [E_loc, I, D]', '[n, D]'), EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '默认已收进融合核。', 0, 7),
-      node('fuse', 'fusion', 'dispatch_ffn_combine', io('[T, D]; [E_loc, D, 2×I]; [E_loc, I, D]; [T, top_k]; [E_loc]; [E_loc]; [T, top_k]', '[T, D]; [E_loc]'), COMM, 'torch.ops._C_ascend.dispatch_ffn_combine', '默认单次融合：x + weight1/2[] + expert_idx + scales + topk_weights → y + expert_token_nums。use_mega_moe 时改 CANN mega_moe。点开看内部逻辑。', 0, 8),
-      node('shared', 'tensor', 'shared_experts', '[T, D]', MODEL, 'DeepseekV4MoE.forward', 'n_shared_experts=1；与 routed 做 muls_add（×routed_scaling_factor=' + V.rsf + '）。', 1, 8),
-      node('out', 'tensor', 'hidden_states', '[T, D]', MODEL, 'DeepseekV4MoE.forward', '', 0, 9)
+      node('glinear', 'op', 'F.linear', io('[T, D]; [E, D]', '[T, E]'), ROUTER, 'F.linear', 'gate(hidden)；profiling 是 MatMulV2。输出 scores 再进 gating，不和 topk 核画成一张卡。', 0, 1),
+      node('topk', 'op', gateName, io(gateIn, '[T, top_k]; [T, top_k]'), ROUTER, gateSym, gateDetail + ' 吃的是 scores [T, E]，不是 hidden。', 0, 2),
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 0, 3),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '', 1, 3),
+      node('w1', 'weight', 'expert w1', '[D → 2 × I]', EXP, 'dispatch_ffn_combine', '本地专家 E_loc；I=' + V.I + '；作为 weight1[] 喂给融合核。', 1, 4),
+      node('w2', 'weight', 'expert w2', '[I → D]', EXP, 'dispatch_ffn_combine', '作为 weight2[] 喂给融合核。', 2, 4),
+      node('fuse', 'fusion', 'dispatch_ffn_combine', io('[T, D]; [E_loc, D, 2×I]; [E_loc, I, D]; [T, top_k]; [E_loc]; [E_loc]; [T, top_k]', '[T, D]; [E_loc]'), COMM, 'torch.ops._C_ascend.dispatch_ffn_combine', 'Flash 默认单次融合：dispatch + 专家 FFN + combine。点开看内部逻辑。', 0, 4),
+      node('shared', 'tensor', 'shared_experts', '[T, D]', MODEL, 'DeepseekV4MoE.forward', 'n_shared_experts=1；与 routed 做 muls_add（×routed_scaling_factor=' + V.rsf + '）。', 1, 5),
+      node('out', 'tensor', 'hidden_states', '[T, D]', MODEL, 'DeepseekV4MoE.forward', '', 0, 5)
     ];
   }
   var moeEdges = [
-    ['h', 'topk'], ['wg', 'topk'], ['topk', 'ids'], ['topk', 'wts'],
-    ['ids', 'gmm1'], ['h', 'gmm1'], ['w1', 'gmm1'],
-    ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-    ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
+    ['h', 'glinear'], ['wg', 'glinear'], ['glinear', 'topk'], ['topk', 'ids'], ['topk', 'wts'],
+    ['h', 'fuse'], ['w1', 'fuse'], ['w2', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
     ['fuse', 'out'], ['shared', 'out']
   ];
   var moeHashNodes = moeNodes(true);
   var moeNormNodes = moeNodes(false);
   attachInner(moeHashNodes, 'fuse', moeInner);
   attachInner(moeNormNodes, 'fuse', moeInner);
+  profileMoe(moeHashNodes, true);
+  profileMoe(moeNormNodes, false);
 
   /* —— 层配方 —— 由 compress_ratios 逐层推导 attention 类型；前 numHashLayers 层 hash MoE。 */
   function buildLayers(V) {
@@ -681,8 +738,11 @@
 
     add('m-h', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
     add('m-wg', 'weight', rec(mlp, 'wg'), sec.mlp, cx(CX + 120, W), y, W, H);
-    link('m-h', 'm-gate');
-    link('m-wg', 'm-gate');
+    link('m-h', 'm-glinear');
+    link('m-wg', 'm-glinear');
+    y += 108;
+    add('m-glinear', 'op', rec(mlp, 'glinear'), sec.mlp, cx(CX, 180), y, 180, H);
+    link('m-glinear', 'm-gate');
     y += 108;
     add('m-gate', 'op', rec(mlp, 'topk'), sec.mlp, cx(CX, 240), y, 240, H);
     link('m-gate', 'm-ids');
@@ -690,31 +750,14 @@
     y += 108;
     add('m-ids', 'tensor', rec(mlp, 'ids'), sec.mlp, cx(CX - 120, W), y, W, H);
     add('m-wts', 'tensor', rec(mlp, 'wts'), sec.mlp, cx(CX + 120, W), y, W, H);
-    link('m-ids', 'm-gmm1', 'skirt', 'card');
     link('m-ids', 'm-fuse', 'skirt', 'out');
     link('m-wts', 'm-fuse', 'skirt', 'right');
+    link('m-h', 'm-fuse', 'skirt', 'gutter');
     y += 108;
-    add('m-h2', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
-    add('m-w1', 'weight', rec(mlp, 'w1'), sec.mlp, cx(CX + 120, W), y, W, H);
-    link('m-h2', 'm-gmm1');
-    link('m-w1', 'm-gmm1');
-    y += 108;
-    add('m-gmm1', 'op', rec(mlp, 'gmm1'), sec.mlp, cx(CX, 210), y, 210, H);
-    link('m-gmm1', 'm-up');
-    y += 108;
-    add('m-up', 'tensor', rec(mlp, 'up'), sec.mlp, cx(CX, W), y, W, H);
-    link('m-up', 'm-swiglu');
-    y += 108;
-    add('m-swiglu', 'op', rec(mlp, 'swiglu'), sec.mlp, cx(CX, 180), y, 180, H);
-    link('m-swiglu', 'm-act');
-    y += 108;
-    add('m-act', 'tensor', rec(mlp, 'act'), sec.mlp, cx(CX - 120, W), y, W, H);
+    add('m-w1', 'weight', rec(mlp, 'w1'), sec.mlp, cx(CX - 120, W), y, W, H);
     add('m-w2', 'weight', rec(mlp, 'w2'), sec.mlp, cx(CX + 120, W), y, W, H);
-    link('m-act', 'm-gmm2');
-    link('m-w2', 'm-gmm2');
-    y += 108;
-    add('m-gmm2', 'op', rec(mlp, 'gmm2'), sec.mlp, cx(CX, 210), y, 210, H);
-    link('m-gmm2', 'm-fuse');
+    link('m-w1', 'm-fuse');
+    link('m-w2', 'm-fuse');
     y += 108;
     add('m-fuse', 'fusion', rec(mlp, 'fuse'), sec.mlp, 70, y, 420, H);
     add('m-shared', 'tensor', rec(mlp, 'shared'), sec.mlp, 520, y, W, H);
@@ -751,6 +794,7 @@
     return api.scene;
   };
 
+  profileBookends(graph.modules);
   return graph;
   }
 

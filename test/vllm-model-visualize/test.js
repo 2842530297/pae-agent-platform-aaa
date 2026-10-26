@@ -388,6 +388,48 @@ assert.ok(dg.shapeTerms && dg.shapeTerms.length > 5, 'DSV4 侧栏用 shapeTerms'
 assert.ok(dg.shapeTerms.some(function (t) { return t.key === 'D' && t.text.indexOf('4096') >= 0; }), 'DSV4 shapeTerms 含 D');
 assert.ok(dg.modules.resid.nodes.some(function (n) { return n.id === 'ninw' && n.shape === '[D]'; }), 'DSV4 RMSNorm γ 为 [D]');
 assert.strictEqual(typeof dg.layout, 'function');
+function dsvNode(g, mod, id) {
+  var found = null;
+  g.modules[mod].nodes.forEach(function (n) {
+    if (n.id === id) found = n;
+    if (n.inner) n.inner.nodes.forEach(function (inner) {
+      if (inner.id === id) found = inner;
+    });
+  });
+  return found;
+}
+assert.strictEqual(dsvNode(dg, 'moe', 'fuse').profile, 'DispatchFFNCombine');
+assert.strictEqual(dsvNode(dg, 'moe', 'gmm1').profile, undefined);
+assert.strictEqual(dsvNode(dg, 'moe', 'swiglu').profile, undefined);
+assert.strictEqual(dsvNode(dg, 'moe', 'disp').profile, undefined);
+assert.strictEqual(dsvNode(dg, 'moe', 'comb').profile, undefined);
+assert.strictEqual(dsvNode(dg, 'moe', 'glinear').name, 'F.linear');
+assert.strictEqual(dsvNode(dg, 'moe', 'glinear').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.ok(dsvNode(dg, 'moe', 'topk').shape.indexOf('[T, E]') === 0, 'DSV4 gating 吃 scores 不是 hidden');
+assert.ok(!dg.modules.moe.nodes.some(function (n) { return n.id === 'gmm1'; }), 'DSV4 层视图不把 grouped_matmul 画在融合核外面');
+assert.strictEqual(dsvNode(dg, 'moe', 'topk').profile, 'MoeGatingTopK');
+assert.strictEqual(dsvNode(dg, 'moe_hash', 'topk').profile, 'MoeGatingTopKHash');
+assert.strictEqual(dsvNode(dg, 'hc_pre', 'pre').profile, 'HcPre');
+assert.strictEqual(dsvNode(dg, 'hc_pre', 'lin').profile, 'aclnnMatmul_MatMulV3Common_MatMulV3');
+assert.strictEqual(dsvNode(dg, 'hc_pre', 'rms').profile, 'HcPreInvRms');
+assert.strictEqual(dsvNode(dg, 'hc_pre', 'sk').profile, 'HcPreSinkhorn');
+assert.strictEqual(dsvNode(dg, 'c4', 'proj').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(dsvNode(dg, 'hc_post', 'op').profile, 'HcPost');
+assert.strictEqual(dsvNode(dg, 'c4', 'sfa').profile, 'SparseAttnSharedkv');
+assert.notStrictEqual(dsvNode(dg, 'c4', 'sfa').profile, 'SparseFlashMla');
+assert.strictEqual(dsvNode(dg, 'c4', 'qa').profile, 'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3');
+assert.strictEqual(dsvNode(dg, 'c4', 'oa').profile, 'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul');
+assert.strictEqual(dsvNode(dg, 'c4', 'qn').profile, 'RmsNormDynamicQuant');
+assert.strictEqual(dsvNode(dg, 'c4', 'qrms').profile, 'triton_rms_kernel');
+assert.strictEqual(dsvNode(dg, 'li', 'li').profile, 'QuantLightningIndexer\nVllmQuantLightningIndexer');
+assert.notStrictEqual(dsvNode(dg, 'li', 'li').profile, 'LightningIndexer');
+assert.strictEqual(dsvNode(dg, 'li', 'wts').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(dsvNode(dg, 'embed', 'emb').profile, 'aclnnEmbedding_GatherV2AiCore_GatherV2');
+assert.strictEqual(dsvNode(dg, 'resid', 'nin').profile, 'RmsNorm');
+assert.notStrictEqual(dsvNode(dg, 'resid', 'npost').profile, 'AddRmsNormBias');
+assert.strictEqual(dsvNode(dg, 'lmhead', 'lg').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(dsvNode(dg, 'lmhead', 'am').profile, undefined);
+assert.strictEqual(dsvNode(dg, 'embed', 'rep').profile, undefined);
 assert.ok(dg.dims && dg.dims.D && dg.dims.D.indexOf('4096') >= 0, 'DSV4 dims 含 D=4096');
 assert.ok(dg.dims.hc && dg.dims.hc.indexOf('4') >= 0, 'DSV4 dims 含 hc=4');
 assert.ok(dg.dims.q_lora && dg.dims.q_lora.indexOf('1024') >= 0, 'DSV4 dims 含 q_lora');
@@ -664,3 +706,124 @@ console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.laye
   assert.strictEqual(kv.length, 1);
   console.log('通过 Qwen3.5/3.6/3.8-27B 检查（64 层，48 GDN + 16 Full，dense FFN）');
 })();
+
+/* —— DeepSeek-V4.1-Flash —— compress_ratio 0/2/1，源层写 cache / 跑 QLI，消费层复用。 */
+var dsv41Models = loadModel('models/deepseek_v41.js');
+assert.strictEqual(dsv41Models.length, 1);
+var dsv41 = dsv41Models[0];
+assert.strictEqual(dsv41.id, 'deepseek_v41_flash');
+assert.strictEqual(dsv41.label, 'DeepSeek-V4.1-Flash');
+var g41 = dsv41.graphs.dsa;
+assert.strictEqual(g41.layers.length, 40);
+assert.strictEqual(g41.layers[0].attn, 'swa');
+assert.strictEqual(g41.layers[1].attn, 'swa');
+assert.ok(g41.layers[1].engram, 'L2 Engram');
+assert.strictEqual(g41.layers[2].attn, 'c2');
+assert.strictEqual(g41.layers[3].attn, 'c2c');
+assert.strictEqual(g41.layers[8].attn, 'c2');
+assert.strictEqual(g41.layers[14].attn, 'c2');
+assert.ok(g41.layers[14].engram, 'L15 Engram');
+assert.strictEqual(g41.layers[20].attn, 'c1');
+assert.strictEqual(g41.layers[21].attn, 'c1c');
+assert.strictEqual(g41.layers[24].attn, 'c1i');
+assert.strictEqual(g41.layers[36].attn, 'c1i');
+assert.strictEqual(g41.layers[39].attn, 'c1c');
+assert.strictEqual(g41.layers[20].mlp, 'moe');
+assert.strictEqual(g41.sections.length, 6);
+assert.strictEqual(g41.sections[0].attn, 'swa');
+assert.strictEqual(g41.sections[1].attn, 'c2');
+assert.ok(g41.sections[1].title.indexOf('L3+6i') === 0);
+assert.strictEqual(g41.sections[2].attn, 'c2c');
+assert.strictEqual(g41.sections[3].attn, 'c1');
+assert.strictEqual(g41.sections[3].from, 20);
+assert.strictEqual(g41.sections[4].attn, 'c1i');
+assert.ok(g41.sections[4].title.indexOf('L25+4i') === 0);
+assert.strictEqual(g41.sections[5].attn, 'c1c');
+['hc_pre', 'hc_post', 'swa', 'c2', 'c2c', 'c1', 'c1i', 'c1c', 'li', 'moe', 'resid', 'embed', 'fnorm', 'lmhead'].forEach(function (id) {
+  var mod = g41.modules[id];
+  assert.ok(mod && mod.nodes.length > 0, 'DSV41 ' + id);
+  var ids = {};
+  mod.nodes.forEach(function (n) {
+    assert.ok(n.file && n.symbol && n.shape != null, 'DSV41 ' + id + ' ' + n.id);
+    ids[n.id] = true;
+  });
+  mod.edges.forEach(function (e) {
+    assert.ok(ids[e[0]] && ids[e[1]], 'DSV41 ' + id + ' 边 ' + e.join('->'));
+  });
+});
+function v41Has(mod, text) {
+  return g41.modules[mod].nodes.some(function (n) {
+    return String(n.name || '').indexOf(text) >= 0;
+  });
+}
+assert.ok(v41Has('hc_pre', 'npu_hc_pre_v3'), 'DSV41 mHC pre v3');
+assert.ok(v41Has('c2', 'npu_sparse_flash_mla'), 'DSV41 sparse flash mla');
+(function () {
+  var c2c = g41.modules.c2.nodes.find(function (n) { return n.name === 'compressor'; });
+  var c1c = g41.modules.c1.nodes.find(function (n) { return n.name === 'compressor'; });
+  assert.ok(c2c && c2c.inner && c2c.inner.nodes.some(function (n) { return n.id === 'wgate'; }), 'DSV41 C2 compressor 可点开 ring 内部');
+  assert.ok(c1c && c1c.inner && c1c.inner.nodes.some(function (n) { return n.name === 'npu_rms_norm'; }), 'DSV41 C1 compressor 可点开 wkv+RMSNorm 内部');
+  assert.ok(!c1c.inner.nodes.some(function (n) { return n.id === 'wgate'; }), 'DSV41 C1 无 wgate / ring');
+})();
+assert.ok(v41Has('li', 'npu_quant_lightning_indexer_v3'), 'DSV41 QLI v3');
+assert.ok(!v41Has('li', 'rotate_activation'), 'DSV41 无 Indexer Hadamard');
+assert.ok(v41Has('fnorm', 'hc_collapse'), 'DSV41 hc_collapse');
+assert.ok(g41.dims.D && g41.dims.D.indexOf('5120') >= 0, 'DSV41 D=5120');
+assert.ok(g41.dims.q_lora && g41.dims.q_lora.indexOf('1280') >= 0, 'DSV41 q_lora=1280');
+assert.ok(g41.dims.E && g41.dims.E.indexOf('384') >= 0, 'DSV41 E=384');
+assert.ok(g41.dims.I && g41.dims.I.indexOf('2304') >= 0, 'DSV41 I=2304');
+assert.ok(g41.dims.H_idx && g41.dims.H_idx.indexOf('32') >= 0, 'DSV41 H_idx=32');
+assert.ok(g41.modules.hc_pre.nodes.some(function (n) {
+  return n.name === 'npu_hc_pre_v3' && String(n.shape).indexOf('[T, hc]') >= 0;
+}), 'DSV41 HcPre 含 pre_mix [T, hc]');
+(function () {
+  var fusion = g41.modules.hc_pre.nodes.find(function (n) { return n.name === 'npu_hc_pre_v3'; });
+  assert.ok(fusion && fusion.inner, 'DSV41 HcPre 有内部图');
+  var maxCol = 0;
+  fusion.inner.nodes.forEach(function (n) { maxCol = Math.max(maxCol, n.col || 0); });
+  assert.ok(maxCol <= 2, 'DSV41 HcPre 内部不超过 3 列，左侧 residual 绕线才画得下');
+  assert.ok(fusion.inner.nodes.some(function (n) { return n.id === 'pin' && n.col === 2; }), 'DSV41 pre_mix_in 放在第 3 列');
+})();
+function slotsOf(mod, name) {
+  var n = g41.modules[mod].nodes.find(function (x) { return x.name === name; });
+  return String(n && n.shape || '').split(';').map(function (s) { return s.trim(); });
+}
+var swaSfa = slotsOf('swa', 'npu_sparse_flash_mla');
+assert.strictEqual(swaSfa.length, 18, 'DSV41 SFA SWA 18 槽');
+assert.strictEqual(swaSfa[2], '[]', 'DSV41 SFA SWA 第 3 槽空 cmp_kv');
+assert.ok(swaSfa[5].indexOf('[B, m_bl]') >= 0, 'DSV41 SFA SWA block_table 在第 6 槽');
+var c2Sfa = slotsOf('c2', 'npu_sparse_flash_mla');
+assert.strictEqual(c2Sfa.length, 18, 'DSV41 SFA 压缩 18 槽');
+assert.ok(c2Sfa[2].indexOf('B_cmp') >= 0, 'DSV41 SFA 压缩第 3 槽 cmp_kv');
+assert.ok(c2Sfa[4].indexOf('topk') >= 0, 'DSV41 SFA 压缩第 5 槽 topk');
+var qliSlots = slotsOf('li', 'npu_quant_lightning_indexer_v3');
+assert.strictEqual(qliSlots.length, 14, 'DSV41 QLI 14 槽');
+assert.ok(qliSlots[5].indexOf('B1') >= 0, 'DSV41 QLI 第 6 槽是 B1 不是 block_table');
+assert.ok(qliSlots[10].indexOf('[B, m_bl]') >= 0, 'DSV41 QLI block_table 在第 11 槽');
+var hashSlots = slotsOf('moe_hash', 'moe_gating_top_k_hash');
+assert.strictEqual(hashSlots.length, 5, 'DSV41 hash 门控 5 槽');
+assert.strictEqual(hashSlots[3], '[]', 'DSV41 hash 第 4 槽空');
+assert.ok(g41.modules.moe.nodes.some(function (n) {
+  return n.name === 'dispatch_ffn_combine' && String(n.shape).indexOf('[E_loc×2I]') >= 0;
+}), 'DSV41 DispatchFFNCombine 含扁平 scale');
+assert.ok(g41.dims.B_swa && g41.dims.B_cmp, 'DSV41 区分 B_swa / B_cmp');
+assert.ok(swaSfa[1].indexOf('H_kv') >= 0, 'DSV41 SFA KV 第三维用 H_kv 不是数字 1');
+assert.ok(g41.dims.H_kv && g41.dims.slot && g41.dims.nz_r && g41.dims.nz_c, 'DSV41 固定维有变量解释');
+assert.strictEqual(typeof g41.layout, 'function');
+assert.strictEqual(dsvNode(g41, 'moe', 'fuse').profile, 'DispatchFFNCombine');
+assert.strictEqual(dsvNode(g41, 'moe', 'gmm1').profile, undefined);
+assert.strictEqual(dsvNode(g41, 'moe', 'swiglu').profile, undefined);
+assert.strictEqual(dsvNode(g41, 'moe', 'disp').profile, undefined);
+assert.strictEqual(dsvNode(g41, 'moe', 'comb').profile, undefined);
+assert.strictEqual(dsvNode(g41, 'moe', 'glinear').name, 'F.linear');
+assert.strictEqual(dsvNode(g41, 'moe', 'glinear').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+assert.strictEqual(dsvNode(g41, 'moe', 'topk').profile, 'MoeGatingTopKHash');
+assert.strictEqual(dsvNode(g41, 'hc_pre', 'pre').profile, 'HcPre');
+assert.strictEqual(dsvNode(g41, 'hc_pre', 'lin').profile, 'aclnnMatmul_MatMulV3Common_MatMulV3');
+assert.strictEqual(dsvNode(g41, 'c2', 'sfa').profile, 'mixed_quant_sparse_flash_mla');
+assert.strictEqual(dsvNode(g41, 'li', 'li').profile, 'QuantLightningIndexer');
+assert.strictEqual(dsvNode(g41, 'c2', 'qa').profile, 'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3');
+assert.strictEqual(dsvNode(g41, 'c2', 'oa').profile, 'aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul');
+assert.strictEqual(dsvNode(g41, 'embed', 'ge').profile, 'aclnnGeScalar_GreaterEqual_GreaterEqual');
+assert.strictEqual(dsvNode(g41, 'c1', 'proj').profile, 'aclnnMatmul_MatMulCommon_MatMulV2');
+console.log('通过 DSV41 ' + g41.layers.length + ' 层，模块 ' + Object.keys(g41.modules).join(','));

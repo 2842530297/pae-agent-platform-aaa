@@ -2,7 +2,7 @@
 
 页面 `/vllm-model-visualize` 按模型和版本画出 NPU 上的算子路径。图是对照 vllm-ascend 的 forward 手写进 `models/*.js` 的，浏览器不解析 Python，也不读 Profiling 耗时。
 
-`visualize.js` 是画图引擎。模型的算子和层内摆放都放在 `models/` 里，相似模型共用一个文件。GLM5.2 和 GLM5.3 都是 `GlmMoeDsa` / `AscendGlmMoeDsaForCausalLM`，写在 `models/glm5.js`。
+`visualize.js` 是画图引擎。模型的算子和层内摆放都放在 `models/` 里，每种 GLM 单独一个文件。GLM5.2 和 GLM5.3 都是 `GlmMoeDsa` / `AscendGlmMoeDsaForCausalLM`，写在 `models/glm52.js`。GLM5.1 写在 `models/glm51.js`。
 
 ## 文件
 

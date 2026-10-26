@@ -123,9 +123,8 @@ button, select { font:inherit; color:inherit; }
   padding:3px 10px; font-size:12px; cursor:pointer; color:var(--muted);
 }
 .alt button.is-on { background:var(--sheet); color:var(--ink); border-color:var(--sel-bd); }
-.paper-wrap { position:relative; width:1040px; max-width:100%; margin:8px auto 0; }
+.paper-wrap { position:relative; margin:8px 0 0; }
 .rail {
   position:absolute; left:28px; top:24px; bottom:36px; border-left:1.5px dashed #d5ddd6; pointer-events:none;
 }
-#paper { width:1040px; max-width:100%; }
 #paper .x6-graph { background:transparent; }

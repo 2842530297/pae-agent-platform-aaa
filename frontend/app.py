@@ -5,6 +5,8 @@ and the LLM chat proxy stay on the FastAPI parent.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import sys
@@ -18,10 +20,11 @@ if str(ROOT) not in sys.path:
 import gradio as gr
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
+from frontend.community_prs import FeatureCatalogError, loads_state, query_prs
 from frontend.host_analysis_api import router as host_analysis_router
 from frontend.static_cache import (
     HTML_NO_STORE,
@@ -46,13 +49,36 @@ SKILLS = ROOT / "skills"
 
 # Morning snapshot published by hucheng-star/vllm-ascend-monitor.
 # The Windows task pushes data/state.json at 07:00 Shanghai; this process
-# caches the body so each page view does not hit GitHub.
-_SNAPSHOT_URL = (
-    "https://raw.githubusercontent.com/hucheng-star/vllm-ascend-monitor/main/data/state.json"
-)
+# caches the body so each page view does not hit the upstream.
+# raw.githubusercontent.com is often reset from this network, so a failed
+# pull continues with the jsDelivr copies of the same file.
+_SNAPSHOT_URLS = tuple(dict.fromkeys(url for url in (
+    os.environ.get("PAE_COMMUNITY_SNAPSHOT_URL", "").strip(),
+    "https://raw.githubusercontent.com/hucheng-star/vllm-ascend-monitor/main/data/state.json",
+    "https://fastly.jsdelivr.net/gh/hucheng-star/vllm-ascend-monitor@main/data/state.json",
+    "https://gcore.jsdelivr.net/gh/hucheng-star/vllm-ascend-monitor@main/data/state.json",
+) if url))
 _SNAPSHOT_TTL_S = 600
 _SNAPSHOT_MIN_REFRESH_S = 30
 _snapshot_cache: dict[str, object] = {"at": 0.0, "body": b""}
+_log = logging.getLogger("uvicorn.error")
+
+
+async def _fetch_snapshot() -> bytes:
+    timeout = httpx.Timeout(20.0, connect=5.0)
+    errors: list[str] = []
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for url in _SNAPSHOT_URLS:
+            try:
+                resp = await client.get(url, headers={"User-Agent": "pae-community-daily", "Accept": "application/json"})
+                resp.raise_for_status()
+                if not resp.content.lstrip().startswith(b"{"):
+                    raise httpx.HTTPError("response is not a JSON object")
+                return resp.content
+            except httpx.HTTPError as exc:
+                errors.append(f"{url}: {exc}")
+                _log.warning("community snapshot fetch failed: %s (%s)", url, exc)
+    raise httpx.HTTPError("; ".join(errors) or "no snapshot url")
 
 
 async def _community_daily_snapshot(refresh: bool) -> Response:
@@ -62,10 +88,9 @@ async def _community_daily_snapshot(refresh: bool) -> Response:
     if isinstance(cached, bytes) and cached and age < (_SNAPSHOT_MIN_REFRESH_S if refresh else _SNAPSHOT_TTL_S):
         return Response(content=cached, media_type="application/json", headers={"Cache-Control": "no-store"})
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=True) as client:
-            resp = await client.get(_SNAPSHOT_URL, headers={"User-Agent": "pae-community-daily", "Accept": "application/json"})
-            resp.raise_for_status()
-    except httpx.HTTPError:
+        body = await _fetch_snapshot()
+    except httpx.HTTPError as exc:
+        _log.warning("community snapshot unavailable: %s", exc)
         if isinstance(cached, bytes) and cached:
             return Response(content=cached, media_type="application/json", headers={"Cache-Control": "no-store"})
         return Response(
@@ -74,7 +99,6 @@ async def _community_daily_snapshot(refresh: bool) -> Response:
             media_type="application/json",
             headers={"Cache-Control": "no-store"},
         )
-    body = resp.content
     _snapshot_cache["at"] = now
     _snapshot_cache["body"] = body
     return Response(content=body, media_type="application/json", headers={"Cache-Control": "no-store"})
@@ -301,6 +325,29 @@ def create_app() -> FastAPI:
     @app.get("/api/v1/community-daily/snapshot")
     async def community_daily_snapshot(refresh: int = 0):
         return await _community_daily_snapshot(bool(refresh))
+
+    @app.get("/api/v1/community-daily/prs")
+    async def community_daily_prs(
+        model: str = "",
+        feature: str = "",
+        category: str = "",
+        days: int = 30,
+        limit: int = 10,
+    ):
+        snap = await _community_daily_snapshot(False)
+        if snap.status_code != 200:
+            return snap
+        try:
+            state = loads_state(snap.body)
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+            return JSONResponse({"error": "snapshot unavailable"}, status_code=502)
+        try:
+            status, body = query_prs(
+                state, model=model, feature=feature, category=category, days=days, limit=limit,
+            )
+        except FeatureCatalogError:
+            return JSONResponse({"error": "feature catalog unavailable"}, status_code=503)
+        return JSONResponse(body, status_code=status)
 
     @app.middleware("http")
     async def legacy_static(request: Request, call_next):

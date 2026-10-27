@@ -24,13 +24,15 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
+  '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
+  '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
   'Host / ftrace / 线程打断 / CPU 迁移：activate_skill("host-analysis") 后用 get_host_context。数字只能来自该 tool（微秒），页上尚未在本地打开 trace 则请用户去中间「Host分析」页选择文件，不要编造时长。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。' +
-  '用户问怎么用、使用场景、使用说明或案例时：先 activate_skill("usage-guide")，按其中的案例讲使用场景、页面上能看什么、好处，以及怎么和助手配合，并请用户打开侧栏「使用说明和案例」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。社区日报上的 PR、Issue 条数以页面快照为准，不要编。';
+  '用户问怎么用、使用场景、使用说明或案例时：先 activate_skill("usage-guide")，按其中的案例讲使用场景、页面上能看什么、好处，以及怎么和助手配合，并请用户打开侧栏「使用说明和案例」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。社区日报的 Issue 条数和支持标记以页面为准；PR 列表只来自 search_community_prs。';
 
 let catalog = [];
 const activeSkills = {};
@@ -563,9 +565,9 @@ function systemWithSnap(snap) {
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，按 precision.pdMode 读 pd_mixed.md 或 pd_disagg.md，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。hybrid 时可再激活 profiling-query。';
   if (page === 'host-analysis') extra += '用户正在看 Host 线程分析。先 activate_skill("host-analysis")，再用 get_host_context 取数字；尚未在本地打开 trace 则请用户在本页选择文件，不要编造时长。';
-  if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。';
+  if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。overview.model 有值时再 activate_skill("community-daily")，用该模型 id 和 category=performance 调用 search_community_prs。items 是「性能」栏，relatedFeatures 是可能影响耗时的特性合入，categoryName 仍与模型页一致。';
   if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍负载/显存/调度/Host 四项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
-  if (page === 'community-daily') extra += '用户正在看社区日报。合入条数、Issue 数量和支持标记以页面快照为准，不要编。问某个特性怎么和本次 Profiling 或显存配合时，先 activate_skill("usage-guide")，本地数字仍走 profiling-query 或 kv-calculator。';
+  if (page === 'community-daily') extra += '用户正在看社区日报。问最近 PR 时先 activate_skill("community-daily")，用页面上的模型名或特性名调用 search_community_prs。功能、性能、修复、其他与模型页词条一致，用 category，不要把性能当特性。Issue 数量和支持标记以页面快照为准，不要编。问某个特性怎么和本次 Profiling 或显存配合时，先 activate_skill("usage-guide")，本地数字仍走 profiling-query 或 kv-calculator。';
   if (page === 'guide') extra += '用户正在看使用说明和案例。先 activate_skill("usage-guide")，按每一节的使用说明和案例讲场景、页面内容和怎么提问；操作顺序以说明页为准。说明页上的调度和 Host 数字是测试数据示例，不要当成用户当前测量。';
   extra += '\n\n## Skill 目录（Discovery：仅名称与描述）\n' + catalogDiscovery();
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
@@ -869,7 +871,42 @@ function makeTools() {
       isEnabled: enabled('read_fetch'),
     }),
   ];
-  return local.concat(meta, mem, sched, host, link, web);
+  const community = [
+    tool({
+      name: 'search_community_prs',
+      description: '按模型或特性读取社区日报最近的 PR。没指定时间时不要传 days，接口默认近 30 天；用户说了天数再传 days，最长 30。model 用 Profiling 的 overview.model。feature 只用特性目录里的名称，如 MTP、量化。功能、性能、修复、其他是模型页分类，用 category（performance / feature / bugfix / other）。category=performance 时，items 是性能栏，relatedFeatures 是同期命中特性、页面未标成性能的 PR。每条结果的 categoryName 与页面词条一致，features 是命中的特性。编号、标题和链接只引用返回结果。',
+      parameters: z.object({
+        model: z.string().optional().nullable(),
+        feature: z.string().optional().nullable(),
+        category: z.enum(['bugfix', 'feature', 'performance', 'other']).optional().nullable(),
+        days: z.number().int().min(1).max(30).optional().nullable(),
+        limit: z.number().int().min(1).max(20).optional().nullable(),
+      }),
+      execute: async ({ model, feature, category, days, limit }) => {
+        const q = new URLSearchParams();
+        if (model) q.set('model', String(model));
+        if (feature) q.set('feature', String(feature));
+        if (category) q.set('category', String(category));
+        if (days != null) q.set('days', String(days));
+        if (limit != null) q.set('limit', String(limit));
+        try {
+          const r = await fetch('/api/v1/community-daily/prs?' + q.toString(), { cache: 'no-store' });
+          const raw = await r.text();
+          try {
+            const data = JSON.parse(raw);
+            if (!r.ok && data && typeof data === 'object' && !data.error) data.error = 'HTTP ' + r.status;
+            return JSON.stringify(data);
+          } catch (e) {
+            return JSON.stringify({ error: '响应不是 JSON', status: r.status });
+          }
+        } catch (e) {
+          return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+        }
+      },
+      isEnabled: enabled('search_community_prs'),
+    }),
+  ];
+  return local.concat(meta, mem, sched, host, link, web, community);
 }
 
 function apiBase() {

@@ -17,6 +17,7 @@ node test/vllm-scheduler/engine.js
 PYTHONPATH="$ROOT" "$PYTHON" test/host-analysis/test_analyzer.py
 PYTHONPATH="$ROOT" "$PYTHON" test/host-analysis/test_table_io.py
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_api.py
+PYTHONPATH="$ROOT" "$PYTHON" test/community_prs.py
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_frontend.py
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_static_cache.py
 PYTHONPATH="$ROOT" "$PYTHON" test/verify_web_fetch_url.py

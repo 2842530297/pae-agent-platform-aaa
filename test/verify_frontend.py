@@ -357,14 +357,17 @@ def main() -> None:
             "get_host_context",
             "host-analysis",
             "paeEnsureHost",
+            "search_community_prs",
+            "overview.model",
         )
 
         cat = client.get("/skills/catalog.json")
-        _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "vllm-scheduler", "host-analysis", "#workload-analysis")
+        _ok(cat, "/skills/catalog.json", "profiling-query", "kv-calculator", "vllm-scheduler", "host-analysis", "community-daily", "search_community_prs", "#workload-analysis")
         _ok(client.get("/skills/profiling-query/SKILL.md"), "/skills/profiling-query/SKILL.md", "get_hot_ops")
         _ok(client.get("/skills/kv-calculator/SKILL.md"), "/skills/kv-calculator/SKILL.md", "estimate_memory", "get_servicelog_context")
         _ok(client.get("/skills/vllm-scheduler/SKILL.md"), "/skills/vllm-scheduler/SKILL.md", "simulate_scheduler", "pd_mixed.md", "pd_disagg.md")
         _ok(client.get("/skills/host-analysis/SKILL.md"), "/skills/host-analysis/SKILL.md", "get_host_context")
+        _ok(client.get("/skills/community-daily/SKILL.md"), "/skills/community-daily/SKILL.md", "search_community_prs", "overview.model")
         _ok(client.get("/skills/vllm-scheduler/references/pd_mixed.md"), "/skills/vllm-scheduler/references/pd_mixed.md", "max-num-seqs", "leftover")
         _ok(client.get("/skills/vllm-scheduler/references/pd_disagg.md"), "/skills/vllm-scheduler/references/pd_disagg.md", "kv_producer", "kv_consumer")
 

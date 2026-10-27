@@ -52,6 +52,15 @@
       "hint": "#guide"
     },
     {
+      "id": "community-daily",
+      "name": "社区日报最近 PR",
+      "description": "按模型或特性读取社区日报最近的 PR。用户问某模型或特性最近合入了什么时使用。分析性能且 Profiling 已认出模型时，用该模型 id 再查一次，作为社区背景。PR 编号、标题和链接只能来自 search_community_prs，不要编造。",
+      "handler": "local",
+      "status": "ready",
+      "tools": ["search_community_prs"],
+      "hint": "#community-daily"
+    },
+    {
       "id": "web-fetch",
       "name": "网页抓取",
       "description": "通过平台后端拉取公网 HTTPS 页面/文档纯文本。用户给出链接要摘要或核对在线文档时使用。内容只能来自 fetch_url，不要编造网页内容。",

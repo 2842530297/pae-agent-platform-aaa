@@ -261,6 +261,29 @@
 
   var graph = {
     source: '算子来自 vllm-ascend v0.30.0rc2 的 Qwen3.5/3.6-35B-A3B 文本解码层，两代同构。',
+    shapeTerms: [
+      { key: 'T', text: '这一步的 token 数。Prefill 是本步序列长度，decode 通常每个请求是 1。' },
+      { key: 'hidden', text: 'hidden_size，Qwen3.5/3.6-35B-A3B 是 2048。' },
+      { key: 'qkv', text: 'GDN 的 mixed_qkv 宽度。key_dim × 2 + value_dim = 8192。' },
+      { key: 'z', text: 'GDN 的输出门 z 的宽度，等于 value_dim = 4096。' },
+      { key: 'conv_dim', text: 'GDN 的 conv 状态宽度，等于 qkv 宽 8192。' },
+      { key: 'v_heads', text: 'GDN 的 V 头数，value 32 个头。' },
+      { key: 'head_dim', text: '注意力单头宽度。GDN 是 128，Full 的 Q/K 是 256。' },
+      { key: 'value_dim', text: 'GDN 拼回头后的 V 宽度，32 × 128 = 4096。' },
+      { key: 'q_dim', text: 'Full 层的 Q 宽度，16 × 256 = 4096。' },
+      { key: 'q', text: 'Full 层从 qkv 拆出的 Q 那一半。' },
+      { key: 'kv', text: 'Full 层从 qkv 拆出的 K/V，各 2 个头。' },
+      { key: 'heads', text: 'fuse 内部写的头维度，Full 层 Q/K 单头宽 256。' },
+      { key: 'experts', text: '路由专家总数，n_routed_experts = 256。' },
+      { key: 'inter', text: '专家 FFN 的中间宽度，moe_intermediate_size = 512。' },
+      { key: 'n', text: '按专家派发之后的行数。一个 token 会复制到它选中的每个专家上，所以通常大于 T。' },
+      { key: 'vocab', text: '词表大小，vocab_size = 248320。' },
+      { key: '16', text: 'GDN / Full 的 query 头数。' },
+      { key: '32', text: 'GDN 的 V 头数，也是 ssm 状态的第一维。' },
+      { key: '128', text: 'GDN 的 head_dim。' },
+      { key: '256', text: 'Full 层的 head_dim，也是路由专家总数 256。' },
+      { key: '8', text: '每个 token 选中的专家数，num_experts_per_tok = 8。' }
+    ],
     bookends: {
       head: [{ id: 'embed', label: 'Embedding' }],
       tail: [

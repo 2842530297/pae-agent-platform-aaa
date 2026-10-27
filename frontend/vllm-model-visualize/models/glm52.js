@@ -544,13 +544,13 @@
     link('n-in-w', 'n-in', 'left');
     link('n-in', 'a-h');
     y += 132;
-    add('a-h', 'tensor', rec(attn, 'h'), attnKey, cx(CX - 120, W), y, W, H);
-    add('a-w', 'weight', rec(attn, 'w_mla'), attnKey, cx(CX + 120, W), y, W, H);
+    add('a-w', 'weight', rec(attn, 'w_mla'), attnKey, cx(CX - 120, W), y, W, H);
+    add('a-h', 'tensor', rec(attn, 'h'), attnKey, cx(CX + 120, W), y, W, H);
     if (li) add('a-wk', 'weight', rec(li, 'wk'), 'li', xK, y, wK, H);
-    link('a-h', 'a-prolog');
-    link('a-w', 'a-prolog', 'down', '', 0, -12);
+    link('a-w', 'a-prolog', 'down', 'src');
+    link('a-h', 'a-prolog', 'down', 'src');
     y += 108;
-    add('a-prolog', 'fusion', rec(attn, 'prolog'), attnKey, cx(CX, 210), y, 210, H);
+    add('a-prolog', 'fusion', rec(attn, 'prolog'), attnKey, cx(CX, 280), y, 280, H);
     if (li) {
       add('a-qc', 'tensor', rec(li, 'qc'), 'li', xQ, y, wQ, H);
       add('a-wkk', 'op', rec(li, 'wkk'), 'li', xK, y, wK, H);

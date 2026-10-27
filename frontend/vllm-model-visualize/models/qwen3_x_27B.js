@@ -170,6 +170,15 @@
     ['swiglu', 'down'], ['wd', 'down'], ['down', 'out']
   ];
 
+  // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
+  // 卡片 name 仍是代码里的算子名。目前只填 GLM 样本里已证实的落点，
+  // qwen 特有核（GDN/gemma/KV cache/FIA/GEMM）等 profiling 数据到位后再补。
+  function setProfile(list, id, profile) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
+  }
+  setProfile(mlpNodes, 'swiglu', 'SwiGlu');
+  setProfile(fullNodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+
   var layers = [];
   for (var i = 0; i < 64; i++) {
     var full = i % 4 === 3;
@@ -477,6 +486,16 @@
     api.scene.height = y;
     return api.scene;
   };
+
+  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
+  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
+  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
+  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
+  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
+  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
+  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
+  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

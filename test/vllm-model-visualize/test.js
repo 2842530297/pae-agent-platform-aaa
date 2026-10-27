@@ -616,6 +616,22 @@ function flat(mods) {
   assert.ok(flat([q38.modules.gdn, q38.modules.full, q38.modules.moe]).some(function (n) { return n.name === name; }), 'qwen3_8 ' + name);
 });
 
+function prof(g, mod, id) {
+  var n = g.modules[mod].nodes.filter(function (x) { return x.id === id; })[0];
+  assert.ok(n, mod + ' ' + id);
+  return n.profile;
+}
+assert.strictEqual(prof(q35, 'full', 'fuse'), 'split_qkv_rmsnorm_mrope_kernel');
+assert.strictEqual(prof(q35, 'moe', 'gmm1'), 'aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul');
+assert.strictEqual(prof(q35, 'resid', 'nin'), 'GemmaRmsNorm\nAddRmsNormBias');
+assert.ok(q35.shapeTerms.some(function (t) { return t.key === 'hidden' && t.text.indexOf('4096') >= 0; }));
+var core35 = q35.modules.gdn.nodes.filter(function (n) { return n.id === 'core'; })[0];
+assert.strictEqual(core35.inner.nodes.filter(function (n) { return n.id === 'gating'; })[0].profile, 'fused_gdn_gating_kernel');
+assert.strictEqual(prof(q38, 'full', 'qn'), 'GemmaRmsNorm');
+assert.strictEqual(prof(q38, 'full', 'rope'), '_triton_rope');
+assert.strictEqual(prof(q38, 'moe', 'topk'), 'MoeGatingTopK');
+assert.ok(!q38.modules.full.nodes.some(function (n) { return n.profile === 'split_qkv_rmsnorm_mrope_kernel'; }));
+assert.ok(q38.shapeTerms.some(function (t) { return t.key === 'hidden' && t.text.indexOf('8192') >= 0; }));
 console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.layers.length + ' 层');
 
 // Qwen3.5/3.6-35B-A3B：两代同构的 MoE 35B，隐藏维 2048，256 专家选 8。

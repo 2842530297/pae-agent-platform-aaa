@@ -185,6 +185,56 @@
     ['smul', 'shared'], ['routed', 'add'], ['shared', 'add'], ['add', 'out']
   ];
 
+  // profile 是 kernel_details.csv 的 Name。2.4T 没有自己的 profiling，落点迁移自
+  // 同版本 vllm-ascend 的 Qwen3.5-35B-A3B（tp=4，22 步，rank0 20260903130152032）。
+  // 同一条代码路径，核名不带形状。大 T 的 GEMM 才换 MatMulV3，照 35B 只标 V2。
+  // 一个节点对应多个设备核时用 \n 分隔（prefill / decode，或 L1 / L2 起）。
+  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
+  var PROF_GMM = 'aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul';
+  var PROF_DELTA = 'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRule_ChunkGatedDeltaRule\naclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule';
+  var PROF_SIG = 'aclnnSigmoid_SigmoidAiCore_Sigmoid';
+  function setProfile(list, id, profile) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
+  }
+
+  setProfile(gdnNodes, 'qkv', PROF_MM);
+  setProfile(gdnNodes, 'ba', PROF_MM);
+  setProfile(gdnNodes, 'core', PROF_DELTA);
+  setProfile(gdnNodes, 'rms', '_layer_norm_fwd_1pass_kernel_npu');
+  setProfile(gdnNodes, 'o', PROF_MM);
+  var gdnCore = gdnNodes.filter(function (n) { return n.id === 'core'; })[0].inner.nodes;
+  setProfile(gdnCore, 'conv', 'CausalConv1d');
+  setProfile(gdnCore, 'gating', 'fused_gdn_gating_kernel');
+  setProfile(gdnCore, 'l2q', 'l2norm_fwd_kernel2');
+  setProfile(gdnCore, 'l2k', 'l2norm_fwd_kernel2');
+  setProfile(gdnCore, 'rec', PROF_DELTA);
+
+  // 没有 mrope 融合核。qn/kn 是 npu_gemma_rms_norm，35B 样本里 L1 的同名算子落到 GemmaRmsNorm。
+  // rope 是 npu_rotary_embedding。35B 把 RoPE 收进 split_qkv_rmsnorm_mrope_kernel，样本里没有单独的 RoPE 核。
+  // v0.30.0rc2 在有 Triton 时（这份样本有 Triton 核）落到 _triton_rope。
+  setProfile(fullNodes, 'qkv', PROF_MM);
+  setProfile(fullNodes, 'qn', 'GemmaRmsNorm');
+  setProfile(fullNodes, 'kn', 'GemmaRmsNorm');
+  setProfile(fullNodes, 'rope', '_triton_rope');
+  setProfile(fullNodes, 'cacheop', 'aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache');
+  setProfile(fullNodes, 'fia', 'FusedInferAttentionScore');
+  setProfile(fullNodes, 'sig', PROF_SIG);
+  setProfile(fullNodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(fullNodes, 'o', PROF_MM);
+
+  setProfile(moeNodes, 'gate', PROF_MM);
+  setProfile(moeNodes, 'topk', 'MoeGatingTopK');
+  setProfile(moeNodes, 'gmm1', PROF_GMM);
+  setProfile(moeNodes, 'gmm2', PROF_GMM);
+  setProfile(moeNodes, 'swiglu', 'SwiGlu');
+  setProfile(moeNodes, 'gu', PROF_MM);
+  setProfile(moeNodes, 'down', PROF_MM);
+  setProfile(moeNodes, 'gs', PROF_MM);
+  setProfile(moeNodes, 'sswiglu', 'SwiGlu');
+  setProfile(moeNodes, 'ssig', PROF_SIG);
+  setProfile(moeNodes, 'smul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(moeNodes, 'add', 'aclnnAdd_AddAiCore_Add');
+
   var layers = [];
   for (var i = 0; i < 92; i++) {
     var full = i % 4 === 3;
@@ -197,6 +247,31 @@
 
   var graph = {
     source: '算子来自 vllm-ascend v0.30.0rc2 的 Qwen3.8-2.4T-A95B 文本解码层。',
+    shapeTerms: [
+      { key: 'T', text: '这一步的 token 数。Prefill 是本步序列长度，decode 通常每个请求是 1。' },
+      { key: 'hidden', text: 'hidden_size，Qwen3.8-2.4T-A95B 是 8192。' },
+      { key: 'qkv', text: 'GDN 的 mixed_qkv 宽度。key_dim × 2 + value_dim = 20480。' },
+      { key: 'z', text: 'GDN 的输出门 z 的宽度，等于 value_dim = 16384。' },
+      { key: 'conv_dim', text: 'GDN 的 conv 状态宽度，等于 qkv 宽 20480。' },
+      { key: 'v_heads', text: 'GDN 的 V 头数，value 128 个头。' },
+      { key: 'head_dim', text: '注意力单头宽度。GDN 是 128，Full 的 Q/K 是 256。' },
+      { key: 'value_dim', text: 'GDN 拼回头后的 V 宽度，128 × 128 = 16384。' },
+      { key: 'q_dim', text: 'Full 层的 Q 宽度，64 × 256 = 16384。' },
+      { key: 'q', text: 'Full 层从 qkv 拆出的 Q 那一半。' },
+      { key: 'kv', text: 'Full 层从 qkv 拆出的 K/V，各 4 个头。' },
+      { key: 'heads', text: 'Full 层 RoPE 写的头那一维。Q 64 个头，K 4 个头，单头宽 256。' },
+      { key: 'experts', text: '路由专家总数，n_routed_experts = 512。' },
+      { key: 'inter', text: '专家 FFN 的中间宽度，moe_intermediate_size = 2048。shared expert 同样是 2048。' },
+      { key: 'n', text: '按专家派发之后的行数。一个 token 会复制到它选中的每个专家上，所以通常大于 T。' },
+      { key: 'vocab', text: '词表大小，vocab_size = 248320。' },
+      { key: '16', text: 'GDN 的 query / key 头数。' },
+      { key: '64', text: 'Full 层的 query 头数。' },
+      { key: '4', text: 'Full 层的 K/V 头数。' },
+      { key: '128', text: 'GDN 的 V 头数，也是 GDN 的 head_dim，以及 ssm 状态的第一维。' },
+      { key: '256', text: 'Full 层的 head_dim。' },
+      { key: '10', text: '每个 token 选中的专家数，num_experts_per_tok = 10。' },
+      { key: '512', text: '路由专家总数。' }
+    ],
     bookends: {
       head: [{ id: 'embed', label: 'Embedding' }],
       tail: [
@@ -588,6 +663,19 @@
     api.scene.height = y;
     return api.scene;
   };
+
+  setProfile(graph.modules.resid.nodes, 'nin', 'GemmaRmsNorm\nAddRmsNormBias');
+  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
+  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
+  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
+  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
+  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
+  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
+  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
+  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
+  setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
+  setProfile(graph.modules.lmhead.nodes, 'am', 'aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2');
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

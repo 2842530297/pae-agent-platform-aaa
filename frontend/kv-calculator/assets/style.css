@@ -245,7 +245,6 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .kpi-tag.log { color: var(--accent); border: 1px solid var(--accent); }
 .kpi-tag.est { color: var(--accent); border: 1px solid var(--accent); }
 .m-tag { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
-.m-calc { font-size: 11px; color: var(--text-faint); }
 /* 预估明细公式列:符号公式 muted,与"代入"列区分 */
 .f-sym { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
 

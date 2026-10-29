@@ -85,8 +85,15 @@
     const hbm = parseFloat(dget(defaults, "npu_hbm_gb", null) !== null ? defaults.npu_hbm_gb : 64);
     const osRes = parseFloat(dget(defaults, "os_reserved_gb", null) !== null ? defaults.os_reserved_gb : 3.5);
     const util = parseFloat(dget(defaults, "gpu_memory_utilization", null) !== null ? defaults.gpu_memory_utilization : 0.9);
+    // 日志实测锚点(JS-only 扩展,Python 引擎无此键;golden 输入不含 → 对拍不变):
+    // 混合口径下依赖组未偏离的组件直接采用服务化日志实测值
+    const logActAnchor = dget(defaults, "log_anchor_peak_activation_gb", null);
+    const hasLogActAnchor = logActAnchor !== null && logActAnchor !== undefined;
     let peakAct, peakActSrc;
-    if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
+    if (hasLogActAnchor) {
+      peakAct = parseFloat(logActAnchor);
+      peakActSrc = "log_anchor";
+    } else if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
       peakAct = parseFloat(opts.peakActivationOverride);
       peakActSrc = "family_override";
     } else if (v4Layout) {
@@ -97,14 +104,24 @@
       peakActSrc = "memory_defaults_default";
     }
     const nonTorchOverride = opts.nonTorchOverride !== undefined ? opts.nonTorchOverride : null;
-    let nonTorch = nonTorchOverride !== null
-      ? parseFloat(nonTorchOverride)
-      : parseFloat(deviceMapLookup(defaults, "non_torch_gb_by_device",
-        parseFloat(dget(defaults, "non_torch_gb", null) !== null ? defaults.non_torch_gb : 0.1)));
+    const logNtAnchor = dget(defaults, "log_anchor_non_torch_gb", null);
+    const hasLogNtAnchor = logNtAnchor !== null && logNtAnchor !== undefined;
+    let nonTorch = hasLogNtAnchor
+      ? parseFloat(logNtAnchor)
+      : (nonTorchOverride !== null
+        ? parseFloat(nonTorchOverride)
+        : parseFloat(deviceMapLookup(defaults, "non_torch_gb_by_device",
+          parseFloat(dget(defaults, "non_torch_gb", null) !== null ? defaults.non_torch_gb : 0.1))));
 
-    // EP-aware per-rank 权重
+    // EP-aware per-rank 权重;日志实测锚点优先于一切推导(实测为权威值,
+    // 锚定后跳过 v4 replicated / quant residual 等校准追加)
+    const logWeightAnchor = dget(defaults, "log_anchor_weight_gb_per_npu", null);
+    const hasLogWeightAnchor = logWeightAnchor !== null && logWeightAnchor !== undefined;
     let weightPerNpu, weightSrc;
-    if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
+    if (hasLogWeightAnchor) {
+      weightPerNpu = parseFloat(logWeightAnchor);
+      weightSrc = "log_anchor";
+    } else if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
       weightPerNpu = parseFloat(opts.weightPerNpuOverride);
       weightSrc = weightPerNpuSource || "ep_aware";
     } else {
@@ -112,7 +129,7 @@
       weightSrc = "weight_gb/TP";
     }
     // V4 replicated-modules 校准项
-    if (v4Layout && !(weightPerNpuSource || "").startsWith("cli_override")
+    if (!hasLogWeightAnchor && v4Layout && !(weightPerNpuSource || "").startsWith("cli_override")
         && !(weightPerNpuSource || "").startsWith("v4_ckpt_analytic")) {
       const v4RepMap = dget(defaults, "v4_replicated_modules_gb_by_device", null) || {};
       const devKey = String(dget(defaults, "device_hbm_key", null) || "");
@@ -134,7 +151,7 @@
         break;
       }
     }
-    if (weightResidual) {
+    if (weightResidual && !hasLogWeightAnchor) {
       weightPerNpu += weightResidual;
       weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
     }
@@ -148,7 +165,7 @@
 
     // ---------- V4 分层结构分支 ----------
     if (v4Layout) {
-      if (nonTorchOverride === null) {
+      if (nonTorchOverride === null && !hasLogNtAnchor) {
         const v4Nt = dget(defaults, "v4_non_torch_gb", null);
         if (v4Nt !== null && v4Nt !== undefined) nonTorch = parseFloat(v4Nt);
       }

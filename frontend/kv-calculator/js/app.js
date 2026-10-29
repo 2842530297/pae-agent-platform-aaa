@@ -14,7 +14,10 @@
     result: null,
     error: null,
     profiling: null,      // Profiling 并行摘要(不含日志锚点)
-    servicelog: null,     // 服务化日志锚点(get('servicelog') 映射后)
+    servicelog: null,     // 服务化日志锚点(get('servicelog') 映射后;含 baseCaliber 口径基线)
+    logDiverged: false,   // 口径相关参数是否偏离日志部署(激活混合口径)
+    logGroups: null,      // 逐依赖分组偏离 {device,budget,weight,act,nonTorch}
+    logHybrid: null,      // 混合口径引擎运行结果(日志锚点注入;偏离且可锚定时)
   };
 
   // ---------- 表单字段定义 ----------
@@ -263,6 +266,92 @@
     requestAnimationFrame(() => { rafPending = false; recompute(); });
   }
 
+  /** 混合口径引擎运行:按依赖分组(state.logGroups),组未偏离的组件把日志
+   *  实测值作为锚点注入 defaults(OS 走既有 os_reserved_gb = 名义HBM−设备可见;
+   *  权重/峰值激活/non-torch 走引擎 log_anchor_* 键,优先于一切推导),
+   *  偏离组件按当前表单参数预估;引擎按混合链推导可用 KV / tokens,
+   *  KV Cache Memory 面板与 KPI 共用该结果。无可锚定组件返回 null(退回纯估算)。 */
+  function computeLogHybrid(input, defaultsOv, result, groupsOverride) {
+    const log = state.servicelog;
+    const groups = groupsOverride || state.logGroups || {};
+    const c = result.combinations && result.combinations[0];
+    if (!log || !c) return null;
+    const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
+    const memLines = Array.isArray(log.mem_lines) ? log.mem_lines : [];
+    const wList = Array.isArray(log.weights_gb) ? log.weights_gb.map(num).filter((v) => v !== null) : [];
+    const avail = num(log.kv_avail_gib);
+    const wTake = num(log.weights_take_gib);
+    const ntLog = num(log.non_torch_gib);
+    const hbmLog = num(log.npu_hbm_gib);
+    const utilLog = num(log.gpu_memory_utilization);
+    const nominal = Number(result.npu_hbm_gb);
+    const defaults = Object.assign({}, defaultsOv || KVC.DATA.memoryDefaults);
+    const src = { os: false, weight: false, act: false, nonTorch: false, util: false };
+    let anchored = 0;
+
+    // 设备可见总量(实测 HBM):mem_lines 的 worker 分解行优先,其次 # NPU memory 行
+    const visible = memLines.length ? num(memLines[0].hbmTotal) : hbmLog;
+    // OS 锚点:预算组未偏离且可得设备可见总量 → os = 名义 HBM − 可见
+    if (!groups.budget && visible !== null && Number.isFinite(nominal)) {
+      const os = nominal - visible;
+      if (os >= 0) { defaults.os_reserved_gb = os; src.os = true; anchored++; }
+    }
+    // 权重锚点:权重组未偏离 → 实测权重(worker 分解行的该值;反解口径取
+    // weights_take 或逐 rank 最大,与实测口径展示同源)
+    if (!groups.weight) {
+      const w = memLines.length ? num(memLines[0].weights)
+        : (wTake !== null ? wTake : (wList.length ? Math.max(...wList) : null));
+      if (w !== null) { defaults.log_anchor_weight_gb_per_npu = w; src.weight = true; anchored++; }
+    }
+    // 激活 / non-torch 锚点:worker 分解行全组件实测直接取;反解口径由
+    // 预算(日志)−权重(日志)−可用KV(日志)−nonTorch(日志) 反解 act(+nt)
+    if (memLines.length) {
+      const a = num(memLines[0].act);
+      if (!groups.act && a !== null) { defaults.log_anchor_peak_activation_gb = a; src.act = true; anchored++; }
+      const nt = num(memLines[0].nonTorch);
+      if (!groups.nonTorch && nt !== null) { defaults.log_anchor_non_torch_gb = nt; src.nonTorch = true; anchored++; }
+    } else if (avail !== null) {
+      const w = wTake !== null ? wTake : (wList.length ? Math.max(...wList) : null);
+      const hbm = visible !== null ? visible : (Number.isFinite(nominal) ? nominal : null);
+      if (w !== null && hbm !== null && utilLog !== null) {
+        const actNt = hbm * utilLog - w - avail - (ntLog !== null ? ntLog : 0);
+        if (actNt > 0 && !groups.act) {
+          // non-torch 实测缺省时:act 锚点 = actNt − 引擎 nt,保持 act+nt 合计 = 实测
+          const ntEff = ntLog !== null ? ntLog : num(c.non_torch_gb);
+          defaults.log_anchor_peak_activation_gb = Math.max(0, actNt - (ntEff !== null ? ntEff : 0));
+          src.act = true; anchored++;
+        }
+        if (!groups.nonTorch && ntLog !== null) {
+          defaults.log_anchor_non_torch_gb = ntLog; src.nonTorch = true; anchored++;
+        }
+      }
+    }
+    // util 行来源标注:当前表单 util 与日志一致 → 日志
+    src.util = utilLog !== null && Math.abs(utilLog - Number(c.gpu_memory_utilization)) < 1e-9;
+    if (!anchored) return null;
+    let r = null;
+    try {
+      r = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)), { defaults: defaults });
+    } catch (e) {
+      return null;
+    }
+    return { result: r, src: src, anchored: anchored };
+  }
+
+  /** 查询层 estimate/apply(what-if)复用:按给定 input 相对日志基线的偏离分组
+   *  计算混合口径运行(与页面同一套锚点逻辑);无基线/口径对齐/无可锚定组件
+   *  返回 null(调用方退回纯引擎估算)。注意:buildEffInput 不含表单 ADV 覆盖,
+   *  ADV 级偏离只有页面 recompute 能看到,此处按 input 可见口径判定。 */
+  function computeHybridFor(input, result) {
+    const base = state.servicelog && state.servicelog.baseCaliber;
+    if (!base || !result) return null;
+    const curCal = KVC.logCaliber.captureCaliber(input,
+      KVC.DATA.memoryDefaults, state.customConfig !== null);
+    if (KVC.logCaliber.caliberAligned(base, curCal)) return null;
+    return computeLogHybrid(input, null, result,
+      KVC.logCaliber.divergedGroups(base, curCal));
+  }
+
   /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:按 config 判定显隐。 */
   function isDsaConfig() {
     const raw = state.customConfig !== null ? state.customConfig
@@ -296,11 +385,24 @@
   function recompute() {
     updateDerived();
     updateC8Availability();
-    updatePrefillHint();
     const input = buildEffInput();
     const overrides = {};
     const defaultsOv = buildDefaultsOverride();
     if (defaultsOv) overrides.defaults = defaultsOv;
+    // 日志口径判定:整体对齐 = 实测口径为主;偏离后按依赖分组混合——
+    // 未偏离组件沿用日志实测锚点、偏离组件按当前参数预估(views 与提示行
+    // 读 state.logDiverged / state.logGroups,须在渲染前算好)
+    const baseCal = state.servicelog && state.servicelog.baseCaliber;
+    if (baseCal) {
+      const curCal = KVC.logCaliber.captureCaliber(input,
+        defaultsOv || KVC.DATA.memoryDefaults, state.customConfig !== null);
+      state.logDiverged = !KVC.logCaliber.caliberAligned(baseCal, curCal);
+      state.logGroups = KVC.logCaliber.divergedGroups(baseCal, curCal);
+    } else {
+      state.logDiverged = false;
+      state.logGroups = null;
+    }
+    updatePrefillHint();
     let result = null, error = null;
     try {
       result = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)), overrides);
@@ -312,12 +414,16 @@
     updatePrefillHint();   // 在 result 之后(设备推断注取 result.npu_hbm_gb 名义值)
     KVC.deployConfig.render(input);   // 错误时也展示(记录本次尝试的配置)
     if (error) {
+      state.logHybrid = null;
       el("error-bar").hidden = false;
       el("error-bar").textContent = "计算失败:" + error;
       KVC.kpi.renderError();
       for (const v of ["weight-split", "kv-memory", "sweep-chart", "structure"]) el(v).innerHTML = "";
     } else {
       el("error-bar").hidden = true;
+      // 偏离且有可锚定组件 → 混合口径引擎运行(面板/KPI 的"预估"主值来源)
+      state.logHybrid = (state.servicelog && state.logDiverged)
+        ? computeLogHybrid(input, defaultsOv, result) : null;
       KVC.kpi.render(result);
       KVC.structure.renderWeightSplit(result);
       KVC.kvMemory.render(result);
@@ -358,6 +464,10 @@
         || KVC.DATA.memoryDefaults.npu_hbm_gb;
       html += `<span class="src-note">设备 HBM ${nominal} GiB,推断为 ` +
         state.deviceInferred.device + (state.deviceInferred.device === "A2" ? "(若为 A3 双 die 请手动切换)" : "") + `</span>`;
+    }
+    if (state.logDiverged) {
+      // 混合口径:偏离只影响其依赖组件——受影响项按当前参数预估,其余沿用日志实测
+      html += `<span class="src-note">参数已偏离日志部署(混合口径:受影响组件按当前参数预估,其余沿用日志实测)</span>`;
     }
     node.hidden = false;
     node.classList.remove("warn");
@@ -487,6 +597,7 @@
       name: data.name || null,
       slot: data.slot || null,
       world_size: data.world_size,
+      gpu_memory_utilization: data.gpu_memory_utilization,
       kv_tokens: data.kv_tokens,
       max_conc: data.max_conc,
       kv_avail_gib: data.kv_avail_gib,
@@ -525,8 +636,10 @@
    *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
    *  gpu_memory_utilization、num_speculative_tokens、block_size、
    *  prefix_caching/async_scheduling(布尔→三态)、pp_layer_partition;
-   *  日志实测锚点存 state.servicelog；Profiling 并行摘要存 state.profiling。 */
-  function applyData(data) {
+   *  日志实测锚点存 state.servicelog；Profiling 并行摘要存 state.profiling。
+   *  opts.keepBaseline:agent 桥两遍预填时第二遍携带 overrides 重填,保住第一遍
+   *  (纯日志预填)建立的口径基线,使被覆盖键立即判为偏离。 */
+  function applyData(data, opts) {
     if (!data || typeof data !== "object") return false;
     if (data.action === "cleared") {
       state.profiling = null;
@@ -539,6 +652,9 @@
     }
     const src = data.source || null;
     const logish = hasLogPayload(data);
+    // keepBaseline:沿用上一次预填建立的口径基线(无则按本遍结果重新快照)
+    const keepBase = (opts && opts.keepBaseline && state.servicelog
+      && state.servicelog.baseCaliber) || null;
     if (logish) state.servicelog = extractServicelogState(data);
     else state.servicelog = null;
     if (src === "servicelog") {
@@ -616,6 +732,13 @@
     if (data.ep !== undefined && data.ep !== null && data.ep !== ""
         && Number.isFinite(Number(data.ep)) && Number(data.ep) >= 0) {
       el("f-ep").value = String(Math.trunc(Number(data.ep)));
+    }
+    // 口径基线:预填完成瞬间的表单口径快照(log_caliber 的口径键集合);
+    // 此后表单与快照不一致 = 偏离(state.logDiverged,由 recompute 判定)
+    if (state.servicelog) {
+      state.servicelog.baseCaliber = keepBase || KVC.logCaliber.captureCaliber(
+        buildEffInput(), buildDefaultsOverride() || KVC.DATA.memoryDefaults,
+        state.customConfig !== null);
     }
     updateDerived();
     scheduleRecompute();
@@ -706,7 +829,7 @@
   }
 
   KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange,
-    selectByName, applyProfiling, applyData, refreshPrefill, readServicelog };
+    selectByName, applyProfiling, applyData, refreshPrefill, readServicelog, computeHybridFor };
 })(globalThis);
 
 document.addEventListener("DOMContentLoaded", () => KVC.app.init());

@@ -6,9 +6,9 @@
 - 助手：`frontend/query/kv_calculator.js` → `PA.query.get('memory')`（`get_context` / `estimate` / `apply`）
 - 联动：父页 `postMessage({ type: 'pae-memory-init', action: 'refresh'|'cleared', …Profiling 非日志字段 })`，页内 `refreshPrefill` 预填表单
 - **数据来源标注**：「选择模型」下一行状态 chips——挂载时显示 `服务化日志` / `Profiling`（日志蓝、挂载绿），未挂载时显示 `模型参考默认` 并提示"未挂载服务化日志 / Profiling"；日志 HBM 推断设备时第二行显示名义值（如 `设备 HBM 64 GiB,推断为 A2`）
-- **服务化日志预填**：工作台挂载服务化日志后，壳 [`scheduler_host.js`](../query/scheduler_host.js) 注册 `PA.query.get('servicelog')`；`get_context()` 把 `found` 映射为 KV 字段（模型/TP/DP/PP/EP/mml/mns/mnbt/util/block_size/MTP/前缀缓存/异步调度及 kv_tokens 等锚点）。表单与 `PA.memory.apply({from:'servicelog'})` 都读这一源，日志为权威基准、覆盖 Profiling 同名字段。助手 `get_servicelog_context` 同源且不必打开显存 iframe。**设备推断**：日志含 `# NPU memory: total=X GiB` 时按容量映射（112/128→950PR、96/144→950DT、64→A2；64G 双 die=A3 日志不可判，默认 A2 并提示手动切换）。**实测口径渲染**：日志锚点存在时，KPI 三个 tile 与「KV Cache Memory 估算」面板切到 vLLM 记账实测口径——优先用 `worker.py:819` 显存分解行全组件实测（NPU HBM 名义（设备表）− OS 预留（=名义−设备可见总量，如 64−60.96=3.04）= 设备可见总量 × util → vLLM 预算 − 权重/峰值激活/non-torch = 可用 KV，链路精确自洽；NPU graph 预算外未计入；PP/TP 逐 stage 实测表、绑定 rank（可用 KV 最小）标注）；无 819 行时回退 Available KV/权重反解口径；关键行附引擎估算对照；无锚点时维持名义估算口径。模型名支持去后缀模糊命中（`DeepSeek-V4-Flash-w8a8-mtp` → DeepSeek-V4-Flash），未命中时模型选择下方红字警告
+- **服务化日志预填**：工作台挂载服务化日志后，壳 [`scheduler_host.js`](../query/scheduler_host.js) 注册 `PA.query.get('servicelog')`；`get_context()` 把 `found` 映射为 KV 字段（模型/TP/DP/PP/EP/mml/mns/mnbt/util/block_size/MTP/前缀缓存/异步调度及 kv_tokens 等锚点）。表单与 `PA.memory.apply({from:'servicelog'})` 都读这一源，日志为权威基准、覆盖 Profiling 同名字段。助手 `get_servicelog_context` 同源且不必打开显存 iframe。**设备推断**：日志含 `# NPU memory: total=X GiB` 时按容量映射（112/128→950PR、96/144→950DT、64→A2；64G 双 die=A3 日志不可判，默认 A2 并提示手动切换）。**实测口径渲染**：日志锚点存在时，KPI 三个 tile 与「KV Cache Memory 估算」面板切到 vLLM 记账实测口径——优先用 `worker.py:819` 显存分解行全组件实测（NPU HBM 名义（设备表）− OS 预留（=名义−设备可见总量，如 64−60.96=3.04）= 设备可见总量 × util → vLLM 预算 − 权重/峰值激活/non-torch = 可用 KV，链路精确自洽；NPU graph 预算外未计入；PP/TP 逐 stage 实测表、绑定 rank（可用 KV 最小）标注）；无 819 行时回退 Available KV/权重反解口径；无锚点时维持名义估算口径。**口径单值三态**：有日志且对齐 → 日志实测；有日志且参数偏离 → 混合（无可锚定组件退纯预估）；无日志 → 纯预估——KPI 与面板均只显示一个值，不再并列「日志+预估」双值（括号估算对照已移除）。**口径偏离（混合口径）**：预填完成瞬间对表单口径做基线快照（`js/log_caliber.js` 的口径键集合）；此后参数偏离**不一刀切切回预估**——按预算链组件的依赖分组逐项判定，依赖组未偏离的组件把日志实测值作为锚点注入引擎（OS=名义HBM−设备可见走既有 `os_reserved_gb`；权重/峰值激活/non-torch 走引擎 `log_anchor_*` defaults 键，JS-only 扩展、golden 输入不含故对拍不变），偏离组件按当前表单参数预估。**改量化只重估「权重(每卡)」、改 gpu_memory_utilization 只重估预算链、其余参数按各自依赖组重估对应项**；可用 KV / KV Cache Size 由引擎按混合链精确推导（tokens/分块/布局随当前输入）。依赖分组：设备→HBM/OS；设备+util+os覆盖→vLLM 预算；模型/量化/TP/EP/DP/PP/MTP/卡数/自定义config→权重；模型/act覆盖→峰值激活；模型/nt覆盖/设备→non-torch。KPI 单行三态（对齐=日志实测、偏离=混合值标「预估」、无可锚定/无日志=纯预估）；面板混合链逐行标注「日志/预估/推算」；助手 `estimate`/`apply` 返回 `caliber: "mixed"|"estimate"` 同口径。改回与日志一致即恢复实测口径为主，「重置」回挂载预填（重新对齐）。长度/mml/mns/mnbt/前缀缓存不影响显存构成不触发偏离；block_size 触发偏离但不锚定任何组件（仅布局重算）。模型名支持去后缀模糊命中（`DeepSeek-V4-Flash-w8a8-mtp` → DeepSeek-V4-Flash），未命中时模型选择下方红字警告
 - 数据桥：`PA.memory.apply(args)` 读取数据(显式参数 / Profiling 上下文)传输给计算器预填表单并执行 kvcache 分析,同步返回精简结果;`estimate` 只算不动表单
-- 回归：`node test/kv-calculator/unit.mjs`（仓库根，不访问网络）
+- 回归：`node test/kv-calculator/unit.mjs`（仓库根，不访问网络）；口径对齐判定另见 `node test/kv-calculator/log_caliber.mjs`
 
 ## 使用
 
@@ -38,7 +38,7 @@
 
 | 区块 | 内容 |
 |---|---|
-| KPI 计算器 | 可用 KV(GiB)/ KV 池 tokens / 每 token KV / block_size / 每请求 blocks / 三口径并发 |
+| KPI 计算器 | 可用 KV(GiB)/ KV 池 tokens / 每 token KV / block_size / 每请求 blocks / 三口径并发（KV Cache Memory/Size 单行三态：对齐=日志实测、偏离=混合值标「预估」、无日志=预估） |
 | 权重分片 | 组件 / 全量权重 / 分片规则 / 每卡权重(全量列由规则推导:÷EP/÷TP×N、复制×1) |
 | KV Cache Memory 估算 | 显存构成环形图(扇区/图例 hover 双向联动:悬停扇区上浮凸显、其余退隐)+ 显存预算链表格(HBM → −OS → ×util → −权重/激活/non-torch → 可用 KV)+ KV 估算明细(每请求内存典型/@mml、池容量、并发) |
 | 命中率×并发曲线 | 11 档前缀命中率扫描,hover 看共享前缀 blocks / 私有长度 / 每请求 blocks |
@@ -88,10 +88,12 @@ js/engine/            计算引擎(与 Python 逐函数对译,零 DOM,Node 可 r
 js/models.js          【生成】模型库(family → 模型,干净名,8 模型)
 js/views/             KPI / 瀑布图 / 并发曲线 / 组合表 / 结构分解
 js/app.js             表单编排(级联选择/重算)
+js/log_caliber.js     日志口径对齐判定(纯函数,零 DOM,Node 可 require)
 tools/build_presets.py 构建脚本(读源仓库,只读)
 tools/model_configs/  额外模型的官方 config(ModelScope 拉取,离线内置)
 ../../test/kv-calculator/golden.mjs  golden 对拍(29 case,strict 零容差)
 ../../test/kv-calculator/unit.mjs    纯函数单测
+../../test/kv-calculator/log_caliber.mjs  口径对齐判定单测
 ```
 
 ## 维护纪律

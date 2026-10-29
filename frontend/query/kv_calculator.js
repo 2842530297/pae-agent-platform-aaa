@@ -42,14 +42,19 @@
     return input;
   }
 
-  function slim(result, input, error) {
+  function slim(result, input, error, hybrid) {
     if (error) return { error: String(error), phase: "evaluate" };
     if (!result) return { error: "尚未完成计算", phase: "empty" };
     var c = result.combinations && result.combinations[0];
     if (!c) return { error: "计算结果为空", phase: "empty" };
     var serving = (input && input.serving) || {};
+    // 混合口径(hybrid):服务化日志实测锚点 + 当前参数的引擎运行(参数偏离日志
+    // 基线时,与页面「混合」主值同源);缺省为纯引擎估算
+    var ch = (hybrid && hybrid.result && hybrid.result.combinations
+      && hybrid.result.combinations[0]) || null;
     return {
       ok: true,
+      caliber: ch ? "mixed" : "estimate",
       assumptions: {
         model: input && input.model,
         quantization: input && input.quantization,
@@ -64,18 +69,18 @@
       combo: { dp: c.dp, tp: c.tp, ep: c.ep, label: c.label },
       gib: {
         npu_hbm: result.npu_hbm_gb,
-        os_reserved: c.os_reserved_gb,
-        free_hbm: c.free_hbm_gb,
-        vllm_budget: c.vllm_budget_gb,
-        weight_per_rank: c.weight_per_npu_gb,
-        peak_activation: c.peak_activation_gb,
-        non_torch: c.non_torch_gb,
-        budget_per_rank: c.budget_per_npu_gb,
-        available_kv: c.available_kv_gb,
+        os_reserved: ch ? ch.os_reserved_gb : c.os_reserved_gb,
+        free_hbm: ch ? ch.free_hbm_gb : c.free_hbm_gb,
+        vllm_budget: ch ? ch.vllm_budget_gb : c.vllm_budget_gb,
+        weight_per_rank: ch ? ch.weight_per_npu_gb : c.weight_per_npu_gb,
+        peak_activation: ch ? ch.peak_activation_gb : c.peak_activation_gb,
+        non_torch: ch ? ch.non_torch_gb : c.non_torch_gb,
+        budget_per_rank: ch ? ch.budget_per_npu_gb : c.budget_per_npu_gb,
+        available_kv: ch ? ch.available_kv_gb : c.available_kv_gb,
       },
       pool: {
-        tokens: c.kv_pool_tokens,
-        num_blocks: c.num_blocks,
+        tokens: ch ? ch.kv_cache_size : c.kv_pool_tokens,
+        num_blocks: ch ? ch.num_blocks : c.num_blocks,
         block_size: c.block_size,
         kv_bytes_per_token: result.kv_bytes_per_token,
       },
@@ -86,6 +91,18 @@
         max_num_seqs: result.max_num_seqs,
       },
     };
+  }
+
+  // 会改变显存口径的 apply 覆盖键(与 KVC.logCaliber 的口径键对应);
+  // 覆盖任一键时先以纯日志数据预填建立基线,再合并覆盖重填(keepBaseline)
+  var CALIBER_OVERRIDE_KEYS = ["tp", "dp", "pp", "pipeline_parallel_size", "ep",
+    "num_npus", "quantization", "device_type", "gpu_memory_utilization",
+    "block_size", "num_speculative_tokens", "pp_layer_partition"];
+
+  function hasCaliberOverride(args) {
+    return CALIBER_OVERRIDE_KEYS.some(function (k) {
+      return args[k] !== undefined && args[k] !== null && args[k] !== "";
+    });
   }
 
   function readServicelog(app) {
@@ -126,6 +143,8 @@
             }
             return ctx || { ready: false, params: null };
           })(),
+          // 口径相关参数是否已偏离日志部署(偏离时日志实测锚点不再对应当前表单)
+          log_diverged: !!st.logDiverged,
         };
       },
       estimate: function (args) {
@@ -135,8 +154,12 @@
         catch (e) { return { error: "表单未就绪", phase: "form" }; }
         input = mergeOverrides(input, args);
         try {
-          var result = evaluate.evaluateFromConfig(input, {});
-          return slim(result, input, null);
+          var result = evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)), {});
+          // 参数偏离日志基线时返回混合口径数字(日志实测锚点+当前参数,与页面主值一致)
+          var hybrid = null;
+          try { if (app.computeHybridFor) hybrid = app.computeHybridFor(input, result); }
+          catch (e2) { hybrid = null; }
+          return slim(result, input, null, hybrid);
         } catch (e) {
           return slim(null, input, st.error || (e && e.message) || e);
         }
@@ -148,7 +171,9 @@
        *     gpu_memory_utilization、num_speculative_tokens)
        *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,
        *     叠加最近一次壳转发的 Profiling 摘要(已存入 app.state.profiling)
-       *   - args.from === 'servicelog' 时叠加 PA.query.get('servicelog').get_context() */
+       *   - args.from === 'servicelog' 时叠加 PA.query.get('servicelog').get_context()
+       * 日志口径基线:from='servicelog' 且 args 覆盖口径键时,先纯日志预填建立基线
+       * 再合并重填(keepBaseline)——被覆盖键立即判为偏离,估算按覆盖后参数执行 */
       apply: function (args) {
         var st = app.state || {};
         args = (args && typeof args === "object") ? args : {};
@@ -174,9 +199,21 @@
             data.source = (useProfiling && prof) ? "servicelog+profiling" : "servicelog";
           }
         }
+        // args 覆盖前的纯来源数据(profiling/日志,不含调用方覆盖)——日志口径基线用
+        var logOnlyData = Object.assign({}, data);
         Object.keys(args).forEach(function (k) { data[k] = args[k]; });
         var modelHit = true;
-        try { modelHit = app.applyData(data); }
+        var applyOpts = null;
+        // args 覆盖了口径相关键且来源含日志锚点:先以纯来源数据预填一遍,建立
+        // 日志部署的口径基线;再以合并数据重填并保住基线(keepBaseline),
+        // 使被覆盖键立即判为偏离(主显示切预估口径)
+        if ((logOnlyData.source === "servicelog" || logOnlyData.source === "servicelog+profiling")
+            && hasCaliberOverride(args)) {
+          try { app.applyData(logOnlyData); }
+          catch (e) { /* 基线预填失败则按合并口径快照,不阻断 */ }
+          applyOpts = { keepBaseline: true };
+        }
+        try { modelHit = app.applyData(data, applyOpts); }
         catch (e) { return { error: "预填失败:" + ((e && e.message) || e), phase: "prefill" }; }
         if (data.modelId && !modelHit) {
           return { error: "模型不在内置库:" + data.modelId + "(可在页面粘贴 config.json 后重试)", phase: "model" };
@@ -187,7 +224,11 @@
         input = mergeOverrides(input, args);
         try {
           var result = evaluate.evaluateFromConfig(input, {});
-          return slim(result, input, null);
+          // 返回值与页面同口径:偏离日志基线时为混合(实测锚点+当前参数)
+          var hybrid = null;
+          try { if (app.computeHybridFor) hybrid = app.computeHybridFor(input, result); }
+          catch (e2) { hybrid = null; }
+          return slim(result, input, null, hybrid);
         } catch (e) {
           return slim(null, input, (e && e.message) || e);
         }
@@ -212,5 +253,5 @@
     else start();
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { expose: expose, mergeOverrides: mergeOverrides, slim: slim };
+    module.exports = { expose: expose, mergeOverrides: mergeOverrides, slim: slim, hasCaliberOverride: hasCaliberOverride };
   }})(typeof globalThis !== "undefined" ? globalThis : window);

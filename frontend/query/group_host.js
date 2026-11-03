@@ -38,7 +38,7 @@
     },
     {
       id: 'host', label: 'Host CPU 文件', file: false,
-      hint: '精确选择单个文件：cpu_trace_all / ftrace，或已解析的 .xlsx / .csv。文件过大时（超过 1GB）解析较久，可能超过 1 分钟。'
+      hint: '精确选择单个文件：cpu_trace_all / ftrace，或已解析的 .xlsx / .csv。建议采集时长大于 1 秒。文件过大时（超过 1GB）解析较久，可能超过 1 分钟。'
     }
   ];
   var SHORT = { profiling: 'Profiling', log: '服务化日志', plot: '请求分布图', stats: '实测结果', host: 'Host 文件' };

@@ -73,8 +73,7 @@
     <div class="conclude" id="concludeBox" hidden>
       <div class="conclude-head">
         <b>分析结论</b>
-        <span class="conclude-src">由分析助手根据当前解析指标识别性能瓶颈</span>
-        <button type="button" id="btnConclude">重新生成</button>
+        <button type="button" id="btnConclude">重新分析</button>
       </div>
       <div class="conclude-body" id="concludeBody"></div>
     </div>
@@ -92,7 +91,7 @@
           <option value="all">全部核（统合）</option>
         </select>
       </label>
-      <p class="pct-note" id="pctNote">占比大于 <b>5%</b> 的项（<span class="swatch hi-blue">蓝色</span>）表示存在性能问题；大于 <b>10%</b>（<span class="swatch hi-red">红色</span>）更为严重。</p>
+      <p class="pct-note" id="pctNote">仅当该 pid <b>运行满 10 ms</b> 且占比大于 <b>5%</b>（<span class="swatch hi-blue">蓝色</span>）才视为性能问题；大于 <b>10%</b>（<span class="swatch hi-red">红色</span>）更为严重。运行不足 10 ms 不评为瓶颈。</p>
     </div>
     <div id="pidRows"></div>
     <div class="chart-box chart-pid">
@@ -113,6 +112,7 @@
 <script src="js/format.js"></script>
 <script src="js/analyzer.js"></script>
 <script src="js/charts.js"></script>
+<script src="../agent/md.js"></script>
 <script src="js/app.js"></script>
 <script src="../query/host_analysis.js"></script>
 </body>

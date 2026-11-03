@@ -103,6 +103,7 @@ def main() -> None:
         assert "no-store" in _cc(host)
         assert "etag" not in {k.lower() for k in host.headers}
         assert f"js/app.js?{QUERY_KEY}=" in host.text
+        assert f"../agent/md.js?{QUERY_KEY}=" in host.text
         assert f"../query/host_analysis.js?{QUERY_KEY}=" in host.text
         stale_html = client.get(
             "/host-analysis/?embed=1&theme=light",

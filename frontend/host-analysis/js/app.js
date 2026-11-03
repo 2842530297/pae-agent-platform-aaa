@@ -17,19 +17,19 @@
     { id: "preemptCount", label: "被抢占次数", cls: "preempt", kind: "int",
       help: "因被抢占（prev_state=R）而切出的次数。" },
     { id: "preemptPct", label: "被抢占百分比", cls: "preempt", kind: "pct",
-      help: "被抢占时间相对本 pid 运行时长。大于 5% 视为存在性能问题，大于 10% 更严重。" },
+      help: "被抢占时间相对本 pid 运行时长。运行满 10 ms 且大于 5% 视为存在性能问题，大于 10% 更严重；运行不足 10 ms 不评为瓶颈。" },
     { id: "resourceUs", label: "资源等待时间", cls: "resource", kind: "dur",
       help: "prev_state=D（不可中断睡眠）离开 CPU 后、被 wakeup 前的时长。" },
     { id: "resourceCount", label: "资源等待次数", cls: "resource", kind: "int",
       help: "进入 D 状态（资源等待）的次数。" },
     { id: "resourcePct", label: "资源等待百分比", cls: "resource", kind: "pct",
-      help: "资源等待时间相对本 pid 运行时长。大于 5% 视为存在性能问题，大于 10% 更严重。" },
+      help: "资源等待时间相对本 pid 运行时长。运行满 10 ms 且大于 5% 视为存在性能问题，大于 10% 更严重；运行不足 10 ms 不评为瓶颈。" },
     { id: "irqUs", label: "被中断时间", cls: "irq", kind: "dur",
       help: "该线程在 CPU 上时被硬中断 / 软中断占用的时长。" },
     { id: "irqCount", label: "被中断次数", cls: "irq", kind: "int",
       help: "该线程在 CPU 上时遇到的硬中断 / 软中断次数。" },
     { id: "irqPct", label: "被中断百分比", cls: "irq", kind: "pct",
-      help: "被中断时间相对本 pid 运行时长。大于 5% 视为存在性能问题，大于 10% 更严重。" },
+      help: "被中断时间相对本 pid 运行时长。运行满 10 ms 且大于 5% 视为存在性能问题，大于 10% 更严重；运行不足 10 ms 不评为瓶颈。" },
     { id: "runningUs", label: "运行时间", cls: "", kind: "dur",
       help: "实际占用 CPU 的时长（不含 idle / swapper）。" },
     { id: "sleepingUs", label: "睡眠时间", cls: "", kind: "dur",
@@ -106,15 +106,22 @@
     concludeBusy: false,
   };
   var concludeCtl = null;
+  var MIN_RUN_US = 10000;
+  var CONCLUDE_STORE = "paeHostConclude";
   var CONCLUDE_SYS =
     "你是AI可视化负载分析平台的 Host 调度分析助手。用中文给出性能瓶颈识别结论。" +
-    "数字只能来自用户 JSON，禁止编造。时长字段 runningUs/preemptUs 等单位是微秒；runningMs 已是毫秒。" +
-    "被抢占=prev_state=R；资源等待=prev_state=D；被中断=该线程在 CPU 上时的硬中断/软中断。" +
+    "全文必须用 Markdown（## 标题、无序列表、加粗线程名和 pid），不要把要点挤成一段纯文本，不要输出 JSON。" +
+    "数字只能来自用户 JSON，禁止编造。JSON 里的英文字段只是数据键，正文禁止出现 runningMs、irqMs、irqPct、preemptMs 等英文缩写。" +
+    "时长请写成「运行时长 718.7 ms」「被抢占时间 12.3 ms」「资源等待时间 8.0 ms」「被中断时间 12.5 ms」；占比写成「被抢占占比」「资源等待占比」「被中断占比」。" +
+    "被抢占=prev_state=R；资源等待=prev_state=D；被中断=该线程在 CPU 上时的硬/软中断，与运行时长互斥、不重叠计时。" +
+    "irqBy 各中断时间之和必须等于该 pid 的被中断时间；不要把未闭合中断或互相嵌套的墙钟时间再加一遍。" +
+    "只有运行时长≥10 ms 的 pid 才允许评为瓶颈；不足 10 ms 即使占比很高也只是分母过小，不要写成瓶颈点。" +
     "占比大于 5% 视为存在性能问题，大于 10% 更为严重，优先写这些问题。" +
+    "点出瓶颈时必须同时写：线程名、pid、占比、该 pid 的运行时长，以及对应被打断时间（被抢占/资源等待/被中断）。不要只写百分比。" +
+    "占比大于 10% 的严重瓶颈，必须根据 JSON 的 preemptBy / irqBy 写出影响最大的 2～3 个来源：抢占方写成「线程名(pid)，被抢占时间，次数」；中断写成「中断名，被中断时间，次数」。没有数组就写数据不足，禁止编造来源。" +
     "只着重分析关键线程：acl_thread、release_thread、RT_RECYCLE、名称含 vllm 的线程。其它线程不要当主瓶颈展开。" +
     "dev0_sq_task～dev7_sq_task（dev[i]_sq_task，i=0-7）自身运行预期就会阻塞，忽略它们的资源等待，不要把其 D 状态写成瓶颈。" +
-    "先写 4 到 8 条短要点（点出线程名或 pid，带上 JSON 里已有的占比或时长），不要标题党、不要 JSON、不要重复口径。" +
-    "文末必须有「优化建议」，且只针对 JSON 里实际出现的瓶颈类型，用下面三条模板并结合线程名改写，不要编造无依据的调参：" +
+    "先写 4 到 8 条短要点；若有严重瓶颈，再写「## 影响最大的打断来源」。最后写「## 优化建议」。优化建议只针对 JSON 里实际出现的瓶颈类型，用下面三条模板并结合线程名改写，不要编造无依据的调参：" +
     "（1）出现被抢占：建议把关键线程绑核，尽量放到独占或低争用 CPU，减少被其它线程切走（taskset / cpuset，必要时 isolcpus）。" +
     "（2）出现资源等待：建议检查可用内存是否充足（避免回收/换页把 D 状态拉长），并排查锁竞争、设备队列或同步等待；不要针对 dev[0-7]_sq_task 的资源等待给建议。" +
     "（3）出现被中断：建议把硬中断/软中断绑到固定 CPU，并让关键线程避开这些核，避免中断与业务线程抢同一核（irqaffinity + 关键线程绑到其余核）。" +
@@ -345,7 +352,7 @@
     if (state.cpuFilter === "all") return p;
     var b = (p.byCpu || {})[String(state.cpuFilter)];
     if (!b) return Object.assign({
-      pid: p.pid, tid: p.tid, comm: p.comm, cpus: p.cpus, preemptBy: p.preemptBy,
+      pid: p.pid, tid: p.tid, comm: p.comm, cpus: p.cpus, preemptBy: p.preemptBy, irqBy: p.irqBy,
     }, ZERO);
     return Object.assign({}, p, b);
   }
@@ -374,17 +381,25 @@
     return sortedPids((pids || []).filter(pidOnCpu));
   }
 
-  function pctHi(n) {
+  function isEligibleRun(p) {
+    return (Number(p && p.runningUs) || 0) >= MIN_RUN_US;
+  }
+
+  function pctHi(n, p) {
+    if (p && !isEligibleRun(p)) return "";
     n = Number(n) || 0;
     if (n > 10) return " hi-red";
     if (n > 5) return " hi-blue";
     return "";
   }
 
-  function pctTitle(n) {
+  function pctTitle(n, p) {
+    if (p && !isEligibleRun(p)) {
+      return "运行不足 10 ms，占比会因分母过小失真，不评为瓶颈";
+    }
     n = Number(n) || 0;
-    if (n > 10) return "占比大于 10%，存在较严重的性能问题";
-    if (n > 5) return "占比大于 5%，存在性能问题";
+    if (n > 10) return "运行满 10 ms 且占比大于 10%，存在较严重的性能问题";
+    if (n > 5) return "运行满 10 ms 且占比大于 5%，存在性能问题";
     return "";
   }
 
@@ -415,6 +430,9 @@
     var html = '<div class="metric pid"><span class="k">pid</span>' +
       helpMark("该线程的 tid。把鼠标放到数值上可看该 pid 出现过的 CPU。") +
       sortBtn("pid") + "</div>";
+    html += '<div class="metric comm"><span class="k">线程名称</span>' +
+      helpMark("该 pid 的 comm（Linux 线程名，最长 15 字）。") +
+      sortBtn("comm") + "</div>";
     visibleFields().forEach(function (f) {
       html += '<div class="metric ' + f.cls + '"><span class="k">' + F.esc(f.label) + "</span>" +
         helpMark(f.help) + sortBtn(f.id) + "</div>";
@@ -427,10 +445,12 @@
     var cpuHint = state.cpuFilter === "all"
       ? (raw.cpus && raw.cpus.length ? "出现过 CPU " + raw.cpus.join(",") : "")
       : "当前 CPU " + state.cpuFilter;
+    var comm = p.comm || (currentThread() && currentThread().comm) || "";
     var html = '<div class="metric pid" title="' + F.esc(cpuHint) + '"><div class="v">' + p.pid + "</div></div>";
+    html += '<div class="metric comm" title="' + F.esc(comm) + '"><div class="v">' + F.esc(comm) + "</div></div>";
     visibleFields().forEach(function (f) {
-      var hi = f.kind === "pct" ? pctHi(p[f.id]) : "";
-      var tip = f.kind === "pct" ? pctTitle(p[f.id]) : "";
+      var hi = f.kind === "pct" ? pctHi(p[f.id], p) : "";
+      var tip = f.kind === "pct" ? pctTitle(p[f.id], p) : "";
       html += '<div class="metric ' + f.cls + '"><div class="v' + hi + '"' +
         (tip ? ' title="' + F.esc(tip) + '"' : "") + ">" + fmtField(f, p) + "</div></div>";
     });
@@ -461,6 +481,7 @@
 
   function sortValue(raw, key) {
     if (key === "pid") return Number(raw.pid) || 0;
+    if (key === "comm") return String((raw && raw.comm) || (pidView(raw).comm) || "");
     var v = pidView(raw);
     return Number(v[key]) || 0;
   }
@@ -468,6 +489,11 @@
   function sortedPids(pids) {
     var key = state.sortKey || "runningUs";
     return (pids || []).slice().sort(function (a, b) {
+      if (key === "comm") {
+        var d = String(sortValue(a, key)).localeCompare(String(sortValue(b, key)), "en");
+        if (d) return d;
+        return (Number(a.pid) || 0) - (Number(b.pid) || 0);
+      }
       var d = sortValue(b, key) - sortValue(a, key);
       if (d) return d;
       return (Number(a.pid) || 0) - (Number(b.pid) || 0);
@@ -882,14 +908,111 @@
     return acc;
   }
 
+  function issueKindLabel(kind) {
+    if (kind === "preempt") return "被抢占";
+    if (kind === "resource") return "资源等待";
+    return "被中断";
+  }
+
+  function issueWaitUs(p, kind) {
+    if (kind === "preempt") return Number(p.preemptUs) || 0;
+    if (kind === "resource") return Number(p.resourceUs) || 0;
+    return Number(p.irqUs) || 0;
+  }
+
+  function formatIssue(p, flag) {
+    return issueKindLabel(flag.kind) + " **" + flag.pct + "%**（运行 " +
+      F.fmtDur(p.runningUs) + "，" + issueKindLabel(flag.kind) + " " +
+      F.fmtDur(issueWaitUs(p, flag.kind)) + "）";
+  }
+
+  function topPreemptBy(p, n) {
+    return ((p && p.preemptBy) || []).slice().sort(function (a, b) {
+      return (Number(b.us) || 0) - (Number(a.us) || 0);
+    }).slice(0, n || 3);
+  }
+
+  function topIrqBy(p, n) {
+    return ((p && p.irqBy) || []).slice().sort(function (a, b) {
+      return (Number(b.us) || 0) - (Number(a.us) || 0);
+    }).slice(0, n || 3);
+  }
+
+  function compactPreemptBy(list) {
+    return topPreemptBy({ preemptBy: list }, 3).map(function (x) {
+      return { comm: x.comm, pid: x.pid, ms: round1(usToMs(x.us)), count: x.count || 0 };
+    });
+  }
+
+  function compactIrqBy(list) {
+    return topIrqBy({ irqBy: list }, 3).map(function (x) {
+      return { name: x.name, ms: round1(usToMs(x.us)), count: x.count || 0 };
+    });
+  }
+
+  function mergePreemptBy(pids) {
+    var acc = {};
+    (pids || []).forEach(function (p) {
+      (p.preemptBy || []).forEach(function (x) {
+        var k = String(x.comm || "") + "\0" + String(x.pid || 0);
+        if (!acc[k]) acc[k] = { comm: x.comm, pid: x.pid, us: 0, count: 0 };
+        acc[k].us += Number(x.us) || 0;
+        acc[k].count += Number(x.count) || 0;
+      });
+    });
+    return Object.keys(acc).map(function (k) { return acc[k]; });
+  }
+
+  function mergeIrqBy(pids) {
+    var acc = {};
+    (pids || []).forEach(function (p) {
+      (p.irqBy || []).forEach(function (x) {
+        var k = String(x.name || "irq");
+        if (!acc[k]) acc[k] = { name: k, us: 0, count: 0 };
+        acc[k].us += Number(x.us) || 0;
+        acc[k].count += Number(x.count) || 0;
+      });
+    });
+    return Object.keys(acc).map(function (k) { return acc[k]; });
+  }
+
+  function formatSources(p, flags) {
+    var wantP = false, wantI = false;
+    (flags || []).forEach(function (f) {
+      if (f.kind === "preempt" && f.pct > 10) wantP = true;
+      if (f.kind === "irq" && f.pct > 10) wantI = true;
+    });
+    var bits = [];
+    if (wantP) {
+      var pb = topPreemptBy(p, 3);
+      if (pb.length) {
+        bits.push("主要抢占线程 " + pb.map(function (x) {
+          return "`" + (x.comm || "?") + "` (pid " + x.pid + "，" + F.fmtDur(x.us) + "，" + (x.count || 0) + " 次)";
+        }).join("、"));
+      }
+    }
+    if (wantI) {
+      var ib = topIrqBy(p, 3);
+      if (ib.length) {
+        bits.push("主要中断 " + ib.map(function (x) {
+          return "`" + (x.name || "irq") + "`（" + F.fmtDur(x.us) + "，" + (x.count || 0) + " 次）";
+        }).join("、"));
+      }
+    }
+    return bits;
+  }
+
   function pidIssues(p, comm) {
     var flags = [];
+    if (!isEligibleRun(p)) return flags;
     var preempt = round1(p.preemptPct);
     var resource = round1(p.resourcePct);
     var irq = round1(p.irqPct);
-    if (preempt > 5) flags.push({ kind: "preempt", pct: preempt });
-    if (resource > 5 && !ignoreResourceWait(comm)) flags.push({ kind: "resource", pct: resource });
-    if (irq > 5) flags.push({ kind: "irq", pct: irq });
+    if (preempt > 5) flags.push({ kind: "preempt", pct: preempt, waitMs: round1(usToMs(p.preemptUs)) });
+    if (resource > 5 && !ignoreResourceWait(comm)) {
+      flags.push({ kind: "resource", pct: resource, waitMs: round1(usToMs(p.resourceUs)) });
+    }
+    if (irq > 5) flags.push({ kind: "irq", pct: irq, waitMs: round1(usToMs(p.irqUs)) });
     return flags;
   }
 
@@ -914,38 +1037,40 @@
     rows.forEach(function (t) {
       var tot = sumPidsRaw(t.pids || []);
       var nP = 0, nP10 = 0, nR = 0, nR10 = 0, nI = 0, nI10 = 0;
-      var skipRes = ignoreResourceWait(t.comm);
+      var hot = [];
       (t.pids || []).forEach(function (raw) {
         var p = raw || ZERO;
-        if ((p.preemptPct || 0) > 5) nP += 1;
-        if ((p.preemptPct || 0) > 10) nP10 += 1;
-        if (!skipRes && (p.resourcePct || 0) > 5) nR += 1;
-        if (!skipRes && (p.resourcePct || 0) > 10) nR10 += 1;
-        if ((p.irqPct || 0) > 5) nI += 1;
-        if ((p.irqPct || 0) > 10) nI10 += 1;
+        var flags = pidIssues(p, t.comm);
+        if (!flags.length) return;
+        flags.forEach(function (f) {
+          kinds[f.kind] = true;
+          if (f.kind === "preempt") { nP += 1; if (f.pct > 10) nP10 += 1; }
+          if (f.kind === "resource") { nR += 1; if (f.pct > 10) nR10 += 1; }
+          if (f.kind === "irq") { nI += 1; if (f.pct > 10) nI10 += 1; }
+        });
+        var line = "- pid `" + p.pid + "` **" + (p.comm || t.comm) + "**：" +
+          flags.map(function (f) { return formatIssue(p, f); }).join("，");
+        var src = formatSources(p, flags);
+        if (src.length) line += "。" + src.join("；");
+        hot.push(line);
       });
+      if (!hot.length) return;
       var bits = [];
-      if (nP) { bits.push("被抢占>5% " + nP + " pid" + (nP10 ? "（>10% " + nP10 + "）" : "")); kinds.preempt = true; }
-      if (nR) { bits.push("资源等待>5% " + nR + " pid" + (nR10 ? "（>10% " + nR10 + "）" : "")); kinds.resource = true; }
-      if (nI) { bits.push("被中断>5% " + nI + " pid" + (nI10 ? "（>10% " + nI10 + "）" : "")); kinds.irq = true; }
-      var totFlags = pidIssues(tot, t.comm);
-      totFlags.forEach(function (f) { kinds[f.kind] = true; });
-      if (!bits.length && !totFlags.length) return;
-      var head = t.comm + "（" + (t.pidCount || (t.pids || []).length) + " pid，运行 " + F.fmtDur(tot.runningUs) + "）";
-      if (totFlags.length) {
-        head += " 合计 " + totFlags.map(function (f) {
-          return (f.kind === "preempt" ? "被抢占" : f.kind === "resource" ? "资源等待" : "被中断") + " " + f.pct + "%";
-        }).join("，");
-      }
-      lines.push("· " + head + (bits.length ? "；" + bits.join("，") : ""));
+      if (nP) bits.push("被抢占>5% " + nP + " pid" + (nP10 ? "（>10% " + nP10 + "）" : ""));
+      if (nR) bits.push("资源等待>5% " + nR + " pid" + (nR10 ? "（>10% " + nR10 + "）" : ""));
+      if (nI) bits.push("被中断>5% " + nI + " pid" + (nI10 ? "（>10% " + nI10 + "）" : ""));
+      lines.push("### " + t.comm + "\n合计 " + (t.pidCount || (t.pids || []).length) +
+        " pid，运行 **" + F.fmtDur(tot.runningUs) + "**" +
+        (bits.length ? "；" + bits.join("，") : "") + "\n" + hot.slice(0, 8).join("\n"));
     });
     var tips = suggestionTips(kinds);
-    var extra = tips.length ? "\n\n优化建议：\n" + tips.map(function (s) { return "· " + s; }).join("\n") : "";
+    var extra = tips.length ? "\n\n## 优化建议\n" + tips.map(function (s) { return "- " + s; }).join("\n") : "";
     if (!lines.length) {
-      return "按占比规则扫描：关键线程（acl_thread / release_thread / RT_RECYCLE / 含 vllm）未发现被抢占 / 资源等待 / 被中断占比大于 5% 的项。dev0_sq_task～dev7_sq_task 的资源等待已忽略。";
+      return "按规则扫描：关键线程（`acl_thread` / `release_thread` / `RT_RECYCLE` / 含 vllm）中，**没有**运行满 10 ms 且被抢占 / 资源等待 / 被中断占比大于 5% 的 pid。" +
+        "运行不足 10 ms 的 pid 不作为瓶颈（占比会因分母过小失真）。已忽略 `dev0_sq_task`～`dev7_sq_task` 的资源等待。";
     }
-    return "按占比规则扫描关键线程（>5% 存在问题，>10% 更严重；已忽略 dev0_sq_task～dev7_sq_task 资源等待）：\n" +
-      lines.slice(0, 12).join("\n") + extra;
+    return "## 按规则扫描关键线程\n\n运行满 **10 ms** 且占比 >5% 视为问题，>10% 更严重；不足 10 ms 不评为瓶颈。已忽略 `dev0_sq_task`～`dev7_sq_task` 资源等待。\n\n" +
+      lines.slice(0, 12).join("\n\n") + extra;
   }
 
   function concludePayload() {
@@ -956,11 +1081,17 @@
         var p = raw || ZERO;
         return {
           pid: p.pid,
+          comm: p.comm || t.comm,
           runningMs: round1(usToMs(p.runningUs)),
+          preemptMs: round1(usToMs(p.preemptUs)),
+          resourceMs: round1(usToMs(p.resourceUs)),
+          irqMs: round1(usToMs(p.irqUs)),
           preemptPct: round1(p.preemptPct),
           resourcePct: round1(p.resourcePct),
           irqPct: round1(p.irqPct),
           flags: pidIssues(p, t.comm),
+          preemptBy: compactPreemptBy(p.preemptBy),
+          irqBy: compactIrqBy(p.irqBy),
         };
       }).filter(function (p) { return p.flags.length; }).sort(function (a, b) {
         var ma = Math.max(a.preemptPct, a.resourcePct, a.irqPct);
@@ -973,13 +1104,29 @@
         ignoreResourceWait: ignoreResourceWait(t.comm),
         pidCount: t.pidCount || (t.pids || []).length,
         runningMs: round1(usToMs(tot.runningUs)),
+        preemptMs: round1(usToMs(tot.preemptUs)),
+        resourceMs: round1(usToMs(tot.resourceUs)),
+        irqMs: round1(usToMs(tot.irqUs)),
         preemptPct: round1(tot.preemptPct),
         resourcePct: round1(tot.resourcePct),
         irqPct: round1(tot.irqPct),
         switches: tot.switches || 0,
         migrations: tot.migrations || 0,
-        flags: pidIssues(tot, t.comm),
+        flags: (function () {
+          var seen = {};
+          var out = [];
+          hot.forEach(function (p) {
+            (p.flags || []).forEach(function (f) {
+              if (seen[f.kind]) return;
+              seen[f.kind] = true;
+              out.push(f);
+            });
+          });
+          return out;
+        }()),
         hotPids: hot,
+        preemptBy: compactPreemptBy(mergePreemptBy(t.pids || [])),
+        irqBy: compactIrqBy(mergeIrqBy(t.pids || [])),
       };
     });
     return {
@@ -996,7 +1143,8 @@
         resource: "检查可用内存是否充足，排查锁竞争 / 设备队列；忽略 dev[0-7]_sq_task 资源等待",
         irq: "中断绑到固定 CPU，关键线程避开这些核（irqaffinity + 关键线程绑其余核）",
       },
-      rule: "pct>5 problem, pct>10 severe",
+      minRunningMs: 10,
+      rule: "runningMs>=10 and pct>5 problem, pct>10 severe; runningMs<10 never a bottleneck even if pct is high",
       threads: threads,
     };
   }
@@ -1008,14 +1156,98 @@
     var has = !!(state.result && state.result.ok && (state.result.threads || []).length);
     box.hidden = !has;
     body.className = "conclude-body" + (kind ? " " + kind : "");
-    body.textContent = text || "";
+    var src = readableConclude(text || "");
+    var md = global.PA && global.PA.md && typeof global.PA.md.render === "function" ? global.PA.md.render : null;
+    if (!src) body.innerHTML = "";
+    else if (md) body.innerHTML = md(src);
+    else body.textContent = src;
     var btn = el("btnConclude");
-    if (btn) btn.disabled = !has || !!state.concludeBusy;
+    if (btn) btn.disabled = !has;
   }
 
   function concludeKey() {
     var r = state.result || {};
-    return String(r.cacheId || r.file || state.fileName || "") + ":" + String((r.threads || []).length);
+    var s = r.summary || {};
+    return [
+      r.cacheId || "",
+      r.file || state.fileName || "",
+      s.durationUs || "",
+      s.parsedEvents || s.eventCount || "",
+      (r.threads || []).length
+    ].join(":");
+  }
+
+  function readableConclude(text) {
+    var s = String(text || "");
+    [
+      [/runningMs/g, "运行时长"],
+      [/runningUs/g, "运行时长"],
+      [/preemptPct/g, "被抢占占比"],
+      [/preemptCount/g, "被抢占次数"],
+      [/preemptMs/g, "被抢占时间"],
+      [/preemptUs/g, "被抢占时间"],
+      [/resourcePct/g, "资源等待占比"],
+      [/resourceCount/g, "资源等待次数"],
+      [/resourceMs/g, "资源等待时间"],
+      [/resourceUs/g, "资源等待时间"],
+      [/irqPct/g, "被中断占比"],
+      [/irqCount/g, "被中断次数"],
+      [/irqMs/g, "被中断时间"],
+      [/irqUs/g, "被中断时间"],
+      [/pidCount/g, "pid 数"],
+      [/hotPids/g, "问题 pid"]
+    ].forEach(function (pair) { s = s.replace(pair[0], pair[1]); });
+    return s;
+  }
+
+  function readConcludeStore() {
+    try {
+      var raw = localStorage.getItem(CONCLUDE_STORE);
+      var obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" ? obj : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function loadConcludeStore(key) {
+    if (!key) return "";
+    var rec = readConcludeStore()[key];
+    return rec && rec.text ? String(rec.text) : "";
+  }
+
+  function saveConcludeStore(key, text) {
+    if (!key || !text) return;
+    try {
+      var all = readConcludeStore();
+      all[key] = { text: text, t: Date.now() };
+      var keys = Object.keys(all).sort(function (a, b) {
+        return (all[a].t || 0) - (all[b].t || 0);
+      });
+      while (keys.length > 30) {
+        delete all[keys.shift()];
+      }
+      localStorage.setItem(CONCLUDE_STORE, JSON.stringify(all));
+    } catch (e) {}
+  }
+
+  function restoreConclude() {
+    var key = concludeKey();
+    if (!key || !state.result) return false;
+    if (state.concludeKey === key && state.concludeText) return true;
+    var text = readableConclude(loadConcludeStore(key));
+    if (!text) return false;
+    state.concludeKey = key;
+    state.concludeText = text;
+    return true;
+  }
+
+  function keepConclude(text, persist) {
+    var out = readableConclude(text);
+    state.concludeKey = concludeKey();
+    state.concludeText = out;
+    if (persist) saveConcludeStore(state.concludeKey, out);
+    return out;
   }
 
   function abortConclude() {
@@ -1029,18 +1261,55 @@
   function extractLlmText(data) {
     if (!data) return "";
     var ch = data.choices && data.choices[0];
-    var msg = ch && ch.message;
+    var msg = ch && (ch.message || ch.delta);
     if (msg) {
-      if (typeof msg.content === "string") return msg.content.trim();
-      if (Array.isArray(msg.content)) {
-        return msg.content.map(function (p) {
+      var c = msg.content;
+      if (typeof c === "string" && c.trim()) return c.trim();
+      if (Array.isArray(c)) {
+        var joined = c.map(function (p) {
           if (typeof p === "string") return p;
           return (p && (p.text || p.content)) || "";
         }).join("").trim();
+        if (joined) return joined;
       }
     }
     if (typeof data === "string") return data.trim();
     return "";
+  }
+
+  function extractSseText(raw) {
+    var content = "";
+    String(raw || "").split(/\n/).forEach(function (line) {
+      var s = line.replace(/^\s*data:\s?/, "").trim();
+      if (!s || s === "[DONE]") return;
+      try {
+        var j = JSON.parse(s);
+        var ch = j.choices && j.choices[0];
+        var d = (ch && (ch.delta || ch.message)) || {};
+        var c = d.content;
+        if (typeof c === "string") content += c;
+        else if (Array.isArray(c)) {
+          c.forEach(function (p) {
+            if (typeof p === "string") content += p;
+            else if (p && (p.text || p.content)) content += p.text || p.content;
+          });
+        }
+      } catch (e) {}
+    });
+    return content.trim();
+  }
+
+  function isAbortErr(err) {
+    if (!err) return false;
+    var n = err.name || "";
+    var m = String(err.message || err);
+    return n === "AbortError" || /aborted|AbortError/i.test(m);
+  }
+
+  function failConclude(scan, err) {
+    var msg = String(err || "未知错误");
+    state.concludeText = "**分析助手调用失败：** " + msg + "\n\n" + scan;
+    paintConclude(state.concludeText, "is-err");
   }
 
   async function requestConclude(force) {
@@ -1053,12 +1322,14 @@
       return;
     }
     var key = concludeKey();
+    if (!force && state.concludeBusy && state.concludeKey === key) return;
     if (!force && state.concludeKey === key && state.concludeText) {
       paintConclude(state.concludeText, "");
       return;
     }
     var scan = scanBottlenecks();
     abortConclude();
+    state.concludeKey = key;
     state.concludeBusy = true;
     paintConclude("正在调用分析助手识别性能瓶颈…\n\n" + scan, "is-busy");
     var configured = true;
@@ -1079,57 +1350,63 @@
     if (!riskAcked()) {
       state.concludeBusy = false;
       state.concludeKey = key;
-      state.concludeText = scan + "\n\n请先在右侧分析助手确认外网风险，再点「重新生成」。提问会把聚合指标发给外网大模型。";
+      state.concludeText = scan + "\n\n请先在右侧分析助手确认外网风险，再点「重新分析」。提问会把聚合指标发给外网大模型。";
       paintConclude(state.concludeText, "is-wait");
       return;
     }
     var payload = concludePayload();
-    var user = "请根据下列 Host 解析指标识别性能瓶颈，文末按 JSON.suggestions 给出「优化建议」（只写实际出现的瓶颈类型）。" +
-      "口径：占比大于 5% 存在问题，大于 10% 更严重。" +
+    var user = "请根据下列 Host 解析指标识别性能瓶颈，用 Markdown 输出，文末按 JSON.suggestions 给出「## 优化建议」（只写实际出现的瓶颈类型）。" +
+      "口径：运行时长≥10 ms 且占比大于 5% 存在问题，大于 10% 更严重；运行不足 10 ms 不评为瓶颈。" +
+      "写瓶颈时用中文写线程名、pid、占比、运行时长、被抢占时间、资源等待时间、被中断时间。禁止在正文出现 runningMs、irqMs、irqPct 等英文字段名。" +
+      "占比>10% 的严重瓶颈必须根据 preemptBy / irqBy 写出影响最大的抢占线程或中断名（含时间和次数）。" +
       "只着重分析 acl_thread、release_thread、RT_RECYCLE、名称含 vllm 的线程。" +
       "dev0_sq_task～dev7_sq_task 自身运行预期会阻塞，忽略其资源等待，不要当瓶颈。" +
       "不要编造 JSON 里没有的数字。\n" +
       JSON.stringify(payload);
     if (user.length > 11000) user = user.slice(0, 11000);
-    concludeCtl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var myCtl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    concludeCtl = myCtl;
     try {
       var resp = await fetch("/api/v1/profiling-openai/chat/completions", {
         method: "POST",
         headers: concludeHeaders(),
         body: JSON.stringify({
           model: "profiling",
-          stream: false,
+          stream: true,
           messages: [
             { role: "system", content: CONCLUDE_SYS },
             { role: "user", content: user },
           ],
         }),
-        signal: concludeCtl ? concludeCtl.signal : undefined,
+        signal: myCtl ? myCtl.signal : undefined,
       });
-      var data = await resp.json().catch(function () { return null; });
+      var raw = await resp.text();
       if (!resp.ok) {
+        var data = null;
+        try { data = JSON.parse(raw); } catch (e1) { data = null; }
         var err = (data && (data.detail || (data.error && data.error.message))) || ("HTTP " + resp.status);
         if (Array.isArray(err)) err = err.map(function (x) { return x.msg || x; }).join("; ");
-        state.concludeText = scan + "\n\n分析助手调用失败：" + err;
-        paintConclude(state.concludeText, "is-err");
+        failConclude(scan, err);
         return;
       }
-      var text = extractLlmText(data);
+      var ct = (resp.headers && resp.headers.get("content-type")) || "";
+      var text = (/event-stream/i.test(ct) || /^\s*data:/.test(raw))
+        ? extractSseText(raw)
+        : (function () { try { return extractLlmText(JSON.parse(raw)); } catch (e2) { return extractSseText(raw); } }());
       if (!text) {
         state.concludeText = scan + "\n\n分析助手未返回结论。";
         paintConclude(state.concludeText, "is-wait");
         return;
       }
-      state.concludeKey = key;
-      state.concludeText = text;
-      paintConclude(text, "");
+      paintConclude(keepConclude(text, true), "");
     } catch (err) {
-      if (err && err.name === "AbortError") return;
-      state.concludeText = scan + "\n\n分析助手调用失败：" + ((err && err.message) || err);
-      paintConclude(state.concludeText, "is-err");
+      if (isAbortErr(err)) return;
+      failConclude(scan, (err && err.message) || err);
     } finally {
-      state.concludeBusy = false;
-      concludeCtl = null;
+      if (concludeCtl === myCtl) {
+        state.concludeBusy = false;
+        concludeCtl = null;
+      }
       var btn = el("btnConclude");
       if (btn) btn.disabled = !state.result;
     }
@@ -1153,8 +1430,19 @@
     renderList();
     renderDetail();
     renderCharts();
+    restoreConclude();
+    if (state.concludeBusy) {
+      var body = el("concludeBody");
+      var empty = !body || !String(body.textContent || "").trim();
+      if (empty) paintConclude("正在调用分析助手识别性能瓶颈…", "is-busy");
+      else {
+        var btn = el("btnConclude");
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
     if (state.concludeText && state.concludeKey === concludeKey()) paintConclude(state.concludeText, "");
-    else paintConclude("正在调用分析助手识别性能瓶颈…", "is-busy");
+    else paintConclude("尚未生成分析结论。点右上角「重新分析」调用分析助手。", "is-wait");
   }
 
   function selectThread(i) {
@@ -1191,6 +1479,7 @@
     if (!data || data.ok === false) return;
     if (!data.threads || !data.threads.length) return;
     dismissed = false;
+    var prevKey = concludeKey();
     state.result = data;
     state.selected = 0;
     state.cpuFilter = "all";
@@ -1199,14 +1488,20 @@
     state.fileName = fileName || (data && data.file) || "";
     state.lastFile = null;
     if (el("statusbar")) el("statusbar").className = "";
-    state.concludeKey = "";
-    state.concludeText = "";
+    var key = concludeKey();
+    var same = key === prevKey;
+    if (!same) {
+      abortConclude();
+      state.concludeKey = "";
+      state.concludeText = "";
+    }
+    restoreConclude();
     try {
       renderAll();
     } catch (err) {
       showError("渲染失败：" + ((err && err.message) || err));
     }
-    requestConclude(false);
+    if (!state.concludeText && !state.concludeBusy) requestConclude(false);
   }
 
   async function parseFile(file) {

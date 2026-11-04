@@ -23,7 +23,8 @@
     "irqUs", "irqCount", "irqPct",
     "switches", "migrations"
   ];
-  var PID_COLS = ["comm", "pid", "cpu"].concat(METRIC_KEYS);
+  var PID_COLS = ["comm", "pid", "cpu"].concat(METRIC_KEYS).concat(["irqBy", "preemptBy"]);
+  var IRQ_COLS = ["comm", "pid", "irqName", "irqUs", "irqCount"];
   var ALIASES = {
     comm: ["comm", "线程", "线程名", "name", "task"],
     pid: ["pid", "tid"],
@@ -41,7 +42,10 @@
     irqCount: ["irqcount", "irq_count", "被中断次数"],
     irqPct: ["irqpct", "irq_pct", "被中断百分比"],
     switches: ["switches", "上下文切换次数"],
-    migrations: ["migrations", "cpu 间迁移次数", "迁移次数"]
+    migrations: ["migrations", "cpu 间迁移次数", "迁移次数"],
+    irqBy: ["irqby", "中断明细", "主要中断"],
+    preemptBy: ["preemptby", "抢占方", "主要抢占线程"],
+    irqName: ["irqname", "irq_name", "中断名"]
   };
 
   function isIdle(comm, pid) {
@@ -77,6 +81,15 @@
       out[m[1]] = m[2].replace(/^["']+|["']+$/g, "");
     }
     return out;
+  }
+
+  function irqName(args, iq, fallback) {
+    if (iq && iq.name) return String(iq.name);
+    var m = /\[action=([^\]]+)\]/.exec(args || "");
+    if (m) return m[1];
+    if (iq && iq.action) return String(iq.action).replace(/^\[|\]$/g, "");
+    if (iq && iq.irq) return String(iq.irq);
+    return fallback;
   }
 
   function intv(v, def) {
@@ -141,6 +154,7 @@
     this.per_cpu = {};
     this.cpuOrder = [];
     this.preempt_by = {};
+    this.irq_by = {};
     this.run_since = null;
     this.run_cpu = null;
     this.wait_since = null;
@@ -179,15 +193,13 @@
     this.last_cpu = cpu;
   };
 
-  Task.prototype.closeRun = function (ts) {
-    if (this.run_since == null) return;
-    if (ts > this.run_since) this.addUs("running_us", ts - this.run_since, this.run_cpu);
+  Task.prototype.closeRun = function () {
     this.run_since = null;
     this.run_cpu = null;
   };
 
   Task.prototype.startRun = function (ts, cpu) {
-    this.closeRun(ts);
+    this.closeRun();
     this.run_since = ts;
     this.run_cpu = cpu;
     if (cpu != null) {
@@ -203,7 +215,6 @@
     var cpu = this.wait_cpu;
     if (kind === "preempt") {
       this.addUs("preempt_us", dur, cpu);
-      this.addUs("runnable_us", dur, cpu);
       if (this.waiter) {
         var key = this.waiter[0] + "\0" + this.waiter[1];
         var rec = this.preempt_by[key];
@@ -236,6 +247,7 @@
     this.tasks = new Map();
     this.cpu_pid = {};
     this.cpu_irq = {};
+    this.cpu_last_ts = {};
     this.start_ts = null;
     this.end_ts = null;
     this.event_count = 0;
@@ -261,31 +273,58 @@
     if (this.end_ts == null || ts > this.end_ts) this.end_ts = ts;
   };
 
-  Engine.prototype.irqOpen = function (cpu, ts, name) {
-    if (!this.cpu_irq[cpu]) this.cpu_irq[cpu] = [];
-    this.cpu_irq[cpu].push([ts, name || "irq"]);
+  /* Same-CPU dt goes to the IRQ stack top, otherwise to the current task's
+   * running time — matching Fantasy-Land first_test/trace_analyzer.py. */
+  Engine.prototype.advance = function (cpu, ts) {
+    var last = this.cpu_last_ts[cpu];
+    this.cpu_last_ts[cpu] = ts;
+    if (last == null || ts < last) return;
+    var dt = ts - last;
+    if (dt <= 0) return;
+    var stack = this.cpu_irq[cpu];
+    if (stack && stack.length) {
+      stack[stack.length - 1].acc += dt;
+      return;
+    }
     var pid = this.cpu_pid[cpu];
     if (pid == null || isIdle(null, pid)) return;
-    this.task(pid).addN("irq_count", 1, cpu);
+    this.task(pid).addUs("running_us", dt, cpu);
+  };
+
+  Engine.prototype.irqOpen = function (cpu, ts, name) {
+    this.advance(cpu, ts);
+    if (!this.cpu_irq[cpu]) this.cpu_irq[cpu] = [];
+    var pid = this.cpu_pid[cpu];
+    this.cpu_irq[cpu].push({ name: name || "irq", pid: pid, acc: 0 });
   };
 
   Engine.prototype.irqClose = function (cpu, ts) {
+    this.advance(cpu, ts);
     var stack = this.cpu_irq[cpu];
     if (!stack || !stack.length) return;
-    var start = stack.pop()[0];
-    var dur = ts > start ? ts - start : 0;
-    var pid = this.cpu_pid[cpu];
+    var rec = stack.pop();
+    var pid = rec.pid;
+    var name = rec.name || "irq";
+    var dur = rec.acc;
     if (pid == null || isIdle(null, pid)) return;
-    this.task(pid).addUs("irq_us", dur, cpu);
+    var t = this.task(pid);
+    t.addN("irq_count", 1, cpu);
+    var hit = t.irq_by[name];
+    if (!hit) hit = t.irq_by[name] = [name, 0, 0];
+    hit[2] += 1;
+    if (dur <= 0) return;
+    t.addUs("irq_us", dur, cpu);
+    hit[1] += dur;
   };
 
   Engine.prototype.schedSwitch = function (ts, cpu, prevPid, prevComm, prevState, nextPid, nextComm) {
+    this.advance(cpu, ts);
     this.cpus_seen[cpu] = true;
     var cur = this.cpu_pid[cpu];
-    if (cur != null && cur !== prevPid) this.task(cur).closeRun(ts);
+    if (cur != null && cur !== prevPid) this.task(cur).closeRun();
     var prev = this.task(prevPid, prevComm);
     prev.noteCpu(cpu);
-    prev.closeRun(ts);
+    prev.closeRun();
     if (!isIdle(prevComm, prevPid)) {
       prev.addN("switches", 1, cpu);
       var st = parseState(prevState);
@@ -310,7 +349,7 @@
   Engine.prototype.wakeup = function (ts, pid, comm) {
     var t = this.task(pid, comm);
     if (t.run_since != null) return;
-    if (t.wait_kind === "sleep" || t.wait_kind === "resource") {
+    if (t.wait_kind === "sleep" || t.wait_kind === "resource" || t.wait_kind === "preempt") {
       t.closeWait(ts);
       t.startWait(ts, "runnable");
     } else if (t.wait_kind == null) {
@@ -324,32 +363,11 @@
     if (orig != null) t.cpus[orig] = true;
     if (dest != null) {
       t.cpus[dest] = true;
-      if (t.run_since != null) {
-        t.closeRun(ts);
-        t.startRun(ts, dest);
-      }
       t.last_cpu = dest;
     }
   };
 
-  Engine.prototype.flush = function () {
-    var end = this.end_ts;
-    if (end == null) return;
-    this.tasks.forEach(function (t) {
-      t.closeRun(end);
-      t.closeWait(end);
-    });
-    var self = this;
-    Object.keys(this.cpu_irq).forEach(function (cpu) {
-      var stack = self.cpu_irq[cpu];
-      while (stack && stack.length) {
-        var start = stack.pop()[0];
-        var pid = self.cpu_pid[cpu];
-        if (pid == null || isIdle(null, pid)) continue;
-        self.task(pid).addUs("irq_us", Math.max(0, end - start), +cpu);
-      }
-    });
-  };
+  Engine.prototype.flush = function () {};
 
   function parseSwitchArgs(args) {
     var parts = String(args || "").split(/\s*==>\s*/);
@@ -395,12 +413,14 @@
     }
     if (name === "irq_handler_entry" || name === "softirq_entry" || name === "nmi_handler_entry") {
       var iq = kv(args);
-      eng.irqOpen(cpu, ts, String(iq.name || iq.action || iq.irq || name));
+      eng.irqOpen(cpu, ts, irqName(args, iq, name));
       return;
     }
     if (name === "irq_handler_exit" || name === "softirq_exit" || name === "nmi_handler_exit") {
       eng.irqClose(cpu, ts);
+      return;
     }
+    eng.advance(cpu, ts);
   }
 
   function feedLine(eng, raw) {
@@ -598,6 +618,11 @@
       if (isIdle(rec[0], rec[1])) return;
       preemptBy.push({ comm: rec[0], pid: rec[1], us: pyRound(rec[2], 3), count: rec[3] | 0 });
     });
+    var irqItems = Object.keys(t.irq_by).map(function (k) { return t.irq_by[k]; });
+    irqItems.sort(function (a, b) { return b[1] - a[1]; });
+    var irqBy = irqItems.slice(0, 8).map(function (rec) {
+      return { name: rec[0], us: pyRound(rec[1], 3), count: rec[2] | 0 };
+    });
     var byCpu = {};
     t.cpuOrder.forEach(function (cpu) {
       var b = t.per_cpu[cpu];
@@ -613,6 +638,7 @@
       comm: t.comm,
       cpus: sortedNums(t.cpus),
       preemptBy: preemptBy,
+      irqBy: irqBy,
       byCpu: byCpu
     };
     var m = metricsDict(
@@ -866,6 +892,52 @@
     return isFinite(n) ? n : (def == null ? 0 : def);
   }
 
+  function parseIrqBy(text) {
+    var out = [];
+    String(text || "").split("|").forEach(function (part) {
+      var s = part.trim();
+      if (!s || s.indexOf(":") < 0 || s.indexOf("x") < 0) return;
+      var cut = s.lastIndexOf(":");
+      var name = s.slice(0, cut).trim() || "irq";
+      var rest = s.slice(cut + 1);
+      var xi = rest.lastIndexOf("x");
+      if (xi < 0) return;
+      var us = Number(rest.slice(0, xi));
+      var cnt = Number(rest.slice(xi + 1));
+      if (!isFinite(us) || !isFinite(cnt)) return;
+      out.push({ name: name, us: us, count: cnt | 0 });
+    });
+    return out;
+  }
+
+  function parsePreemptBy(text) {
+    var out = [];
+    String(text || "").split("|").forEach(function (part) {
+      var s = part.trim();
+      var at = s.indexOf("@");
+      if (at < 0) return;
+      var comm = s.slice(0, at).trim() || "?";
+      var rest = s.slice(at + 1);
+      var cut = rest.indexOf(":");
+      if (cut < 0) return;
+      var pid = Number(rest.slice(0, cut));
+      var tail = rest.slice(cut + 1);
+      var xi = tail.lastIndexOf("x");
+      if (xi < 0) return;
+      var us = Number(tail.slice(0, xi));
+      var cnt = Number(tail.slice(xi + 1));
+      if (!isFinite(pid) || !isFinite(us) || !isFinite(cnt)) return;
+      out.push({ comm: comm, pid: pid | 0, us: us, count: cnt | 0 });
+    });
+    return out;
+  }
+
+  function isIrqMatrix(matrix) {
+    if (!matrix || !matrix.length) return false;
+    var found = mapHeaders(matrix[0].map(function (h) { return String(h || ""); }));
+    return found.irqName != null && found.runningUs == null;
+  }
+
   function rowsFromHeaderMatrix(matrix) {
     if (!matrix || !matrix.length) throw new Error("表格没有内容");
     var headers = matrix[0].map(function (h) { return String(h || ""); });
@@ -985,7 +1057,7 @@
     return matrix;
   }
 
-  function rowsToResult(rows, filename, fmt) {
+  function rowsToResult(rows, filename, fmt, irqRows) {
     if (!rows || !rows.length) throw new Error("表格是空的");
     var groups = new Map();
     var index = {};
@@ -996,7 +1068,7 @@
       var key = comm + "\0" + pid;
       var rec = index[key];
       if (!rec) {
-        rec = { pid: pid, tid: pid, comm: comm, cpus: [], byCpu: {} };
+        rec = { pid: pid, tid: pid, comm: comm, cpus: [], byCpu: {}, irqBy: [], preemptBy: [] };
         METRIC_KEYS.forEach(function (k) { rec[k] = 0; });
         index[key] = rec;
         if (!groups.has(comm)) groups.set(comm, []);
@@ -1012,6 +1084,8 @@
       var cpu = r.cpu;
       if (cpu == null || cpu === "" || cpu === "all" || cpu === "ALL") {
         Object.keys(metrics).forEach(function (k) { rec[k] = metrics[k]; });
+        if (!(irqRows && irqRows.length) && r.irqBy && !(rec.irqBy && rec.irqBy.length)) rec.irqBy = parseIrqBy(r.irqBy);
+        if (r.preemptBy && !(rec.preemptBy && rec.preemptBy.length)) rec.preemptBy = parsePreemptBy(r.preemptBy);
       } else {
         var cpuI = parseInt(String(cpu), 10);
         if (isNaN(cpuI)) {
@@ -1022,6 +1096,30 @@
         if (rec.cpus.indexOf(cpuI) < 0) rec.cpus.push(cpuI);
         cpusSeen[cpuI] = true;
       }
+    });
+    (irqRows || []).forEach(function (irq) {
+      var comm = String(irq.comm || "unknown");
+      var pid = intv(num(irq.pid));
+      var rec = index[comm + "\0" + pid];
+      if (!rec) return;
+      rec.irqBy = rec.irqBy || [];
+      rec.irqBy.push({
+        name: String(irq.irqName || irq.name || "irq").trim() || "irq",
+        us: num(irq.irqUs != null && irq.irqUs !== "" ? irq.irqUs : irq.us),
+        count: intv(num(irq.irqCount != null && irq.irqCount !== "" ? irq.irqCount : irq.count))
+      });
+    });
+    Object.keys(index).forEach(function (key) {
+      var rec = index[key];
+      var seen = {};
+      (rec.irqBy || []).forEach(function (item) {
+        var k = String(item.name || "irq");
+        if (!seen[k]) seen[k] = { name: k, us: 0, count: 0 };
+        seen[k].us += Number(item.us) || 0;
+        seen[k].count += item.count | 0;
+      });
+      rec.irqBy = Object.keys(seen).map(function (k) { return seen[k]; })
+        .sort(function (a, b) { return b.us - a.us; }).slice(0, 8);
     });
     var threads = [];
     groups.forEach(function (pids, comm) {
@@ -1093,7 +1191,7 @@
     };
   }
 
-  async function readXlsxRows(u8) {
+  async function readXlsxBook(u8) {
     var ents = zipEntries(u8);
     var byName = {};
     ents.forEach(function (e) { byName[e.name] = e; });
@@ -1101,14 +1199,27 @@
     if (byName["xl/sharedStrings.xml"]) {
       shared = parseSharedStrings(toText(await zipRead(u8, byName["xl/sharedStrings.xml"])));
     }
-    var sheet = null;
-    for (var i = 0; i < ents.length; i++) {
-      var n = ents[i].name;
-      if (n.indexOf("xl/worksheets/sheet") === 0 && n.slice(-4) === ".xml") { sheet = ents[i]; break; }
+    var sheets = ents.filter(function (e) {
+      return e.name.indexOf("xl/worksheets/sheet") === 0 && e.name.slice(-4) === ".xml";
+    }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    if (!sheets.length) throw new Error("xlsx 里没有工作表");
+    var pidRows = [];
+    var irqRows = [];
+    for (var i = 0; i < sheets.length; i++) {
+      var xml = toText(await zipRead(u8, sheets[i]));
+      var matrix = parseSheet(xml, shared);
+      if (!matrix.length) continue;
+      var rows = rowsFromHeaderMatrix(matrix);
+      if (isIrqMatrix(matrix)) irqRows = irqRows.concat(rows);
+      else pidRows = pidRows.concat(rows);
     }
-    if (!sheet) throw new Error("xlsx 里没有工作表");
-    var xml = toText(await zipRead(u8, sheet));
-    return rowsFromHeaderMatrix(parseSheet(xml, shared));
+    if (!pidRows.length) throw new Error("表格缺少 comm / pid 列。请使用 Host 分析导出的表，或至少包含 comm、pid、runningUs。");
+    return { pidRows: pidRows, irqRows: irqRows };
+  }
+
+  async function readXlsxRows(u8) {
+    var book = await readXlsxBook(u8);
+    return book.pidRows;
   }
 
   function readFileBuf(file) {
@@ -1177,7 +1288,10 @@
     } else if (!packed) packed = true;
     if (packed) {
       var buf = new Uint8Array(await readFileBuf(file));
-      if (/\.(xlsx|xlsm)$/.test(lower)) return rowsToResult(await readXlsxRows(buf), name, "xlsx");
+      if (/\.(xlsx|xlsm)$/.test(lower)) {
+        var book = await readXlsxBook(buf);
+        return rowsToResult(book.pidRows, name, "xlsx", book.irqRows);
+      }
       if (/\.csv$/.test(lower)) return rowsToResult(rowsFromHeaderMatrix(parseCsv(decodeTableText(buf))), name, "csv");
       if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && zipLooksXlsx(buf)) throw new Error(EXCEL_MSG);
       if (/\.gz$/i.test(lower) || (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) ||

@@ -62,7 +62,7 @@ def main() -> None:
         _ok(client.get("/query/core.js"), "/query/core.js", "register", "function")
         _ok(client.get("/query/host.js"), "/query/host.js", "mountProfiling", "pae-query", "scheduler_host", "servicelog_map", "notifyScheduler", "applyGroup")
         _ok(client.get("/query/group.js"), "/query/group.js", "pa:group:list", "pa:g:", "原工作台")
-        _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal", "Host CPU 文件", "forgetGroup", "ht.clear", "__paeGroupHostApi", "attachApi", "ht.mount", "mountProfiling", "精确选择单个文件", "超过 1GB")
+        _ok(client.get("/query/group_host.js"), "/query/group_host.js", "groupBar", "添加数据源", "btnGroupNew", "groupModal", "Host CPU 文件", "forgetGroup", "ht.clear", "__paeGroupHostApi", "attachApi", "ht.mount", "mountProfiling", "精确选择单个文件", "建议采集时长大于 1 秒", "超过 1GB")
         _ok(client.get("/query/host_host.js"), "/query/host_host.js", "pae-host-trace", "analyzeFile", "本地解析", "showOpenFilePicker", "mount:", "pickHostFile", "fileHostTrace", "paeHostCache", "hostEmbedSrc", "kvDel", "persistLock", "pae-query", "listMounted", "selectGroup", "notifyChips", "ensureStoreP")
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'", "register('servicelog'")
         _ok(client.get("/query/servicelog_map.js"), "/query/servicelog_map.js", "mapFoundToParams", "contextFromSnapshot")
@@ -227,6 +227,9 @@ def main() -> None:
             "hostChips",
             "concludeBox",
             "分析结论",
+            "重新分析",
+            "../agent/md.js",
+            "运行满 10 ms",
         )
         embed_host = client.get("/host-analysis/?embed=1&theme=light")
         _ok(
@@ -262,7 +265,18 @@ def main() -> None:
             "paeHostCache",
             "function fmtField",
             "requestConclude",
+            "if (!state.concludeText && !state.concludeBusy) requestConclude(false)",
             "scanBottlenecks",
+            "extractSseText",
+            "stream: true",
+            "paeHostConclude",
+            "readableConclude",
+            "运行时长",
+            "irqBy",
+            "主要抢占线程",
+            "MIN_RUN_US",
+            "paintConclude",
+            "线程名称",
             "isKeyConcludeComm",
             "dev[0-7]_sq_task",
             "dev0_sq_task",

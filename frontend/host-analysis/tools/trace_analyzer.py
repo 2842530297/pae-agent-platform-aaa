@@ -81,6 +81,18 @@ def _kv(args: str) -> dict[str, str]:
     return out
 
 
+def _irq_name(args: str, kv: dict[str, str], fallback: str) -> str:
+    if kv.get("name"):
+        return kv["name"]
+    m = re.search(r"\[action=([^\]]+)\]", args or "")
+    if m:
+        return m.group(1)
+    action = (kv.get("action") or "").strip("[]")
+    if action:
+        return action
+    return kv.get("irq") or fallback
+
+
 def _int(v: Any, default: int = 0) -> int:
     try:
         return int(str(v).split(".")[0])
@@ -161,6 +173,7 @@ class Task:
         "cpus",
         "per_cpu",
         "preempt_by",
+        "irq_by",
         "run_since",
         "run_cpu",
         "wait_since",
@@ -187,6 +200,7 @@ class Task:
         self.cpus: set[int] = set()
         self.per_cpu: dict[int, dict[str, float]] = {}
         self.preempt_by: dict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
+        self.irq_by: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
         self.run_since: float | None = None
         self.run_cpu: int | None = None
         self.wait_since: float | None = None
@@ -222,16 +236,12 @@ class Task:
             self.add_n("migrations", 1, cpu)
         self.last_cpu = cpu
 
-    def close_run(self, ts: float) -> None:
-        if self.run_since is None:
-            return
-        if ts > self.run_since:
-            self.add_us("running_us", ts - self.run_since, self.run_cpu)
+    def close_run(self) -> None:
         self.run_since = None
         self.run_cpu = None
 
     def start_run(self, ts: float, cpu: int | None) -> None:
-        self.close_run(ts)
+        self.close_run()
         self.run_since = ts
         self.run_cpu = cpu
         if cpu is not None:
@@ -246,7 +256,6 @@ class Task:
         cpu = self.wait_cpu
         if kind == "preempt":
             self.add_us("preempt_us", dur, cpu)
-            self.add_us("runnable_us", dur, cpu)
             if self.waiter:
                 rec = self.preempt_by[self.waiter]
                 rec[0] += dur
@@ -280,7 +289,8 @@ class Engine:
     def __init__(self) -> None:
         self.tasks: dict[int, Task] = {}
         self.cpu_pid: dict[int, int | None] = {}
-        self.cpu_irq: dict[int, list[tuple[float, str]]] = defaultdict(list)
+        self.cpu_irq: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        self.cpu_last_ts: dict[int, float] = {}
         self.start_ts: float | None = None
         self.end_ts: float | None = None
         self.event_count = 0
@@ -304,23 +314,47 @@ class Engine:
         if self.end_ts is None or ts > self.end_ts:
             self.end_ts = ts
 
-    def irq_open(self, cpu: int, ts: float, name: str) -> None:
-        self.cpu_irq[cpu].append((ts, name or "irq"))
+    def advance(self, cpu: int, ts: float) -> None:
+        last = self.cpu_last_ts.get(cpu)
+        self.cpu_last_ts[cpu] = ts
+        if last is None or ts < last:
+            return
+        dt = ts - last
+        if dt <= 0:
+            return
+        stack = self.cpu_irq.get(cpu)
+        if stack:
+            stack[-1]["acc"] += dt
+            return
         pid = self.cpu_pid.get(cpu)
         if pid is None or _is_idle(None, pid):
             return
-        self.task(pid).add_n("irq_count", 1, cpu)
+        self.task(pid).add_us("running_us", dt, cpu)
+
+    def irq_open(self, cpu: int, ts: float, name: str) -> None:
+        self.advance(cpu, ts)
+        pid = self.cpu_pid.get(cpu)
+        self.cpu_irq[cpu].append({"name": name or "irq", "pid": pid, "acc": 0.0})
 
     def irq_close(self, cpu: int, ts: float) -> None:
+        self.advance(cpu, ts)
         stack = self.cpu_irq.get(cpu)
         if not stack:
             return
-        start, _name = stack.pop()
-        dur = ts - start if ts > start else 0.0
-        pid = self.cpu_pid.get(cpu)
+        rec = stack.pop()
+        pid = rec.get("pid")
+        name = rec.get("name") or "irq"
+        dur = float(rec.get("acc") or 0.0)
         if pid is None or _is_idle(None, pid):
             return
-        self.task(pid).add_us("irq_us", dur, cpu)
+        t = self.task(pid)
+        t.add_n("irq_count", 1, cpu)
+        rec_by = t.irq_by[name]
+        rec_by[1] += 1
+        if dur <= 0:
+            return
+        t.add_us("irq_us", dur, cpu)
+        rec_by[0] += dur
 
     def sched_switch(
         self,
@@ -332,14 +366,15 @@ class Engine:
         next_pid: int,
         next_comm: str,
     ) -> None:
+        self.advance(cpu, ts)
         self.cpus_seen.add(cpu)
         cur = self.cpu_pid.get(cpu)
         if cur is not None and cur != prev_pid:
-            self.task(cur).close_run(ts)
+            self.task(cur).close_run()
 
         prev = self.task(prev_pid, prev_comm)
         prev.note_cpu(cpu)
-        prev.close_run(ts)
+        prev.close_run()
         if not _is_idle(prev_comm, prev_pid):
             prev.add_n("switches", 1, cpu)
             st = _parse_state(prev_state)
@@ -363,7 +398,7 @@ class Engine:
         t = self.task(pid, comm)
         if t.run_since is not None:
             return
-        if t.wait_kind in ("sleep", "resource"):
+        if t.wait_kind in ("sleep", "resource", "preempt"):
             t.close_wait(ts)
             t.start_wait(ts, "runnable")
         elif t.wait_kind is None:
@@ -376,25 +411,10 @@ class Engine:
             t.cpus.add(orig)
         if dest is not None:
             t.cpus.add(dest)
-            if t.run_since is not None:
-                t.close_run(ts)
-                t.start_run(ts, dest)
             t.last_cpu = dest
 
     def flush(self) -> None:
-        end = self.end_ts
-        if end is None:
-            return
-        for t in self.tasks.values():
-            t.close_run(end)
-            t.close_wait(end)
-        for cpu, stack in self.cpu_irq.items():
-            while stack:
-                start, _ = stack.pop()
-                pid = self.cpu_pid.get(cpu)
-                if pid is None or _is_idle(None, pid):
-                    continue
-                self.task(pid).add_us("irq_us", max(0.0, end - start), cpu)
+        return
 
 
 # ---------------------------------------------------------------------------
@@ -452,11 +472,12 @@ def _feed_event(eng: Engine, ev: str, ts: float, cpu: int, comm: str, pid: int, 
         return
     if name in ("irq_handler_entry", "softirq_entry", "nmi_handler_entry"):
         kv = _kv(args)
-        label = kv.get("name") or kv.get("action") or kv.get("irq") or name
-        eng.irq_open(cpu, ts, str(label))
+        eng.irq_open(cpu, ts, _irq_name(args, kv, name))
         return
     if name in ("irq_handler_exit", "softirq_exit", "nmi_handler_exit"):
         eng.irq_close(cpu, ts)
+        return
+    eng.advance(cpu, ts)
 
 
 def parse_text(text: str | Iterable[str], eng: Engine) -> None:
@@ -674,6 +695,14 @@ def _task_row(t: Task) -> dict[str, Any]:
             "us": round(us, 3),
             "count": int(cnt),
         })
+    irq_by = []
+    irq_items = sorted(t.irq_by.items(), key=lambda kv: kv[1][0], reverse=True)
+    for name, (us, cnt) in irq_items[:8]:
+        irq_by.append({
+            "name": name,
+            "us": round(us, 3),
+            "count": int(cnt),
+        })
     by_cpu: dict[str, Any] = {}
     for cpu, b in t.per_cpu.items():
         by_cpu[str(int(cpu))] = _metrics_dict(
@@ -695,6 +724,7 @@ def _task_row(t: Task) -> dict[str, Any]:
         "comm": t.comm,
         "cpus": sorted(t.cpus),
         "preemptBy": preempt_by,
+        "irqBy": irq_by,
         "byCpu": by_cpu,
     }
     row.update(_metrics_dict(

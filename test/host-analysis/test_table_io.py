@@ -21,8 +21,9 @@ def test_roundtrip_csv(tmp_path: Path | None = None):
         back = load_table(str(out), "round.csv")
         assert back["threads"][0]["comm"] == "python"
         p100 = next(p for p in back["threads"][0]["pids"] if p["pid"] == 100)
-        assert abs(p100["runningUs"] - 55_000) <= 2
+        assert abs(p100["runningUs"] - 29_900) <= 2
         assert "0" in p100["byCpu"]
+        assert p100["irqBy"] and p100["irqBy"][0]["name"] == "timer"
     finally:
         if out.exists():
             out.unlink()
@@ -36,6 +37,9 @@ def test_roundtrip_xlsx():
         back = load_table(str(out), "round.xlsx")
         assert back["threads"][0]["comm"] == "python"
         assert len(result_to_rows(back)) >= len(src["threads"])
+        p100 = next(p for p in back["threads"][0]["pids"] if p["pid"] == 100)
+        assert p100["irqBy"] and p100["irqBy"][0]["name"] == "timer"
+        assert abs(p100["irqBy"][0]["us"] - 100) <= 1
         rebuilt = rows_to_result(result_to_rows(src), "x.xlsx", fmt="xlsx")
         assert rebuilt["summary"]["threadCount"] == src["summary"]["threadCount"]
     finally:

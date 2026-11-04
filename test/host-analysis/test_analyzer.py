@@ -28,27 +28,29 @@ def test_ftrace_fixture():
     py = result["threads"][0]
     assert py["pidCount"] == 2
     p100 = next(p for p in py["pids"] if p["pid"] == 100)
-    # running: 20ms + 10ms + 25ms = 55ms
-    _near(p100["runningUs"], 55_000, 2)
-    # preempted by kworker: 10ms, count 1
-    _near(p100["preemptUs"], 10_000, 2)
+    # running is exclusive of IRQ (Fantasy-Land advance_time):
+    # 10ms + 9.9ms + 10ms = 29.9ms; tail after last event on that CPU is not flushed
+    _near(p100["runningUs"], 29_900, 2)
+    # preempted until wakeup: 5ms, then runnable until switch-in
+    _near(p100["preemptUs"], 5_000, 2)
     assert p100["preemptCount"] == 1
     # D-state until wakeup: 10ms
     _near(p100["resourceUs"], 10_000, 2)
     assert p100["resourceCount"] == 1
-    # IRQ 100us
+    # IRQ 100us (not included in running)
     _near(p100["irqUs"], 100, 1)
     assert p100["irqCount"] == 1
+    assert p100["irqBy"] and p100["irqBy"][0]["name"] == "timer"
+    _near(p100["irqBy"][0]["us"], 100, 1)
+    _near(p100["irqUs"], p100["irqBy"][0]["us"], 1)
     assert p100["migrations"] >= 1
     assert p100["switches"] >= 2
-    # runnable includes preempt 10ms + after wakeup 5ms
-    _near(p100["runnableUs"], 15_000, 2)
+    # runnable: 5ms after preempt wakeup + 5ms after D wakeup
+    _near(p100["runnableUs"], 10_000, 2)
     assert "python" in result["charts"]["overview"]["labels"]
     assert "byCpu" in p100
     assert "0" in p100["byCpu"]
-    assert "1" in p100["byCpu"]
-    _near(p100["byCpu"]["0"]["runningUs"] + p100["byCpu"]["1"]["runningUs"], 55_000, 2)
-    _near(p100["byCpu"]["1"]["runningUs"], 20_000, 2)
+    _near(p100["byCpu"]["0"]["runningUs"], 29_900, 2)
     assert 0 in result["summary"]["cpus"] and 1 in result["summary"]["cpus"]
     kw = next(t for t in result["threads"] if t["comm"] == "kworker")
     _near(kw["runningUs"], 10_000, 2)
@@ -109,6 +111,34 @@ def test_chrome_json():
     _near(worker["runningUs"], 2000, 1)
 
 
+def test_nested_and_unclosed_irq():
+    text = (
+        "          <idle>-0     [000] d...  1.000000: sched_switch: "
+        "prev_comm=swapper/0 prev_pid=0 prev_prio=120 prev_state=R ==> "
+        "next_comm=worker next_pid=9 next_prio=120\n"
+        "          worker-9     [000] d...  1.001000: irq_handler_entry: irq=1 name=timer\n"
+        "          worker-9     [000] d...  1.001200: softirq_entry: vec=9 [action=RCU]\n"
+        "          worker-9     [000] d...  1.001500: softirq_exit: vec=9 [action=RCU]\n"
+        "          worker-9     [000] d...  1.002000: irq_handler_exit: irq=1 ret=handled\n"
+        "          worker-9     [000] d...  1.003000: irq_handler_entry: irq=2 name=open\n"
+        "          worker-9     [000] d...  1.010000: sched_switch: "
+        "prev_comm=worker prev_pid=9 prev_prio=120 prev_state=S ==> "
+        "next_comm=swapper/0 next_pid=0 next_prio=120\n"
+    )
+    result = analyze_text(text, filename="irq.ftrace", top_n=5)
+    w = next(t for t in result["threads"] if t["comm"] == "worker")
+    p = w["pids"][0]
+    # running: 1ms before IRQ + 1ms after nested IRQ = 2ms; unclosed IRQ not flushed
+    _near(p["runningUs"], 2_000, 2)
+    # nested: timer 700us + RCU 300us = 1000us (not wall-clock 1000+300)
+    _near(p["irqUs"], 1_000, 2)
+    names = {x["name"]: x for x in p["irqBy"]}
+    _near(names["timer"]["us"], 700, 2)
+    _near(names["RCU"]["us"], 300, 2)
+    assert "open" not in names
+    _near(p["irqUs"], names["timer"]["us"] + names["RCU"]["us"], 1)
+
+
 def test_gzip_roundtrip():
     import gzip
 
@@ -151,6 +181,7 @@ def main():
     test_ftrace_fixture()
     test_perf_script()
     test_chrome_json()
+    test_nested_and_unclosed_irq()
     test_gzip_roundtrip()
     test_reject_garbage()
     test_extensionless_and_xlsx()

@@ -204,6 +204,7 @@
       typical_num_blocks_per_request: steady,
       effective_bytes_per_token: pool / Math.max(1, bs),
       in_flight_tokens: inFlight,
+      spec_tokens: spec,
       max_num_batched_tokens: mnbts,
       sliding_window: window,
       steady_dims: { mla_block: bs, swa_block: bs, window },
@@ -329,7 +330,49 @@
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
+  /** 前缀命中率扫描:共享前缀只占一份块(shared),每请求按"私有长度"重算
+   *  准入需求(required)/稳态(steady)/预处理瞬态(transient),avg 取二者均值。
+   *  p=0 时与 v41MaxConcurrency 完全一致。
+   *    conc(p) = 1 + ⌊(N − required(p) − shared(p)) / avg(p)⌋,再按 mnsPerRank 封顶 */
+  function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
+    if (!layout) return [];
+    const N = Math.trunc(numBlocks || 0);
+    const bs = Math.trunc(layout.block_size_resolved || 128);
+    const spec = Math.trunc(layout.spec_tokens || 0);
+    const inFlight = Math.trunc(layout.in_flight_tokens || 0);
+    const window = Math.trunc(layout.sliding_window || 128);
+    const mml = Math.trunc(layout.admission_length || 0);
+    const swaCap = (len) => Math.trunc(
+      cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
+    const swaTerm = V41.swaGroups * swaCap(mml);   // SWA 窗口组:与私有长度无关
+    const rates = (Array.isArray(hitRates) && hitRates.length) ? hitRates : [0];
+    const out = [];
+    for (const p of rates) {
+      const sharedLen = Math.trunc(Math.trunc(inputLen || 0) * Math.max(0, Number(p) || 0));
+      const privatePrompt = Math.max(1, Math.trunc(inputLen || 0) - sharedLen);
+      const privateLen = privatePrompt + Math.trunc(outputLen || 0);
+      const shared = sharedLen > 0 ? cdiv(sharedLen, bs) : 0;
+      const required = cdiv(privatePrompt, bs) + 1 + swaTerm;
+      const steady = cdiv(privateLen + 2 * spec, bs);
+      const transient = cdiv(privatePrompt + spec, bs);
+      const avg = Math.max(1, Math.round((steady + transient) / 2));
+      const raw = (N > required + shared) ? 1 + Math.floor((N - required - shared) / avg) : 0;
+      out.push({
+        hit_rate: p,
+        shared_prefix_blocks: shared,
+        private_len: privateLen,
+        steady_blocks: steady,
+        transient_blocks: transient,
+        admission_required_blocks: required,
+        raw_concurrency: raw,
+        effective_concurrency: Math.min(Math.trunc(mnsPerRank || raw), raw),
+      });
+    }
+    return out;
+  }
+
   KVC.layoutV41 = {
-    isV41, v41Pages, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency, V41,
+    isV41, v41Pages, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency,
+    v41ConcurrencySweep, V41,
   };
 })(globalThis);

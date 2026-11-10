@@ -13,7 +13,6 @@ node test/workload-analysis/test.js
 node test/workload-analysis/fixture_rank.js
 node test/kv-calculator/unit.mjs
 node test/kv-calculator/v4_formula.mjs
-node test/kv-calculator/log_caliber.mjs
 node test/vllm-scheduler/parser.js
 node test/vllm-scheduler/engine.js
 PYTHONPATH="$ROOT" "$PYTHON" test/host-analysis/test_analyzer.py

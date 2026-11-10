@@ -146,7 +146,8 @@ console.log("V4-Pro(w4a8/950PR/TP16) 快照:");
   }, {}).combinations[0];
   eq(c.block_size, 128, "Pro block_size = 128");
   // 2026-11-04:950PR 的 DSV4 压缩页表修正后 pad2=77,824（旧快照按 bf16 131,072 算小了块数）
-  eq(c.num_blocks, 16236, "Pro num_blocks = 16,236（压缩页表）");
+  // 2026-11-10:w4a8 改走逐模块结构口径(不再 marketed 回退),权重 57.78 GiB(原 66.0)→ 块数上修
+  eq(c.num_blocks, 19240, "Pro num_blocks = 19,240（压缩页表 + w4a8 结构权重）");
   eq(c.transient_blocks_runtime, 3361, "Pro transient = 3,361（bs=[512,16384,128,128,8,16]）");
   eq(c.effective_concurrency.sweep[0].steady_blocks, 47, "Pro steady = 47（f=1+spec）");
   eq(c.effective_concurrency.sweep[0].effective_concurrency, 64, "Pro 并发 = 64（KV 口径 253，受 mns 64 封顶）");

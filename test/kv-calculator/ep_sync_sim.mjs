@@ -65,7 +65,6 @@ load("js/engine/pp.js");
 load("js/engine/evaluate.js");
 load("js/models.js");
 load("js/format.js");
-load("js/log_caliber.js");
 load("js/app.js");
 load("js/views/kpi.js");
 load("js/views/kv_memory.js");
@@ -108,8 +107,8 @@ function evalError(desc, wantIncludes) {
 }
 
 // ---- 场景 1:导入全四元组 → 原样回填,引擎通过 ----
-console.log("场景 1:397B(MoE)+ 导入 dp1/tp2/pp4/ep2(8 卡)");
-app.selectByName("Qwen3.5-397B-A17B");
+console.log("场景 1:DeepSeek-V4-Flash(MoE)+ 导入 dp1/tp2/pp4/ep2(8 卡)");
+app.selectByName("DeepSeek-V4-Flash");
 app.applyData({ dp: 1, tp: 2, pp: 4, ep: 2, source: "profiling" });
 check(fakeEl("f-tp").value, 2, "导入后 TP(原样)");
 check(fakeEl("f-dp").value, 1, "导入后 DP(原样)");
@@ -122,7 +121,7 @@ check(c1 && c1.label.includes("DP1TP2PP4EP2"), true, "引擎 label");
 
 // ---- 场景 2:模型默认(EP/DP/PP 空)+ 导入 dp/tp/pp 无 ep → 缺省 EP=TP×DP ----
 console.log("场景 2:重新选模型(EP 空)+ 导入 dp2/tp2/pp4(16 卡)无 ep");
-app.selectByName("Qwen3.5-397B-A17B");
+app.selectByName("DeepSeek-V4-Flash");
 check(fakeEl("f-ep").value, "", "模型默认后 EP 为空(不预填派生值)");
 check(fakeEl("f-dp").value, "", "模型默认后 DP 为空");
 check(fakeEl("f-pipeline_parallel_size").value, "", "模型默认后 PP 为空");
@@ -143,7 +142,7 @@ evalError("脏 ep 引擎计算", "EP=8 必须整除 DP×TP=4");
 // ---- 场景 4:无联动(核心行为)——改 TP/DP/PP/卡数/设备,其它字段不动 ----
 console.log("场景 4:改 TP/DP/PP/卡数/设备 → 无任何联动");
 app.init();   // 绑定 buildForm 监听(验证新代码只挂重算 handler,不挂联动)
-app.selectByName("Qwen3.5-397B-A17B");   // init 会回到家族首模型,重新锚定 397B
+app.selectByName("DeepSeek-V4-Flash");   // init 会回到家族首模型,重新锚定白名单模型
 app.applyData({ dp: 1, tp: 2, pp: 4 });
 check(fakeEl("f-num_npus").value, 8, "挂载后卡数");
 // 改 TP→1:DP/EP 保持不动
@@ -212,8 +211,8 @@ app.applyData({ num_npus: 8 });
 check(fakeEl("f-tp").value, tpBefore, "仅改卡数 → TP 不动");
 check(fakeEl("f-dp").value, dpBefore, "仅改卡数 → DP 不动(不反推)");
 
-// ---- 场景 11:服务化日志挂载 → 预填(与 PA.servicelogMap 同映射)----
-console.log("场景 11:服务化日志参数预填(模型/并行/mml/mns/mnbt/util/block/MTP/三态 + 锚点)");
+// ---- 场景 11:服务化日志挂载 → 只把日志参数预填成表单默认值 ----
+console.log("场景 11:服务化日志参数预填(模型/并行/mml/mns/mnbt/util/block/MTP/async)");
 const VPP = require(path.join(root, "..", "vllm-scheduler", "js", "parser.js"));
 const servicelogMap = require(path.join(root, "..", "query", "servicelog_map.js"));
 const dsv4Log = [
@@ -243,124 +242,44 @@ check(fakeEl("f-max_num_batched_tokens").value, 8192, "mnbt=8192");
 check(fakeEl("f-gpu_memory_utilization").value, "0.88", "util=0.88");
 check(fakeEl("f-block_size").value, 32, "block_size=32");
 check(fakeEl("f-num_speculative_tokens").value, 3, "MTP spec=3");
-check(fakeEl("f-prefix_caching").value, "2", "prefix 三态=强制关");
 check(fakeEl("f-async_scheduling").value, "1", "async 三态=强制开");
+check(app.state.prefillSource, "servicelog", "预填来源=服务化日志(仅提示用)");
 const c11 = evalOk("日志预填后引擎计算");
 check(c11 && c11.label.includes("DP1TP2PP4EP2"), true, "引擎 label=DP1TP2PP4EP2");
-check(app.state.servicelog.kv_tokens, 5434307, "锚点 kv_tokens");
-check(app.state.servicelog.max_conc, 40.82, "锚点 max_conc");
-check(app.state.servicelog.kv_avail_gib, 15.88, "锚点 kv_avail_gib");
-check(app.state.servicelog.weights_gb.length, 2, "锚点 weights_gb(逐 worker)");
+// 关键:日志里的实测字段不参与计算,页面口径与不挂日志完全一致
+fakeEl("deploy-config").firstChild = { textContent: "" };
+app.recompute();
+const kpi11 = fakeEl("kpi-tiles").innerHTML;
+check(kpi11.includes("日志"), false, "KPI 不再出现「日志」口径标签");
+check(kpi11.includes("预估"), true, "KPI 全部为引擎预估口径");
+check(String(app.state.result.combinations[0].available_kv_gb) !== "15.88", true,
+  "可用 KV 仍按预算链估算(不取日志 15.88)");
 
-// ---- 场景 12:模型名宽松命中(glm5.1 ↔ GLM-5.1)与未命中警告 ----
-console.log("场景 12:去连字符宽松匹配 + 未命中提示");
-app.applyData({ modelId: "glm5.1-w8a8-v2", tp: 8, dp: 1 });
-check(fakeEl("model-select").value, "GLM-5.1", "宽松匹配 glm5.1-w8a8-v2 → GLM-5.1");
+// ---- 场景 12:模型名只在白名单内匹配,白名单外模型不切换 ----
+console.log("场景 12:模型名匹配(白名单内模糊命中 / 白名单外保持当前模型)");
+app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", tp: 8, dp: 1 });
+check(fakeEl("model-select").value, "DeepSeek-V4-Flash", "去后缀模糊命中 → DeepSeek-V4-Flash");
 check(app.state.prefillMiss, null, "命中 → 无警告");
-check(app.state.profiling.source, "profiling", "缺省来源");
-app.applyData({ modelId: "NotInLib-abc-123", tp: 4, source: "servicelog" });
-check(app.state.prefillMiss, "NotInLib-abc-123", "未命中 → prefillMiss 记录");
-check(fakeEl("model-select").value, "GLM-5.1", "未命中 → 模型保持当前选择");
-check(app.state.servicelog.source, "servicelog", "servicelog 来源透传");
-// 手动切换模型 → 警告清除
-fakeEl("model-select").value = "Qwen3.5-27B"; app.selectModel();
+app.applyData({ modelId: "DeepSeek-V3.2-w8a8", tp: 4, source: "servicelog" });
+check(fakeEl("model-select").value, "DeepSeek-V4-Flash", "白名单外(V3.2)→ 模型保持当前选择");
+check(app.state.prefillMiss, "DeepSeek-V3.2-w8a8", "未命中 → prefillMiss 记录");
+fakeEl("model-select").value = "DeepSeek-V4-Flash";
+app.selectModel();
 check(app.state.prefillMiss, null, "手动选择 → 警告清除");
 
-// ---- 场景 13:日志 HBM 设备推断 + KPI/显存面板实测口径 ----
-console.log("场景 13:HBM 设备推断(112/128→950PR,96/144→950DT,64→A2)+ 实测口径渲染");
-app.applyData({ npu_hbm_gib: 112, source: "servicelog" });
-check(fakeEl("f-device_type").value, "950PR", "HBM 112 → 950PR");
-check(app.state.deviceInferred && app.state.deviceInferred.device, "950PR", "推断状态记录");
-app.applyData({ npu_hbm_gib: 144 });
-check(fakeEl("f-device_type").value, "950DT", "HBM 144 → 950DT");
-app.applyData({ npu_hbm_gib: 96 });
-check(fakeEl("f-device_type").value, "950DT", "HBM 96 → 950DT");
-app.applyData({ npu_hbm_gib: 62.75 });
-check(fakeEl("f-device_type").value, "A2", "HBM 62.75(≈64)→ A2");
-check(app.state.deviceInferred && app.state.deviceInferred.device, "A2", "A2 推断状态");
-app.applyData({ npu_hbm_gib: 200 });
-check(app.state.deviceInferred, null, "HBM 200 不在映射桶 → 不推断");
-// 实测口径:真实 server.log 锚点(util 0.88 配置下),走真实 recompute 管线
-app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
-  max_model_len: 133120, max_num_seqs: 64, max_num_batched_tokens: 8192,
-  gpu_memory_utilization: 0.88, block_size: 32, num_speculative_tokens: 3,
-  prefix_caching: false, async_scheduling: true,
-  kv_avail_gib: 15.88, kv_tokens: 5434307, max_conc: 40.82,
-  weights_gb: [36.3475, 35.366, 35.3462, 35.366, 36.3475, 35.3462, 37.4116, 37.4116],
-  npu_hbm_gib: 62.75, source: "servicelog" });
-fakeEl("deploy-config").firstChild = { textContent: "" };   // deploy_config 渲染需要的桩
-app.recompute();
-check(fakeEl("prefill-hint").innerHTML.includes("A3 双 die"), true, "提示行含 A3 手动切换说明");
-const kpiHtml = fakeEl("kpi-tiles").innerHTML, memHtml = fakeEl("kv-memory").innerHTML;
-check(kpiHtml.includes("15.88 GiB") && kpiHtml.includes("日志"), true, "KPI: 可用 KV 日志行 15.88");
-check(kpiHtml.includes("预估"), true, "KPI: 预估行带标签");
-check(kpiHtml.includes("5,434,307"), true, "KPI: KV Cache Size 日志行");
-// 对齐口径下只显示日志值(5,434,307);预估/混合口径由 v4_formula 的 950DT 锚点覆盖
-check(kpiHtml.includes("5,434,307"), true, "KPI: 对齐时 KV Cache Size 只显示日志值");
-check(kpiHtml.includes("40.82") === false, true, "KPI: 并发不再显示日志值");
-// Max Concurrency = min(命中率0% 并发, max_num_seqs)(从本次渲染结果推导期望值)
-{
-  const ec13 = app.state.result.combinations[0].effective_concurrency;
-  const hr0 = ec13 && ec13.sweep && ec13.sweep.length ? ec13.sweep[0].effective_concurrency : null;
-  const concExp = Math.min(hr0, app.state.result.max_num_seqs);
-  check(kpiHtml.includes(">" + concExp + "</span>"), true, "KPI: 并发=min(命中率0%, max_num_seqs)=" + concExp);
-}
-check(memHtml.includes("37.41"), true, "显存面板: 权重来自日志");
-check(memHtml.includes("日志"), true, "显存面板: 行标签统一为日志");
-check(memHtml.includes("62.75"), true, "显存面板: HBM 62.75(日志兜底)");
-check(memHtml.includes("设备表") === false, true, "HBM 来自日志(非设备表)");
-// 自洽链:vLLM 预算 62.75×0.88=55.22;激活+nt = 55.22−37.41−15.88 = 1.93
-check(memHtml.includes("1.93"), true, "显存面板: 激活+non-torch 反解 1.93(自洽)");
-// 混合来源提示(Profiling+日志合并时 source=servicelog+profiling)
-app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2,
-  kv_avail_gib: 15.88, kv_tokens: 5434307, source: "servicelog+profiling" });
-app.recompute();
-check(fakeEl("prefill-hint").innerHTML.includes("服务化日志") && fakeEl("prefill-hint").innerHTML.includes("Profiling"), true, "混合来源 chips 可见(日志+Profiling)");
-
-// ---- 场景 14:worker.py:819 全组件实测链(OS 预留=名义−设备可见总量) ----
-console.log("场景 14:memLines 全实测链(64−60.96=3.04 / 逐 stage / 绑定 rank)");
-app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
-  max_model_len: 133120, max_num_seqs: 64, max_num_batched_tokens: 8192,
-  gpu_memory_utilization: 0.88, block_size: 32, num_speculative_tokens: 3,
-  kv_tokens: 5434307, max_conc: 40.82, kv_avail_gib: 15.88,
-  npu_hbm_gib: 60.96,
-  mem_lines: [
-    { worker: "Worker_PP0_TP1_EP1", hbmFree: 60.59, hbmTotal: 60.96, util: 0.88, budget: 53.64, weights: 36.35, act: 0.92, nonTorch: 0.49, kv: 15.88 },
-    { worker: "Worker_PP3_TP0_EP0", hbmFree: 60.59, hbmTotal: 60.96, util: 0.88, budget: 53.64, weights: 37.41, act: 1.75, nonTorch: 0.52, kv: 13.96 },
-  ], source: "servicelog" });
-check(fakeEl("f-device_type").value, "A2", "设备推断 60.96 → A2");
-app.recompute();
-const mem14 = fakeEl("kv-memory").innerHTML;
-check(mem14.includes("3.04"), true, "OS 预留 = 64−60.96 = 3.04");
-check(mem14.includes("60.96"), true, "设备可见总量实测 60.96");
-check(mem14.includes("53.64"), true, "vLLM 预算实测 53.64");
-check(mem14.includes("36.35") && mem14.includes("0.92") && mem14.includes("0.49"), true, "权重/激活/non-torch 全实测");
-check(mem14.includes("NPU graph") === false, true, "NPU graph 已删除(不计)");
-check(mem14.includes("15.88"), true, "可用 KV 实测 15.88");
-check(mem14.includes("逐 stage") === false && mem14.includes("绑定") === false, true, "逐 stage 表已删除");
-check((mem14.match(/m-tag/g) || []).length >= 9, true, "各行标签统一为日志");
-
-// ---- 场景 15:数据来源标注(chips,无逐字段角标)----
-console.log("场景 15:数据来源标注(未挂载提示 / chips / 设备推断注)");
-// 未挂载:提示「模型参考默认」
+// ---- 场景 13:数据来源 chips(只说明参数来源,不参与计算) ----
+console.log("场景 13:数据来源标注");
 app.applyData({ action: "cleared" });
 app.recompute();
 check(fakeEl("prefill-hint").innerHTML.includes("模型参考默认"), true, "未挂载 → 模型参考默认 chip");
-check(fakeEl("prefill-hint").innerHTML.includes("未挂载服务化日志"), true, "未挂载 → 提示文字");
-// 挂载日志:chips 不带文件名;HBM 推断注独立成行(名义 64,非设备可见 60.96)
-app.applyData({ modelId: "DeepSeek-V4-Flash-w8a8-mtp", dp: 1, tp: 2, pp: 4, ep: 2,
-  max_model_len: 133120, block_size: 32, gpu_memory_utilization: 0.88,
-  num_speculative_tokens: 3, npu_hbm_gib: 60.96, name: "server.log", source: "servicelog" });
+app.applyData({ modelId: "DeepSeek-V4-Flash", dp: 1, tp: 8, source: "servicelog" });
 app.recompute();
-const hint15 = fakeEl("prefill-hint").innerHTML;
-check(hint15.includes("服务化日志") && !hint15.includes("server.log"), true, "日志 chip(不带文件名)");
-check(hint15.includes("设备 HBM 64 GiB"), true, "设备注显示名义 HBM 64");
-check(!hint15.includes("60.96"), true, "日志设备可见显存 60.96 不出现在提示行");
-check(!hint15.includes("日志") || hint15.indexOf("src-chip") >= 0, true, "chip 结构保留");
-// 仅 Profiling 挂载 → 只有 Profiling chip
-app.applyData({ modelId: "GLM-5.2", tp: 8, dp: 1, input_len: 16384, output_len: 1024, source: "profiling" });
+const hint13 = fakeEl("prefill-hint").innerHTML;
+check(hint13.includes("服务化日志"), true, "日志 chip");
+check(hint13.includes("仅作为默认值"), true, "提示:参数仅作为默认值");
+app.applyData({ modelId: "DeepSeek-V4-Flash", dp: 1, tp: 8, source: "profiling" });
 app.recompute();
-check(fakeEl("prefill-hint").innerHTML.includes("Profiling") && !fakeEl("prefill-hint").innerHTML.includes("服务化日志"), true, "仅 Profiling → 只有 Profiling chip");
+check(fakeEl("prefill-hint").innerHTML.includes("Profiling"), true, "Profiling chip");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

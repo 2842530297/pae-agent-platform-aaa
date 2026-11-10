@@ -9,7 +9,8 @@
   const { normalizeDeviceFamily, resolveWorldSize, deviceHbmKey: resolveDeviceHbmKey } = KVC.device;
   const { resolveBlockLayout, resolveHybridBlockSize } = KVC.layout;
   const { v4kvLayout, v4WeightPerRankStructural } = KVC.layoutV4;
-  const { isV41, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency } = KVC.layoutV41;
+  const { isV41, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency,
+    v41ConcurrencySweep } = KVC.layoutV41;
   const { glmDsaLayout } = KVC.layoutGlm;
   const { effectiveConcurrency, epAwareWeightPerNpu } = KVC.analysis;
 
@@ -230,12 +231,9 @@
       const mml = Math.trunc(v41Layout.admission_length) || 0;
       const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
       const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
-      const kvSizeAnchor = Math.trunc(dget(defaults, "v41_kv_cache_size_tokens", null) || 0);
-      const maxConcVllm = kvSizeAnchor && mml
-        ? kvSizeAnchor / mml
-        : (admAtMax ? numBlocks / admAtMax : 0);
-      const kvCacheSize = kvSizeAnchor
-        || (admAtMax && mml ? Math.trunc(maxConcVllm * mml) : 0);
+      // KV Cache Size 随当前 numBlocks / mml 计算(不再固定成某次实测值,参数变化要跟着变)
+      const maxConcVllm = admAtMax ? numBlocks / admAtMax : 0;
+      const kvCacheSize = (admAtMax && mml) ? Math.trunc(maxConcVllm * mml) : 0;
       const perReq = (inputLen + outputLen) * kvBptPerRank / GIB;
       const v41Ec = {
         kv_cache_size: kvCacheSize,
@@ -245,14 +243,18 @@
         input_len: inputLen,
         output_len: outputLen,
         hit_rates: hrs.slice(),
-        sweep: [{
-          hit_rate: 0,
-          shared_prefix_blocks: 0,
-          private_len: inputLen + outputLen,
-          steady_blocks: steady,
-          raw_concurrency: kvBound,
-          effective_concurrency: kvBound,
-        }],
+        sweep: (function () {
+          const sw = v41ConcurrencySweep(v41Layout, numBlocks, mns,
+            inputLen, outputLen, hrs);
+          return sw.length ? sw : [{
+            hit_rate: 0,
+            shared_prefix_blocks: 0,
+            private_len: inputLen + outputLen,
+            steady_blocks: steady,
+            raw_concurrency: kvBound,
+            effective_concurrency: kvBound,
+          }];
+        })(),
         formula: "v41_admission: 1+floor((N-required)/avg(steady,transient)), cap mns",
         admission_required_blocks: required,
         steady_blocks_per_request: steady,

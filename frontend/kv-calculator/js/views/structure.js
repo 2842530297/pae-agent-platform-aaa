@@ -101,17 +101,22 @@
     const kvs = dget(c, "kv_cache_size", null);
     const mml = dget(kv, "max_model_len", null);
     if (!(nb && mc && kvs && mml)) { host.innerHTML = ""; return; }
-    const nbpr = Math.round(nb / mc);
     const v4 = dget(c, "v4_layout", null);
+    const v41 = dget(c, "v41_layout", null);
+    // V4.1 直接用引擎算出的准入块数(required),其余分支按 num_blocks ÷ 准入并发反算
+    const nbpr = (v41 && dget(c, "num_blocks_per_request", null))
+      ? Math.trunc(c.num_blocks_per_request)
+      : Math.round(nb / mc);
     const perBlock = v4 ? v4.pool_bytes_per_block
-      : c.block_size * (kv.kv_bytes_per_token || 0);
+      : (v41 ? v41.pool_bytes_per_block : c.block_size * (kv.kv_bytes_per_token || 0));
     host.innerHTML = `
       <table class="data"><thead><tr><th style="text-align:left">项</th><th style="text-align:left">公式</th>` +
       `<th style="text-align:left">计算</th><th>值</th></tr></thead><tbody>${[
         row("num_gpu_blocks", "⌊可用 KV ÷ 每 block 字节⌋",
           `${F.fmtGiB(c.available_kv_gb)} ÷ ${G(perBlock)}`, String(nb)),
         row("每请求准入块数", "Σ_组 ⌈满长度请求字节 ÷ 组页字节⌉",
-          v4 ? "6 组求和（window 组取 window−1+in_flight）" : "num_blocks ÷ 准入并发（反算）",
+          v4 ? "6 组求和（window 组取 window−1+in_flight）"
+            : (v41 ? "cdiv(prompt, block) + 1 + 11 × swa 窗口组" : "num_blocks ÷ 准入并发（反算）"),
           String(nbpr)),
         row("准入并发", "num_gpu_blocks ÷ 每请求准入块数",
           `${nb} ÷ ${nbpr}`, F.fmtNum(mc, 3)),

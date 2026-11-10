@@ -39,11 +39,6 @@
     return table[bs] || null;
   }
 
-  function swaBlocksPerRequest(seq, window, block, inFlight) {
-    const n = Math.min(window - 1 + inFlight, seq);
-    return cdiv(n, block) + 1;
-  }
-
   /** 量化 → 每模块的字节口径。返回 null = 该量化没有结构模型(走 marketed fallback)。
    *  attnC 用 attention 量化;routed/shared experts 用 expert 量化(可与 attention 不同,
    *  例如 0731:fp8 权重 + FP4 experts)。 */
@@ -57,7 +52,9 @@
       if (s.includes("fp4") || s.includes("w4a4")) return "fp4";
       if (s.includes("fp8")) return "fp8";
       if (s.includes("w8a8") || s.includes("int8")) return "w8a8";
-      // w4a8 / bf16 暂无逐模块锚点:保持 Python 源的 marketed + 设备校准路径。
+      // w4a8 / bf16 也走同一套逐模块结构(表与 weight 都是同一口径,不再有 marketed 回退表)
+      if (s.includes("w4a8") || s.includes("int4")) return "w4a8";
+      if (s.includes("bf16") || s.includes("bfloat16")) return "bf16";
       return null;
     }
     const attnKind = one(q);
@@ -498,7 +495,7 @@
 
   KVC.layoutV4 = {
     DSV4_BLOCK_SIZES, DSV4_BLOCK_SIZES_A5, DSV4_BLOCK_SIZES_A5_BF16,
-    dsv4BlockSizes, swaBlocksPerRequest, v4QuantModuleSpec,
+    dsv4BlockSizes, v4QuantModuleSpec,
     v4WeightPerRankStructural, approximateGcd, v4kvLayout,
   };
 })(globalThis);

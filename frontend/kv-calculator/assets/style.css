@@ -123,7 +123,6 @@ h2 { font-size: 15px; margin-bottom: 10px; }
 .form-grid .span2 { grid-column: 1 / -1; }
 .field { display: flex; flex-direction: column; gap: 2px; }
 .field label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
-.field .derived { font-size: 10.5px; color: var(--text-faint); line-height: 1.4; }
 input[type="text"], input[type="number"], select, textarea {
   width: 100%; padding: 5px 8px; font: inherit; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
@@ -134,8 +133,6 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 #form-serving input[type="text"], #form-serving input[type="number"], #form-serving select {
   width: 136px; max-width: 100%;
 }
-/* 跨两列的字段:输入框仍与其他字段同宽,只有 hint 占满整行 */
-#form-serving .span2 input, #form-serving .span2 select { width: 136px; }
 select:disabled { background: var(--surface-2); color: var(--text-faint); cursor: not-allowed; }
 input::placeholder { color: var(--text-faint); }
 input:disabled { background: var(--surface-2); color: var(--text-faint); }
@@ -264,12 +261,10 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .kpi-tag { font-size: 10px; line-height: 1.5; border-radius: 4px; padding: 0 5px; white-space: nowrap; align-self: center; }
 .kpi-tag.log { color: var(--accent); border: 1px solid var(--accent); }
 .kpi-tag.est { color: var(--accent); border: 1px solid var(--accent); }
-.m-tag { font-size: 10.5px; color: var(--text-faint); border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 /* 预估明细公式列:符号公式 muted,与"代入"列区分 */
 .f-sym { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
 
 /* 数据来源:状态行 chips(日志=蓝/挂载=绿/默认=灰)+ 字段右上角小徽标 */
-.prefill-hint .src-label { font-size: 11px; color: var(--text-faint); margin-right: 4px; }
 .src-chip {
   display: inline-block; font-size: 11px; line-height: 1.4;
   padding: 1px 7px; margin-right: 4px; border-radius: 8px;

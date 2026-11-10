@@ -160,16 +160,9 @@
     node('wg', 'weight', 'gate.weight', '[hidden → num_experts]', ROUTER, 'AscendFusedMoE._apply_router_linear', '有 weight_fp32 时给 F.linear 用。', 1, 0),
     node('glinear', 'op', 'F.linear', '[T, num_experts]', MOE, 'AscendFusedMoE._apply_router_linear', 'gate(hidden_states)。有 weight_fp32 时是 F.linear(router_input, gate.weight_fp32)。输出是 router logits，送给 moe_gating_top_k。', 0, 1),
     node('topk', 'op', 'moe_gating_top_k', 'topk_ids, topk_weights', DEV, 'torch.ops._C_ascend.moe_gating_top_k', 'A2/A3 走这个算子。A5 的同名入口是 torch_npu.npu_moe_gating_top_k。', 0, 2),
-    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。送进 dispatch_ffn_combine：dispatch 按它派发，combine 也按它把专家输出收回 token 序。', 0, 3),
-    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。送进 dispatch_ffn_combine，combine 时按它把专家输出加回 token。', 1, 3),
-    node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', 'w13_weight，含 scale。', 1, 3),
-    node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '按 topk 派到专家后的第一段 GEMM。', 0, 3),
-    node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '', 0, 4),
-    node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', 'torch_npu.npu_swiglu。', 0, 5),
-    node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', '', 0, 6),
-    node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 1, 7),
-    node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 0, 7),
-    node('fuse', 'fusion', 'dispatch_ffn_combine', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '一次调用里做完 dispatch、gmm1、npu_swiglu、gmm2、combine。use_mega_moe 时改走 mega_moe。点开查看内部。', 0, 8),
+    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。dispatch 和 combine 都吃它。', 0, 3),
+    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。combine 按它把专家输出加回 token。', 1, 3),
+    node('fuse', 'fusion', 'dispatch_ffn_combine', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', 'enable_fused_mc2 时 fused_experts 收成这一次调用。点开是 npu_moe_distribute_dispatch_v2、npu_grouped_matmul、npu_swiglu、npu_grouped_matmul、npu_moe_distribute_combine_v2。dispatch 和 combine 再点开是 permute、unpermute。use_mega_moe 时改走 mega_moe。', 0, 4),
     node('shq', 'op', 'npu_dynamic_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_quant', '共享专家 gate_up_proj 之前。LINEAR_WRAPPER 路径，吃本层 hidden_states。', 0, 9),
     node('shw', 'weight', 'shared gate_up_proj', '[hidden → 2 × moe_intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家的 gate_up 权重。', 1, 10),
     node('shgu', 'op', 'npu_quant_matmul', '[T, 2 × moe_intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', 'SharedFusedMoE.part1 里的 self.layer.gate_up_proj。', 0, 10),
@@ -183,9 +176,7 @@
   ];
   var moeEdges = [
     ['h', 'glinear'], ['wg', 'glinear'], ['glinear', 'topk'], ['topk', 'ids'], ['topk', 'wts'],
-    ['ids', 'gmm1'], ['h', 'gmm1'], ['w1', 'gmm1'],
-    ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-    ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
+    ['h', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
     ['h', 'shq', 'skirt', 'gutter'], ['shq', 'shgu'], ['shw', 'shgu'], ['shgu', 'shsw'], ['shsw', 'shd'], ['shd', 'shdn'], ['shw2', 'shdn'],
     ['fuse', 'sadd', 'skirt', 'east-d', 0, 980], ['shdn', 'sadd'], ['sadd', 'out']
   ];
@@ -225,24 +216,47 @@
       ['kvcache', 'cat'], ['cat', 'rcache'], ['rcache', 'kstore']
     ]
   };
+  var moeDispInner = {
+    nodes: [
+      node('h', 'tensor', 'hidden_states', '[T, hidden]', DISP, 'token_dispatch', '', 0, 0),
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', DISP, 'token_dispatch', '', 1, 0),
+      node('perm', 'op', 'npu_moe_token_permute', '[T × top_k, hidden]', DISP, 'torch_npu.npu_moe_token_permute', '第三层。AllGather 的 token_dispatch 调 DeviceOperator.npu_moe_init_routing，落到 npu_moe_init_routing_v2。All2All 这里直接调 npu_moe_token_permute。MC2 的 dispatch 把这一步收进 npu_moe_distribute_dispatch_v2。', 0, 1),
+      node('out', 'tensor', 'sorted_hidden_states', '[T × top_k, hidden]', DISP, 'token_dispatch', '', 0, 2)
+    ],
+    edges: [['h', 'perm'], ['ids', 'perm'], ['perm', 'out']]
+  };
+  var moeCombInner = {
+    nodes: [
+      node('h', 'tensor', 'permuted_tokens', '[T × top_k, hidden]', DISP, 'token_combine', '', 0, 0),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', DISP, 'token_combine', '未融合时参数名是 expert_scales。', 1, 0),
+      node('unperm', 'op', 'npu_moe_token_unpermute', '[T, hidden]', DISP, 'torch_npu.npu_moe_token_unpermute', '第三层。按 topk_ids 收回 token 序，再按 topk_weights 加权。All2All 的 combine 会调两次。MC2 的 combine 把这一步收进 npu_moe_distribute_combine_v2。', 0, 1),
+      node('out', 'tensor', 'hidden_states', '[T, hidden]', DISP, 'token_combine', '', 0, 2)
+    ],
+    edges: [['h', 'unperm'], ['wts', 'unperm'], ['unperm', 'out']]
+  };
   var moeInner = {
     nodes: [
       node('h', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 0),
-      node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。dispatch 和 combine 都吃它，未融合时参数名是 expert_ids。', 1, 0),
-      node('disp', 'op', 'npu_moe_distribute_dispatch_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_dispatch_v2', INSIDE + '按 topk_ids 把 token 派到专家。', 0, 1),
-      node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight1，含 scale1、bias1。', 0, 2),
-      node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 3),
-      node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_swiglu', INSIDE + 'swiglu_limit 来自 moe config。', 0, 4),
-      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 5),
-      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight2，含 scale2、bias2。', 0, 6),
-      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。未融合时 combine 的参数名是 expert_scales。', 1, 7),
-      node('comb', 'op', 'npu_moe_distribute_combine_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_combine_v2', INSIDE + '按 topk_ids 收回 token 序，再按 topk_weights 加权。', 0, 7),
-      node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 8)
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', 'dispatch 和 combine 都吃它。', 1, 0),
+      node('disp', 'fusion', 'npu_moe_distribute_dispatch_v2', '[T × top_k, hidden]', DISP, 'TokenDispatcherWithMC2.token_dispatch', 'MC2 是这一次调用。点开是 permute。', 0, 1),
+      node('exp', 'tensor', 'sorted_hidden_states', '[T × top_k, hidden]', DISP, 'token_dispatch', '', 0, 2),
+      node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', 'w13_weight，含 scale。', 1, 2),
+      node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul', '第一段 GEMM。权重 weight1，含 scale1、bias1。', 0, 3),
+      node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', EXP, 'apply_gmm1', '', 0, 4),
+      node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_swiglu', 'swiglu_limit 来自 moe config。', 0, 5),
+      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', MMLP, 'npu_swiglu', '', 0, 6),
+      node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 1, 6),
+      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', '第二段 GEMM。权重 weight2，含 scale2、bias2。', 0, 7),
+      node('mid', 'tensor', 'mlp_output', '[n, hidden]', EXP, 'apply_gmm2', '', 0, 8),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', 'combine 按它加权。未融合时参数名是 expert_scales。', 1, 8),
+      node('comb', 'fusion', 'npu_moe_distribute_combine_v2', '[T, hidden]', DISP, 'TokenDispatcherWithMC2.token_combine', 'MC2 是这一次调用。点开是 unpermute。', 0, 9),
+      node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 10)
     ],
     edges: [
-      ['h', 'disp'], ['ids', 'disp', 'down', '', 70], ['ids', 'comb', 'skirt', 'right'],
-      ['disp', 'gmm1'], ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-      ['act', 'gmm2'], ['gmm2', 'comb'], ['wts', 'comb'], ['comb', 'out']
+      ['h', 'disp'], ['ids', 'disp', 'down', '', 70],
+      ['disp', 'exp'], ['exp', 'gmm1'], ['w1', 'gmm1'], ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
+      ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'mid'],
+      ['mid', 'comb'], ['wts', 'comb'], ['comb', 'out']
     ]
   };
 
@@ -251,6 +265,8 @@
   }
   attachInner(sfaNodes, 'prolog', prologInner);
   attachInner(dsaNodes, 'prolog', prologInner);
+  attachInner(moeInner.nodes, 'disp', moeDispInner);
+  attachInner(moeInner.nodes, 'comb', moeCombInner);
   attachInner(moeNodes, 'fuse', moeInner);
 
   // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
@@ -462,7 +478,7 @@
       moe: {
         label: 'MoE',
         title: 'GatingTopK + DispatchFFNCombine',
-        summary: 'router 选出专家后，dispatch_ffn_combine 一次做完专家 FFN。',
+        summary: 'router 选出专家后进 fused_experts。里面是 dispatch、npu_grouped_matmul、npu_swiglu、combine。dispatch 和 combine 再点开是 permute、unpermute。enable_fused_mc2 时整段收成一次 dispatch_ffn_combine。',
         nodes: moeNodes,
         edges: moeEdges
       },
@@ -698,31 +714,9 @@
       y += 108;
       add('m-ids', 'tensor', rec(mlp, 'ids'), sec.mlp, cx(CX - 120, W), y, W, H);
       add('m-wts', 'tensor', rec(mlp, 'wts'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-ids', 'm-gmm1', 'skirt', 'card');
-      link('m-ids', 'm-fuse', 'skirt', 'out');
-      link('m-wts', 'm-fuse', 'skirt', 'right');
-      y += 108;
-      add('m-h2', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
-      add('m-w1', 'weight', rec(mlp, 'w1'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-h2', 'm-gmm1');
-      link('m-w1', 'm-gmm1');
-      y += 108;
-      add('m-gmm1', 'op', rec(mlp, 'gmm1'), sec.mlp, cx(CX, 210), y, 210, H);
-      link('m-gmm1', 'm-up');
-      y += 108;
-      add('m-up', 'tensor', rec(mlp, 'up'), sec.mlp, cx(CX, W), y, W, H);
-      link('m-up', 'm-swiglu');
-      y += 108;
-      add('m-swiglu', 'op', rec(mlp, 'swiglu'), sec.mlp, cx(CX, 180), y, 180, H);
-      link('m-swiglu', 'm-act');
-      y += 108;
-      add('m-act', 'tensor', rec(mlp, 'act'), sec.mlp, cx(CX - 120, W), y, W, H);
-      add('m-w2', 'weight', rec(mlp, 'w2'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-act', 'm-gmm2');
-      link('m-w2', 'm-gmm2');
-      y += 108;
-      add('m-gmm2', 'op', rec(mlp, 'gmm2'), sec.mlp, cx(CX, 210), y, 210, H);
-      link('m-gmm2', 'm-fuse');
+      link('m-ids', 'm-fuse', 'down', 'src');
+      link('m-wts', 'm-fuse', 'down', 'src');
+      link('m-h', 'm-fuse', 'skirt', 'card');
       y += 108;
       add('m-fuse', 'fusion', rec(mlp, 'fuse'), sec.mlp, 70, y, 420, H);
       link('m-h', 'm-shq', 'skirt', 'gutter');

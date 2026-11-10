@@ -76,6 +76,17 @@ assert.strictEqual(g51.sections[1].li, 'all');
 assert.ok(g51.sections[1].note.indexOf('每层都跑 LI') >= 0);
 assert.strictEqual(g51.sections[1].mlp, 'moe');
 assert.ok(g51.sections[1].note.indexOf('每四层') < 0);
+var g51Layers = g51.modules.moe.nodes.filter(function (n) { return n.id === 'fuse'; })[0].inner.nodes.filter(function (n) {
+  return n.kind === 'op' || n.kind === 'fusion';
+});
+assert.strictEqual(g51Layers.length, 5, 'GLM5.1 fused_experts 里的算子');
+assert.strictEqual(g51Layers[0].name, 'npu_moe_distribute_dispatch_v2');
+assert.strictEqual(g51Layers[1].name, 'npu_grouped_matmul');
+assert.strictEqual(g51Layers[2].name, 'npu_swiglu');
+assert.strictEqual(g51Layers[3].name, 'npu_grouped_matmul');
+assert.strictEqual(g51Layers[4].name, 'npu_moe_distribute_combine_v2');
+assert.strictEqual(g51Layers[0].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_permute');
+assert.strictEqual(g51Layers[4].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_unpermute');
 
 ['sfa', 'dsa', 'li', 'ffn', 'moe', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
   var mod = graph.modules[id];
@@ -137,7 +148,7 @@ assert.ok(has('li', 'name', 'q_li'), 'LI 含 q_li');
 assert.ok(has('li', 'name', 'k_li'), 'LI 含 k_li');
 assert.ok(has('dsa', 'name', 'npu_quant_lightning_indexer'), 'DSA 含 quant lightning indexer');
 assert.ok(has('dsa', 'name', 'npu_kv_quant_sparse_flash_attention'), 'DSA 含 kv quant sparse flash');
-assert.ok(has('moe', 'name', 'moe_init_routing'), 'MoE 含 init routing');
+assert.ok(has('moe', 'name', 'fused_experts'), 'MoE 含 fused_experts');
 assert.ok(has('ffn', 'name', 'npu_quant_matmul'), 'FFN 含 quant matmul');
 assert.ok(has('ffn', 'name', 'npu_swiglu'), 'FFN 含 swiglu');
 assert.ok(has('embed', 'name', 'GatherV2'), 'Embedding 含 GatherV2');
@@ -159,12 +170,13 @@ function sameNames(actual, expected) {
 }
 function nodeBy(mod, id) {
   var found = null;
-  graph.modules[mod].nodes.forEach(function (n) {
-    if (n.id === id) found = n;
-    if (n.inner) n.inner.nodes.forEach(function (inner) {
-      if (inner.id === id) found = inner;
+  function walk(nodes) {
+    nodes.forEach(function (n) {
+      if (n.id === id) found = n;
+      if (n.inner) walk(n.inner.nodes);
     });
-  });
+  }
+  walk(graph.modules[mod].nodes);
   return found;
 }
 var sfaOp = nodeBy('dsa', 'sfa');
@@ -210,7 +222,23 @@ assert.ok(graph.remark.indexOf('Slice') >= 0 && graph.remark.indexOf('AsStrided'
     });
   });
 });
-assert.strictEqual(nodeBy('moe', 'fuse').name, 'moe_init_routing');
+assert.strictEqual(nodeBy('moe', 'fuse').name, 'fused_experts');
+var moeLayers = nodeBy('moe', 'fuse').inner.nodes.filter(function (n) {
+  return n.kind === 'op' || n.kind === 'fusion';
+});
+assert.strictEqual(moeLayers.length, 4, 'fused_experts 里的算子');
+assert.strictEqual(moeLayers[0].name, 'npu_moe_distribute_dispatch_v2');
+assert.strictEqual(moeLayers[1].name, 'npu_grouped_matmul_swiglu_quant');
+assert.strictEqual(moeLayers[2].name, 'npu_grouped_matmul');
+assert.strictEqual(moeLayers[3].name, 'npu_moe_distribute_combine_v2');
+var permOps = moeLayers[0].inner.nodes.filter(function (n) { return n.kind === 'op'; });
+assert.strictEqual(permOps.length, 2, 'A5 permute 是 V2 再 V3');
+assert.strictEqual(permOps[0].name, 'npu_moe_token_permute');
+assert.strictEqual(permOps[1].name, 'npu_moe_init_routing_v3');
+sameNames(permOps[0].profile, ['aclnnMoeTokenPermute_MoeInitRoutingV2_MoeInitRoutingV2']);
+sameNames(permOps[1].profile, ['aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3']);
+assert.strictEqual(moeLayers[3].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_unpermute');
+assert.ok(!graph.modules.moe.nodes.some(function (n) { return n.id === 'gmm1'; }), '专家 GEMM 在 apply_moe_mlp 里面');
 sameNames(nodeBy('moe', 'fuse').profile, ['DispatchFFNCombine']);
 sameNames(nodeBy('moe', 'gmm1').profile, ['aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2']);
 sameNames(nodeBy('moe', 'gmm2').profile, ['aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul']);
@@ -223,10 +251,13 @@ assert.ok(fs.readFileSync(path.join(root, 'visualize.js'), 'utf8').indexOf('clas
 assert.ok(fs.readFileSync(path.join(root, 'visualize.css'), 'utf8').indexOf('.side .profiles li') >= 0);
 
 function eachNode(mod, visit) {
-  mod.nodes.forEach(function (n) {
-    visit(n);
-    if (n.inner) n.inner.nodes.forEach(visit);
-  });
+  function walk(nodes) {
+    nodes.forEach(function (n) {
+      visit(n);
+      if (n.inner) walk(n.inner.nodes);
+    });
+  }
+  walk(mod.nodes);
 }
 function shapeLines(text, w) {
   var max = Math.max(8, Math.floor((w - 20) / 5.8));
@@ -267,17 +298,23 @@ assert.strictEqual(graph.bookends.tail[1].id, 'lmhead');
 function innerOps(mod, id) {
   var node = graph.modules[mod].nodes.filter(function (n) { return n.id === id; })[0];
   assert.ok(node && node.kind === 'fusion' && node.inner, mod + ' ' + id + ' 可点开');
-  var ids = {};
-  var ops = 0;
-  node.inner.nodes.forEach(function (n) {
-    assert.ok(n.file && n.symbol && n.shape, id + ' 内部 ' + n.id);
-    ids[n.id] = true;
-    if (n.kind === 'op') ops += 1;
-  });
-  node.inner.edges.forEach(function (e) {
-    assert.ok(ids[e[0]] && ids[e[1]], id + ' 内部边 ' + e.join('->'));
-  });
-  assert.ok(ops >= 2, id + ' 内部至少两个算子');
+  function checkPack(pack, label, minOps) {
+    var ids = {};
+    var ops = 0;
+    pack.nodes.forEach(function (n) {
+      assert.ok(n.file && n.symbol && n.shape, label + ' 内部 ' + n.id);
+      ids[n.id] = true;
+      if (n.kind === 'op' || n.kind === 'fusion') ops += 1;
+    });
+    pack.edges.forEach(function (e) {
+      assert.ok(ids[e[0]] && ids[e[1]], label + ' 内部边 ' + e.join('->'));
+    });
+    assert.ok(ops >= minOps, label + ' 内部至少有算子');
+    pack.nodes.forEach(function (n) {
+      if (n.inner) checkPack(n.inner, n.id, 1);
+    });
+  }
+  checkPack(node.inner, id, 2);
 }
 innerOps('sfa', 'prolog');
 innerOps('dsa', 'prolog');

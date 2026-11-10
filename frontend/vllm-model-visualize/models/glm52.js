@@ -165,16 +165,9 @@
     node('wg', 'weight', 'gate.weight', '[hidden → num_experts]', ROUTER, 'AscendFusedMoE._apply_router_linear', '有 weight_fp32 时给 F.linear 用。', 1, 0),
     node('glinear', 'op', 'F.linear', '[T, num_experts]', MOE, 'AscendFusedMoE._apply_router_linear', 'gate(hidden_states)。A5 是 MatMulV3，[T, hidden] × [256, hidden] → [T, 256]。同名的另一路 MatMulV3 是 Indexer 的 F.linear。', 0, 1),
     node('topk', 'op', 'moe_gating_top_k', '[T, top_k]; [T, top_k]; [T, num_experts]', DEV, 'torch_npu.npu_moe_gating_top_k', 'A5 核是 MoeGatingTopK。输入 [T, 256]，输出 topk_weights、topk_ids 和一份 [T, 256]。top_k = 8。', 0, 2),
-    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。送进 dispatch_ffn_combine：dispatch 按它派发，combine 也按它把专家输出收回 token 序。', 0, 3),
-    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。送进 dispatch_ffn_combine，combine 时按它把专家输出加回 token。', 1, 3),
-    node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', 'w13_weight，含 scale。', 1, 3),
-    node('gmm1', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'A5 一次核做完第一段 GEMM、SwiGLU 和量化。输出 [n, 2048] 和 scale [n, 32, 2]。没有单独的 routed SwiGlu。', 0, 3),
-    node('up', 'tensor', 'gate_up', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', '融合核的激活输出，宽度是 moe_intermediate。', 0, 4),
-    node('swiglu', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'A5 routed 专家的 SwiGLU 收在上面的 GroupedMatmulSwigluQuantV2 里。单独的 SwiGlu 只出现在前 3 层稠密 FFN。', 0, 5),
-    node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', '', 0, 6),
-    node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 1, 7),
-    node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', 'A5 核是 GroupedMatmul。[n, 2048] → [n, hidden]。', 0, 7),
-    node('fuse', 'fusion', 'moe_init_routing', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', 'A5 没有 DispatchFFNCombine。展开是 MoeInitRoutingV2，接着 MoeInitRoutingV3 吃 MX scale，专家计算在外面的 GroupedMatmulSwigluQuantV2 和 GroupedMatmul，收回是 MoeFinalizeRoutingV2。', 0, 8),
+    node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。dispatch 和 combine 都吃它。', 0, 3),
+    node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。combine 按它把专家输出加回 token。', 1, 3),
+    node('fuse', 'fusion', 'fused_experts', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '点开是 npu_moe_distribute_dispatch_v2、npu_grouped_matmul_swiglu_quant、npu_grouped_matmul、npu_moe_distribute_combine_v2。dispatch 和 combine 再点开是 permute、unpermute。enable_fused_mc2 时整段收成一次 DispatchFFNCombine。', 0, 4),
     node('shq', 'op', 'npu_dynamic_mx_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_mx_quant', '共享专家 gate_up_proj 之前。A5 核是 DynamicMxQuant。', 0, 9),
     node('shw', 'weight', 'shared gate_up_proj', '[hidden → 512]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家 gate_up。A5 这张卡上是 512，SwigluGroupQuant 之后是 256。', 1, 10),
     node('shgu', 'op', 'npu_quant_matmul', '[T, 512]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家 gate_up。QuantBatchMatmulV3，输出 [T, 512]。', 0, 10),
@@ -188,9 +181,7 @@
   ];
   var moeEdges = [
     ['h', 'glinear'], ['wg', 'glinear'], ['glinear', 'topk'], ['topk', 'ids'], ['topk', 'wts'],
-    ['ids', 'gmm1'], ['h', 'gmm1'], ['w1', 'gmm1'],
-    ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-    ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
+    ['h', 'fuse'], ['ids', 'fuse'], ['wts', 'fuse'],
     ['h', 'shq', 'skirt', 'gutter'], ['shq', 'shgu'], ['shw', 'shgu'], ['shgu', 'shsw'], ['shsw', 'shd'], ['shd', 'shdn'], ['shw2', 'shdn'],
     ['fuse', 'sadd', 'skirt', 'east-d', 0, 980], ['shdn', 'sadd'], ['sadd', 'out']
   ];
@@ -205,11 +196,12 @@
       node('qlora', 'tensor', 'q_lora', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', '从上面一次输出里 Slice 出来的 q 段。', 1, 3),
       node('kvpack', 'tensor', 'kv_lora, k_rope', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '从上面一次输出里 Slice 出来的 kv 段。', 2, 3),
       node('qrms', 'op', 'npu_rms_norm', '[T, q_lora_rank]', LN, 'torch_npu.npu_rms_norm', INSIDE + 'gamma 是 rmsnorm_gamma_cq，模块名 q_a_layernorm。', 1, 4),
-      node('kvcache', 'op', 'npu_rms_norm', '[T, 1, 1, kv_lora_rank]', LN, 'torch_npu.npu_rms_norm', 'A5 C8 不走 npu_kv_rmsnorm_rope_cache。k_nope 是 RmsNorm，形状 [T, 1, 1, 512]。接着 DynamicBlockQuant 仍是 [T, 1, 512]，scale 是 [T, 1, 4]。k_pe 走 RotaryPositionEmbedding。', 2, 4),
-      node('cat', 'op', 'torch.cat', '[T, 656]', SFA, 'AscendSparseFlashAttention._store_parallel_kv', 'k_nope [T, 512]、k_pe [T, 128]、scale [T, 16] 拼成 [T, 656]，再交给 ScatterPaCache。', 3, 5),
+      node('kvcache', 'op', 'npu_rms_norm', '[T, 1, 1, kv_lora_rank]', LN, 'torch_npu.npu_rms_norm', 'custom_kv_rmsnorm_rope 里 k_nope 这一次。profiling 是 RmsNorm，形状 [T, 1, 1, 512]。', 2, 4),
+      node('kblk', 'op', 'npu_dynamic_block_quant', '[T, 1, kv_lora_rank]', SFA, 'torch_npu.npu_dynamic_block_quant', '紧接在 npu_rms_norm 后面的另一次调用。profiling 是 DynamicBlockQuant。输入 [T, 1, 512]，量化结果仍是 [T, 1, 512]，scale 是 [T, 1, 4]。', 2, 5),
+      node('cat', 'op', 'torch.cat', '[T, 656]', SFA, 'AscendSparseFlashAttention._store_parallel_kv', 'k_nope [T, 512]、k_pe [T, 128]、scale [T, 16] 拼成 [T, 656]，再交给 ScatterPaCache。', 3, 6),
       node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', 'query_norm 打开时分给 Lightning Indexer。', 1, 5),
-      node('kstore', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', '写入分页 KV cache。k_nope 进 kv_cache[0]，k_pe 进 kv_cache[1]。sparse flash 按 topk 从这里读。', 2, 6),
-      node('rcache', 'op', 'scatter_cache', '[T, 1, 656]', SFA, 'DeviceOperator.scatter_cache', 'A5 核是 ScatterPaCache。打包后的 [T, 1, 656] 写入主 KV 页 [blocks, block, 1, 656]。', 3, 6),
+      node('kstore', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', '写入分页 KV cache。k_nope 进 kv_cache[0]，k_pe 进 kv_cache[1]。sparse flash 按 topk 从这里读。', 3, 8),
+      node('rcache', 'op', 'scatter_cache', '[T, 1, 656]', SFA, 'DeviceOperator.scatter_cache', 'A5 核是 ScatterPaCache。打包后的 [T, 1, 656] 写入主 KV 页 [blocks, block, 1, 656]。', 3, 7),
       node('wuq', 'weight', 'weight_uq_qr', '[q_lora_rank → local_heads × qk_head_dim]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'q_proj 的权重，NZ。乘完再拆成 q_nope 和 q_rope。', 0, 7),
       node('uq', 'op', 'npu_dynamic_mx_quant', '[T, q_lora_rank]', W8, 'torch_npu.npu_dynamic_mx_quant', 'q_proj 的激活量化。A5 是 DynamicMxQuant，[T, 2048] 配 scale [T, 32, 2]。', 1, 7),
       node('qup', 'op', 'npu_quant_matmul', '[T, 16384]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + 'QuantBatchMatmulV3。[T, 2048] → [T, 16384]，16384 = 64 × 256。再切成 q_nope 192 和 q_rope 64。', 1, 8),
@@ -226,28 +218,55 @@
       ['qkv', 'qlora'], ['qlora', 'qrms'], ['qrms', 'qc'], ['qc', 'uq'], ['uq', 'qup'], ['wuq', 'qup'],
       ['qup', 'qnope'], ['qup', 'qrope'], ['qnope', 'uk'], ['wuk', 'uk'], ['uk', 'ql'],
       ['qrope', 'qroper'], ['qroper', 'qpe'],
-      ['qkv', 'kvpack'], ['kvpack', 'kvcache'], ['kvcache', 'kstore'],
-      ['kvcache', 'cat'], ['cat', 'rcache'], ['rcache', 'kstore']
+      ['qkv', 'kvpack'], ['kvpack', 'kvcache'], ['kvcache', 'kblk'],
+      ['kblk', 'cat'], ['cat', 'rcache'], ['rcache', 'kstore']
     ]
+  };
+  var moeDispInner = {
+    nodes: [
+      node('h', 'tensor', 'hidden_states', '[T, hidden]', DISP, 'token_dispatch', '', 0, 0),
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', DISP, 'token_dispatch', '', 1, 0),
+      node('perm', 'op', 'npu_moe_token_permute', '[T × top_k, hidden]', DISP, 'torch_npu.npu_moe_init_routing_v2', 'A5 路径上的第一段 permute。MoeInitRoutingV2，[T, hidden] 和 [T, 8] 展开成 [T × top_k, hidden]，另给一份 [T × top_k] 的行号。', 0, 1),
+      node('exp0', 'tensor', 'sorted_hidden_states', '[T × top_k, hidden]', DISP, 'npu_moe_init_routing_v2', '', 0, 2),
+      node('scale', 'tensor', 'mx_scale', '[n, 96, 2]', DISP, 'npu_moe_init_routing_v3', 'DynamicMxQuant 给 hidden 的 scale。V3 和展开后的 token 一起吃。', 1, 2),
+      node('perm3', 'op', 'npu_moe_init_routing_v3', '[n, hidden]', DISP, 'torch_npu.npu_moe_init_routing_v2', 'A5 路径上紧接着的第二个核。MoeInitRoutingV3，输入是已经展开的 [n, hidden]、[n, 1] 和 MX scale [n, 96, 2]。', 0, 3),
+      node('out', 'tensor', 'sorted_hidden_states', '[n, hidden]', DISP, 'npu_moe_init_routing_v3', '', 0, 4)
+    ],
+    edges: [
+      ['h', 'perm'], ['ids', 'perm'], ['perm', 'exp0'],
+      ['exp0', 'perm3'], ['scale', 'perm3', 'down', '', 56], ['perm3', 'out']
+    ]
+  };
+  var moeCombInner = {
+    nodes: [
+      node('h', 'tensor', 'permuted_tokens', '[T × top_k, hidden]', DISP, 'token_combine', '', 0, 0),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', DISP, 'token_combine', '', 1, 0),
+      node('unperm', 'op', 'npu_moe_token_unpermute', '[T, hidden]', DISP, 'torch_npu.npu_moe_token_unpermute', 'A5 路径上的 unpermute。MoeFinalizeRoutingV2，[T × top_k, hidden]、行号和 [T, 8] 的权重收回 [T, hidden]。', 0, 1),
+      node('out', 'tensor', 'hidden_states', '[T, hidden]', DISP, 'token_combine', '', 0, 2)
+    ],
+    edges: [['h', 'unperm'], ['wts', 'unperm'], ['unperm', 'out']]
   };
   var moeInner = {
     nodes: [
       node('h', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 0),
-      node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。dispatch 和 combine 都吃它，未融合时参数名是 expert_ids。', 1, 0),
-      node('disp', 'op', 'npu_moe_init_routing', '[T × top_k, hidden]', DISP, 'torch_npu.npu_moe_init_routing_v2', 'A5 是 MoeInitRoutingV2。[T, hidden] 和 [T, 8] 展开成 [T × top_k, hidden]。接着 MoeInitRoutingV3 吃 MX scale [n, 96, 2]。', 0, 1),
-      node('gmm1', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'GroupedMatmulSwigluQuantV2。输出 [n, 2048] 和 scale [n, 32, 2]。', 0, 2),
-      node('up', 'tensor', 'gate_up', '[n, moe_intermediate]', COMM, 'npu_grouped_matmul_swiglu_quant_v2', '', 0, 3),
-      node('swiglu', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'SwiGLU 在 GroupedMatmulSwigluQuantV2 里面，不再单发 SwiGlu。', 0, 4),
-      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', COMM, 'npu_grouped_matmul_swiglu_quant_v2', '', 0, 5),
-      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', 'GroupedMatmul。[n, 2048] → [n, hidden]。', 0, 6),
-      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。combine 按它加权。', 1, 7),
-      node('comb', 'op', 'npu_moe_token_unpermute', '[T, hidden]', DISP, 'torch_npu.npu_moe_token_unpermute', 'A5 核是 MoeFinalizeRoutingV2。展开后的 [T × top_k, hidden] 收回 [T, hidden]。', 0, 7),
+      node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', 'dispatch 和 combine 都吃它。', 1, 0),
+      node('disp', 'fusion', 'npu_moe_distribute_dispatch_v2', '[T × top_k, hidden]', DISP, 'TokenDispatcherWithMC2.token_dispatch', 'MC2 是这一次调用。AllGather 的 token_dispatch 不走这个核，点开是 permute。', 0, 1),
+      node('exp', 'tensor', 'sorted_hidden_states', '[T × top_k, hidden]', DISP, 'token_dispatch', 'permute 展开后的 token。', 0, 2),
+      node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendW8A8DynamicLinearMethod.apply_gmm1_act_quant', 'w13。gate 和 up 在这一份权重里。', 1, 2),
+      node('gmm1', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', EXP, 'AscendW8A8DynamicLinearMethod.apply_gmm1_act_quant', 'supports_fused_activation 时这一次核做完第一段 GEMM、SwiGLU 和量化。输出 [n, 2048] 和 scale [n, 32, 2]。', 0, 3),
+      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', EXP, 'apply_gmm1_act_quant', '', 0, 4),
+      node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendW8A8DynamicLinearMethod.apply_gmm2', '', 1, 4),
+      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'AscendW8A8DynamicLinearMethod.apply_gmm2', 'GroupedMatmul。[n, 2048] → [n, hidden]。', 0, 5),
+      node('mid', 'tensor', 'mlp_output', '[n, hidden]', EXP, 'apply_gmm2', '', 0, 6),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', 'combine 按它加权。', 1, 6),
+      node('comb', 'fusion', 'npu_moe_distribute_combine_v2', '[T, hidden]', DISP, 'TokenDispatcherWithMC2.token_combine', 'MC2 是这一次调用。AllGather 的 token_combine 不走这个核，点开是 unpermute。', 0, 7),
       node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 8)
     ],
     edges: [
-      ['h', 'disp'], ['ids', 'disp', 'down', '', 70], ['ids', 'comb', 'skirt', 'right'],
-      ['disp', 'gmm1'], ['gmm1', 'up'], ['up', 'swiglu'], ['swiglu', 'act'],
-      ['act', 'gmm2'], ['gmm2', 'comb'], ['wts', 'comb'], ['comb', 'out']
+      ['h', 'disp'], ['ids', 'disp', 'down', '', 70],
+      ['disp', 'exp'], ['exp', 'gmm1'], ['w1', 'gmm1'], ['gmm1', 'act'],
+      ['act', 'gmm2'], ['w2', 'gmm2'], ['gmm2', 'mid'],
+      ['mid', 'comb'], ['wts', 'comb'], ['comb', 'out']
     ]
   };
 
@@ -256,6 +275,8 @@
   }
   attachInner(sfaNodes, 'prolog', prologInner);
   attachInner(dsaNodes, 'prolog', prologInner);
+  attachInner(moeInner.nodes, 'disp', moeDispInner);
+  attachInner(moeInner.nodes, 'comb', moeCombInner);
   attachInner(moeNodes, 'fuse', moeInner);
 
   // profile 是 kernel_details 的 Name，一律写成数组。只有一个核名时数组里也只放这一项。
@@ -341,8 +362,6 @@
   setProfile(ffnNodes, 'down', PROF_QMM);
   setProfile(moeNodes, 'topk', ['MoeGatingTopK', 'aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
   setProfile(moeNodes, 'fuse', ['DispatchFFNCombine']);
-  setProfile(moeNodes, 'gmm1', PROF_GMM1);
-  setProfile(moeNodes, 'gmm2', PROF_GMM2);
   setProfile(moeNodes, 'shq', PROF_QUANT);
   setProfile(moeNodes, 'shgu', PROF_QMM);
   setProfile(moeNodes, 'shsw', ['SwiGlu', 'SwigluGroupQuant']);
@@ -353,19 +372,18 @@
   setProfile(prologInner.nodes, 'qkv', PROF_QMM);
   setProfile(prologInner.nodes, 'uq', PROF_QUANT);
   setProfile(prologInner.nodes, 'qrms', ['RmsNorm']);
-  setProfile(prologInner.nodes, 'kvcache', ['KvRmsNormRopeCache', 'RmsNorm', 'DynamicBlockQuant']);
+  setProfile(prologInner.nodes, 'kvcache', ['RmsNorm']);
+  setProfile(prologInner.nodes, 'kblk', ['DynamicBlockQuant']);
   setProfile(prologInner.nodes, 'qup', PROF_QMM);
   setProfile(prologInner.nodes, 'uk', PROF_TBMM);
   setProfile(prologInner.nodes, 'qroper', PROF_ROPE);
   setProfile(prologInner.nodes, 'cat', ['aclnnCat_ConcatD_ConcatD']);
   setProfile(prologInner.nodes, 'rcache', PROF_SCATTER);
-  setProfile(moeInner.nodes, 'disp', [
-    'aclnnMoeTokenPermute_MoeInitRoutingV2_MoeInitRoutingV2',
-    'aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3'
-  ]);
+  setProfile(moeDispInner.nodes, 'perm', ['aclnnMoeTokenPermute_MoeInitRoutingV2_MoeInitRoutingV2']);
+  setProfile(moeDispInner.nodes, 'perm3', ['aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3']);
   setProfile(moeInner.nodes, 'gmm1', PROF_GMM1);
   setProfile(moeInner.nodes, 'gmm2', PROF_GMM2);
-  setProfile(moeInner.nodes, 'comb', ['aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2']);
+  setProfile(moeCombInner.nodes, 'unperm', ['aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2']);
   setProfile(sfaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
   setProfile(dsaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
 
@@ -475,7 +493,7 @@
       moe: {
         label: 'MoE',
         title: 'GatingTopK + GroupedMatmul',
-        summary: 'A5 没有 DispatchFFNCombine。MoeGatingTopK 之后是 MoeInitRouting，专家计算是 GroupedMatmulSwigluQuantV2 和 GroupedMatmul，收回是 MoeFinalizeRoutingV2。',
+        summary: 'MoeGatingTopK 之后进 fused_experts。A5 路径是 MoeInitRoutingV2、MoeInitRoutingV3、GroupedMatmulSwigluQuantV2、GroupedMatmul、MoeFinalizeRoutingV2。前两段在 dispatch 里，收回在 combine 里。',
         nodes: moeNodes,
         edges: moeEdges
       },
@@ -714,31 +732,9 @@
       y += 108;
       add('m-ids', 'tensor', rec(mlp, 'ids'), sec.mlp, cx(CX - 120, W), y, W, H);
       add('m-wts', 'tensor', rec(mlp, 'wts'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-ids', 'm-gmm1', 'skirt', 'card');
-      link('m-ids', 'm-fuse', 'skirt', 'out');
-      link('m-wts', 'm-fuse', 'skirt', 'right');
-      y += 108;
-      add('m-h2', 'tensor', rec(mlp, 'h'), sec.mlp, cx(CX - 120, W), y, W, H);
-      add('m-w1', 'weight', rec(mlp, 'w1'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-h2', 'm-gmm1');
-      link('m-w1', 'm-gmm1');
-      y += 108;
-      add('m-gmm1', 'op', rec(mlp, 'gmm1'), sec.mlp, cx(CX, 210), y, 210, H);
-      link('m-gmm1', 'm-up');
-      y += 108;
-      add('m-up', 'tensor', rec(mlp, 'up'), sec.mlp, cx(CX, W), y, W, H);
-      link('m-up', 'm-swiglu');
-      y += 108;
-      add('m-swiglu', 'op', rec(mlp, 'swiglu'), sec.mlp, cx(CX, 180), y, 180, H);
-      link('m-swiglu', 'm-act');
-      y += 108;
-      add('m-act', 'tensor', rec(mlp, 'act'), sec.mlp, cx(CX - 120, W), y, W, H);
-      add('m-w2', 'weight', rec(mlp, 'w2'), sec.mlp, cx(CX + 120, W), y, W, H);
-      link('m-act', 'm-gmm2');
-      link('m-w2', 'm-gmm2');
-      y += 108;
-      add('m-gmm2', 'op', rec(mlp, 'gmm2'), sec.mlp, cx(CX, 210), y, 210, H);
-      link('m-gmm2', 'm-fuse');
+      link('m-ids', 'm-fuse', 'down', 'src');
+      link('m-wts', 'm-fuse', 'down', 'src');
+      link('m-h', 'm-fuse', 'skirt', 'card');
       y += 108;
       add('m-fuse', 'fusion', rec(mlp, 'fuse'), sec.mlp, 70, y, 420, H);
       link('m-h', 'm-shq', 'skirt', 'gutter');

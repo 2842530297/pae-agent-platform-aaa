@@ -65,9 +65,25 @@
     node: null,
     attn: null,
     open: null,
+    stack: [],
     focus: null,
     end: null
   };
+
+  function openedFusion(cur) {
+    if (!state.open || !cur) return null;
+    var node = findNode(cur.graph.modules[state.open.modId], state.open.id);
+    var stack = state.stack || [];
+    for (var i = 0; i < stack.length; i++) {
+      if (!node || !node.inner) return null;
+      var next = null;
+      for (var j = 0; j < node.inner.nodes.length; j++) {
+        if (node.inner.nodes[j].id === stack[i]) next = node.inner.nodes[j];
+      }
+      node = next;
+    }
+    return node;
+  }
 
   function current() {
     var list = models();
@@ -221,9 +237,10 @@
       return columnScene(cur.graph.modules[state.end], state.end, 'e-');
     }
     if (state.open) {
-      var opened = findNode(cur.graph.modules[state.open.modId], state.open.id);
+      var opened = openedFusion(cur);
       if (opened && opened.inner) return fusionScene(opened);
       state.open = null;
+      state.stack = [];
       state.focus = null;
     }
     if (sec && typeof cur.graph.layout === 'function') return cur.graph.layout(sec, layoutBoard());
@@ -651,7 +668,13 @@
       var data = args.node.getData() || {};
       if (!data.rec) return;
       if (data.rec.inner) {
-        state.open = { modId: data.modId, id: data.rec.id };
+        if (data.modId === 'fusion-inner' && state.open) {
+          state.stack = state.stack || [];
+          state.stack.push(data.rec.id);
+        } else {
+          state.open = { modId: data.modId, id: data.rec.id };
+          state.stack = [];
+        }
         state.focus = null;
         state.module = data.modId;
         state.node = data.rec.id;
@@ -676,7 +699,7 @@
 
   function headHtml(sec, cur) {
     if (state.open && cur) {
-      var fusion = findNode(cur.graph.modules[state.open.modId], state.open.id);
+      var fusion = openedFusion(cur);
       var name = fusion ? fusion.name : '';
       return '<div class="ghead"><div><button type="button" class="back" data-back>返回</button><h2>' + esc(name) + '</h2><p>这一次调用内部的算子。外面的色块仍是这一整个核。</p></div>' + legend() + '</div>';
     }
@@ -694,7 +717,7 @@
 
   function detailHtml(cur) {
     if (state.open && cur) {
-      var fusion = findNode(cur.graph.modules[state.open.modId], state.open.id);
+      var fusion = openedFusion(cur);
       var picked = fusion;
       if (state.focus && fusion && fusion.inner) {
         for (var j = 0; j < fusion.inner.nodes.length; j++) {
@@ -845,6 +868,7 @@
       state.node = null;
       state.attn = null;
       state.open = null;
+      state.stack = [];
       state.focus = null;
       state.end = null;
       fillSelects();
@@ -859,7 +883,14 @@
     document.getElementById('stage').addEventListener('click', function (e) {
       var back = e.target.closest('[data-back]');
       if (back) {
+        if (state.stack && state.stack.length) {
+          state.stack.pop();
+          state.focus = null;
+          paint();
+          return;
+        }
         state.open = null;
+        state.stack = [];
         state.focus = null;
         state.module = null;
         state.node = null;
@@ -872,6 +903,7 @@
         state.module = null;
         state.node = null;
         state.open = null;
+        state.stack = [];
         state.focus = null;
         paint();
         return;
@@ -883,6 +915,7 @@
         state.node = null;
         state.attn = null;
         state.open = null;
+        state.stack = [];
         state.focus = null;
         state.end = null;
         paint();

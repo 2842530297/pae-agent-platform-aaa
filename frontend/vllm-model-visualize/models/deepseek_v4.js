@@ -51,12 +51,21 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].inner = inner;
   }
 
-  // profile 是 kernel_details.csv 的 Name（自定义核常用 Type，与 Name 相同）。
+  // profile 是 kernel_details.csv 的 Name（自定义核常用 Type，与 Name 相同）。同一功能有多个接口时写成数组。
   // 只给 fusion / op 填。对照 V4-Pro / V4-Flash kernel_details：SFA=SparseAttnSharedkv，不是 SparseFlashMla。
-  var PROF_QMM = 'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3';
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_MM_V3 = 'aclnnMatmul_MatMulV3Common_MatMulV3';
-  var PROF_TBMM = 'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul';
+  var PROF_QMM = [
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
+    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
+  ];
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_MM_V3 = [
+    'aclnnMatmul_MatMulV3Common_MatMulV3',
+    'aclnnMatmul_MatMulCommon_MatMulV2'
+  ];
+  var PROF_TBMM = ['aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'];
   function setProfile(list, id, profile) {
     if (!list) return;
     for (var i = 0; i < list.length; i++) {
@@ -68,32 +77,32 @@
     setProfile(nodes, 'qb', PROF_QMM);
     setProfile(nodes, 'kvm', PROF_QMM);
     setProfile(nodes, 'ob', PROF_MM_V3);
-    setProfile(nodes, 'qn', 'RmsNormDynamicQuant');
-    setProfile(nodes, 'kvn', 'RmsNorm');
-    setProfile(nodes, 'qrms', 'triton_rms_kernel');
-    setProfile(nodes, 'qrope', 'InplacePartialRotaryMul');
-    setProfile(nodes, 'kvr', 'InplacePartialRotaryMul');
-    setProfile(nodes, 'orope', 'InplacePartialRotaryMul');
+    setProfile(nodes, 'qn', ['RmsNormDynamicQuant']);
+    setProfile(nodes, 'kvn', ['RmsNorm']);
+    setProfile(nodes, 'qrms', ['triton_rms_kernel']);
+    setProfile(nodes, 'qrope', ['InplacePartialRotaryMul']);
+    setProfile(nodes, 'kvr', ['InplacePartialRotaryMul']);
+    setProfile(nodes, 'orope', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'oa', PROF_TBMM);
-    setProfile(nodes, 'sfa', 'SparseAttnSharedkv');
-    setProfile(nodes, 'acmp', 'Compressor');
+    setProfile(nodes, 'sfa', ['SparseAttnSharedkv']);
+    setProfile(nodes, 'acmp', ['Compressor']);
   }
   function profileMoe(nodes, hash) {
     setProfile(nodes, 'glinear', PROF_MM);
-    setProfile(nodes, 'topk', hash ? 'MoeGatingTopKHash' : 'MoeGatingTopK');
-    setProfile(nodes, 'fuse', 'DispatchFFNCombine');
+    setProfile(nodes, 'topk', hash ? ['MoeGatingTopKHash'] : ['MoeGatingTopK']);
+    setProfile(nodes, 'fuse', ['DispatchFFNCombine']);
   }
   function profileBookends(mods) {
-    setProfile(mods.resid.nodes, 'nin', 'RmsNorm');
-    setProfile(mods.resid.nodes, 'npost', 'RmsNorm');
-    setProfile(mods.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-    setProfile(mods.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-    setProfile(mods.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-    setProfile(mods.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-    setProfile(mods.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-    setProfile(mods.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-    setProfile(mods.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-    setProfile(mods.fnorm.nodes, 'nn', 'RmsNorm');
+    setProfile(mods.resid.nodes, 'nin', ['RmsNorm']);
+    setProfile(mods.resid.nodes, 'npost', ['RmsNorm']);
+    setProfile(mods.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+    setProfile(mods.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+    setProfile(mods.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+    setProfile(mods.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+    setProfile(mods.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+    setProfile(mods.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+    setProfile(mods.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+    setProfile(mods.fnorm.nodes, 'nn', ['RmsNorm']);
     setProfile(mods.lmhead.nodes, 'lg', PROF_MM);
   }
 
@@ -151,10 +160,10 @@
     ['h', 'pre'], ['w', 'pre'], ['pre', 'y'], ['pre', 'post'], ['pre', 'comb']
   ];
   attachInner(hcPreNodes, 'pre', hcPreInner);
-  setProfile(hcPreNodes, 'pre', 'HcPre');
-  setProfile(hcPreInner.nodes, 'rms', 'HcPreInvRms');
+  setProfile(hcPreNodes, 'pre', ['HcPre']);
+  setProfile(hcPreInner.nodes, 'rms', ['HcPreInvRms']);
   setProfile(hcPreInner.nodes, 'lin', PROF_MM_V3);
-  setProfile(hcPreInner.nodes, 'sk', 'HcPreSinkhorn');
+  setProfile(hcPreInner.nodes, 'sk', ['HcPreSinkhorn']);
 
   var hcPostNodes = [
     node('x', 'tensor', 'branch_out', '[T, D]', MODEL, 'DeepseekV4DecoderLayer.hc_post', '调用前 unsqueeze 成 [B_npu, T, D]。', 0, 0),
@@ -167,7 +176,7 @@
   var hcPostEdges = [
     ['x', 'op'], ['res', 'op'], ['post', 'op'], ['comb', 'op'], ['op', 'out']
   ];
-  setProfile(hcPostNodes, 'op', 'HcPost');
+  setProfile(hcPostNodes, 'op', ['HcPost']);
 
   /* —— MLA / SWA prolog —— */
   function mlaNodes(prefixDetail) {
@@ -250,10 +259,10 @@
   attachInner(liNodes, 'cmp', compressorInner);
   setProfile(compressorInner.nodes, 'proj', PROF_MM);
   setProfile(liNodes, 'qli', PROF_QMM);
-  setProfile(liNodes, 'qirope', 'InplacePartialRotaryMul');
+  setProfile(liNodes, 'qirope', ['InplacePartialRotaryMul']);
   setProfile(liNodes, 'wts', PROF_MM);
-  setProfile(liNodes, 'li', 'QuantLightningIndexer\nVllmQuantLightningIndexer');
-  setProfile(liNodes, 'cmp', 'Compressor');
+  setProfile(liNodes, 'li', ['QuantLightningIndexer', 'VllmQuantLightningIndexer']);
+  setProfile(liNodes, 'cmp', ['Compressor']);
 
   /* —— 三种注意力 —— */
   function buildAttn(kind) {

@@ -47,11 +47,20 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].inner = inner;
   }
 
-  // profile 是 kernel_details.csv 的 Name。对照 V4.1 decode：MX 量化 + mixed_quant_sparse_flash_mla + DispatchV3。
-  var PROF_QMM = 'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3';
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_MM_V3 = 'aclnnMatmul_MatMulV3Common_MatMulV3';
-  var PROF_TQBMM = 'aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul';
+  // profile 是 kernel_details.csv 的 Name。同一功能有多个接口时写成数组。对照 V4.1 decode：MX 量化 + mixed_quant_sparse_flash_mla + DispatchV3。
+  var PROF_QMM = [
+    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3',
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3'
+  ];
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_MM_V3 = [
+    'aclnnMatmul_MatMulV3Common_MatMulV3',
+    'aclnnMatmul_MatMulCommon_MatMulV2'
+  ];
+  var PROF_TQBMM = ['aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul'];
   function setProfile(list, id, profile) {
     if (!list) return;
     for (var i = 0; i < list.length; i++) {
@@ -63,30 +72,30 @@
     setProfile(nodes, 'qb', PROF_QMM);
     setProfile(nodes, 'kvm', PROF_QMM);
     setProfile(nodes, 'ob', PROF_QMM);
-    setProfile(nodes, 'qn', 'RmsNorm\nDynamicMxQuant');
-    setProfile(nodes, 'kvn', 'RmsNorm');
-    setProfile(nodes, 'qrope', 'InplacePartialRotaryMul');
-    setProfile(nodes, 'kvr', 'InplacePartialRotaryMul');
-    setProfile(nodes, 'orope', 'InplacePartialRotaryMul');
+    setProfile(nodes, 'qn', ['RmsNorm', 'DynamicMxQuant']);
+    setProfile(nodes, 'kvn', ['RmsNorm']);
+    setProfile(nodes, 'qrope', ['InplacePartialRotaryMul']);
+    setProfile(nodes, 'kvr', ['InplacePartialRotaryMul']);
+    setProfile(nodes, 'orope', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'oa', PROF_TQBMM);
-    setProfile(nodes, 'sfa', 'mixed_quant_sparse_flash_mla');
+    setProfile(nodes, 'sfa', ['mixed_quant_sparse_flash_mla']);
   }
   function profileMoe(nodes, hash) {
     setProfile(nodes, 'glinear', PROF_MM);
-    setProfile(nodes, 'topk', hash ? 'MoeGatingTopKHash' : 'MoeGatingTopKHash');
-    setProfile(nodes, 'fuse', 'DispatchFFNCombine');
+    setProfile(nodes, 'topk', hash ? ['MoeGatingTopKHash'] : ['MoeGatingTopKHash']);
+    setProfile(nodes, 'fuse', ['DispatchFFNCombine']);
   }
   function profileBookends(mods) {
-    setProfile(mods.resid.nodes, 'nin', 'RmsNorm');
-    setProfile(mods.resid.nodes, 'npost', 'RmsNorm');
-    setProfile(mods.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-    setProfile(mods.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-    setProfile(mods.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-    setProfile(mods.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-    setProfile(mods.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-    setProfile(mods.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-    setProfile(mods.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-    setProfile(mods.fnorm.nodes, 'nn', 'RmsNorm');
+    setProfile(mods.resid.nodes, 'nin', ['RmsNorm']);
+    setProfile(mods.resid.nodes, 'npost', ['RmsNorm']);
+    setProfile(mods.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+    setProfile(mods.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+    setProfile(mods.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+    setProfile(mods.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+    setProfile(mods.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+    setProfile(mods.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+    setProfile(mods.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+    setProfile(mods.fnorm.nodes, 'nn', ['RmsNorm']);
     setProfile(mods.lmhead.nodes, 'lg', PROF_MM);
   }
 
@@ -165,10 +174,10 @@
     ['h', 'pre'], ['w', 'pre'], ['pin', 'pre'], ['pre', 'y'], ['pre', 'post'], ['pre', 'comb'], ['pre', 'pout']
   ];
   attachInner(hcPreNodes, 'pre', hcPreInner);
-  setProfile(hcPreNodes, 'pre', 'HcPre');
-  setProfile(hcPreInner.nodes, 'rms', 'HcPreInvRms');
+  setProfile(hcPreNodes, 'pre', ['HcPre']);
+  setProfile(hcPreInner.nodes, 'rms', ['HcPreInvRms']);
   setProfile(hcPreInner.nodes, 'lin', PROF_MM_V3);
-  setProfile(hcPreInner.nodes, 'sk', 'HcPreSinkhorn');
+  setProfile(hcPreInner.nodes, 'sk', ['HcPreSinkhorn']);
 
   var hcPostNodes = [
     node('x', 'tensor', 'branch_out', '[T, D]', MODEL, 'DeepseekV41DecoderLayer.hc_post', '调用前 unsqueeze 成 [B_npu, T, D]。', 0, 0),
@@ -181,7 +190,7 @@
   var hcPostEdges = [
     ['x', 'op'], ['res', 'op'], ['post', 'op'], ['comb', 'op'], ['op', 'out']
   ];
-  setProfile(hcPostNodes, 'op', 'HcPost');
+  setProfile(hcPostNodes, 'op', ['HcPost']);
 
   /* —— MLA / SWA prolog —— */
   function mlaNodes(prefixDetail) {
@@ -255,7 +264,7 @@
   };
   setProfile(compressorInner.nodes, 'proj', PROF_MM);
   setProfile(compressorC1Inner.nodes, 'proj', PROF_MM);
-  setProfile(compressorC1Inner.nodes, 'kvn', 'RmsNorm');
+  setProfile(compressorC1Inner.nodes, 'kvn', ['RmsNorm']);
 
   /* —— Index 源层 QLI v3（无 Hadamard、无 Indexer 侧 compressor） —— */
   var liNodes = [
@@ -275,9 +284,9 @@
     ['qi', 'li'], ['kcache', 'li'], ['ww', 'wts'], ['wts', 'li'], ['li', 'topk']
   ];
   setProfile(liNodes, 'qli', PROF_QMM);
-  setProfile(liNodes, 'qirope', 'InplacePartialRotaryMul');
+  setProfile(liNodes, 'qirope', ['InplacePartialRotaryMul']);
   setProfile(liNodes, 'wts', PROF_MM);
-  setProfile(liNodes, 'li', 'QuantLightningIndexer');
+  setProfile(liNodes, 'li', ['QuantLightningIndexer']);
 
   /* —— 注意力：SWA / C2 源 / C2 消费 / C1 源 / C1 Index / C1 消费 —— */
   function buildAttn(kind) {

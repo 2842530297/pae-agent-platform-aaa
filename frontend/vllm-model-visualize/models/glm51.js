@@ -254,24 +254,76 @@
   attachInner(moeNodes, 'fuse', moeInner);
 
   // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
-  // 卡片 name 仍是代码里的算子名。这份样本没有单独核的算子不填。
-  var PROF_QMM = 'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3';
+  // profile 一律写成数组。只有一个核名时数组里也只放这一项。卡片 name 仍是代码里的算子名。这份样本没有单独核的算子不填。
+  var PROF_QMM = [
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
+    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
+  ];
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3',
+    'aclnnMm_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_MM_GATE = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMm_MatMulV3Common_MatMulV3',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_LN = [
+    'aclnnLayerNormWithImplMode_LayerNormV3WithImplMode_LayerNormV3',
+    'aclnnLayerNormWithImplMode_LayerNormV4_LayerNormV4'
+  ];
+  var PROF_AQ = [
+    'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2',
+    'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant',
+    'aclnnDynamicQuantV2_DynamicQuantV2_DynamicQuantV2',
+    'DynamicMxQuant'
+  ];
+  var PROF_DQ = [
+    'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant',
+    'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2',
+    'aclnnDynamicQuantV2_DynamicQuantV2_DynamicQuantV2',
+    'DynamicMxQuant'
+  ];
+  var PROF_TBMM = [
+    'batch_matmul_transpose',
+    'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2',
+    'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'
+  ];
+  var PROF_TBMM_UK = [
+    'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2',
+    'batch_matmul_transpose',
+    'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'
+  ];
+  var PROF_ROPE = [
+    'InterleaveRope',
+    'aclnnRotaryPositionEmbedding_RotaryPositionEmbedding_RotaryPositionEmbedding'
+  ];
+  var PROF_SFA = ['SparseFlashAttention', 'KvQuantSparseFlashAttention'];
+  var PROF_LI = ['LightningIndexer', 'QuantLightningIndexer'];
+  var PROF_SCATTER = [
+    'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate',
+    'ReshapeAndCacheNdKernel',
+    'ScatterPaCache'
+  ];
+  var PROF_SCATTER_RC = [
+    'ReshapeAndCacheNdKernel',
+    'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate',
+    'ScatterPaCache'
+  ];
+  var PROF_KV = ['KvRmsNormRopeCache', 'RmsNorm', 'DynamicBlockQuant'];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
-  setProfile(sfaNodes, 'sfa', 'SparseFlashAttention');
-  setProfile(sfaNodes, 'vup', 'batch_matmul_transpose');
+  setProfile(sfaNodes, 'sfa', PROF_SFA);
+  setProfile(sfaNodes, 'vup', PROF_TBMM);
   setProfile(sfaNodes, 'o', PROF_QMM);
-  setProfile(dsaNodes, 'li', 'LightningIndexer');
-  setProfile(dsaNodes, 'sfa', 'SparseFlashAttention');
-  setProfile(dsaNodes, 'vup', 'batch_matmul_transpose');
+  setProfile(dsaNodes, 'li', PROF_LI);
+  setProfile(dsaNodes, 'sfa', PROF_SFA);
+  setProfile(dsaNodes, 'vup', PROF_TBMM);
   setProfile(dsaNodes, 'o', PROF_QMM);
-  setProfile(dsaNodes, 'kcache', 'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate');
-  setProfile(liNodes, 'li', 'LightningIndexer');
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_LN = 'aclnnLayerNormWithImplMode_LayerNormV3WithImplMode_LayerNormV3';
-  var PROF_AQ = 'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2';
-  var PROF_DQ = 'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant';
+  setProfile(dsaNodes, 'kcache', PROF_SCATTER);
+  setProfile(liNodes, 'li', PROF_LI);
   setProfile(sfaNodes, 'oq', PROF_AQ);
   setProfile(dsaNodes, 'oq', PROF_AQ);
   setProfile(liNodes, 'wkk', PROF_MM);
@@ -279,43 +331,43 @@
   setProfile(liNodes, 'knorm', PROF_LN);
   setProfile(liNodes, 'qquant', PROF_AQ);
   setProfile(liNodes, 'qmm', PROF_QMM);
-  setProfile(liNodes, 'qrope', '_triton_rope_siso');
-  setProfile(liNodes, 'krope', '_triton_rope_siso');
-  setProfile(liNodes, 'kcache', 'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate');
+  setProfile(liNodes, 'qrope', ['_triton_rope_siso']);
+  setProfile(liNodes, 'krope', ['_triton_rope_siso']);
+  setProfile(liNodes, 'kcache', PROF_SCATTER);
   setProfile(dsaNodes, 'wkk', PROF_MM);
   setProfile(dsaNodes, 'wkw', PROF_MM);
   setProfile(dsaNodes, 'knorm', PROF_LN);
   setProfile(dsaNodes, 'qquant', PROF_AQ);
   setProfile(dsaNodes, 'qmm', PROF_QMM);
-  setProfile(dsaNodes, 'qrope', '_triton_rope_siso');
-  setProfile(dsaNodes, 'krope', '_triton_rope_siso');
-  setProfile(moeNodes, 'glinear', PROF_MM);
+  setProfile(dsaNodes, 'qrope', ['_triton_rope_siso']);
+  setProfile(dsaNodes, 'krope', ['_triton_rope_siso']);
+  setProfile(moeNodes, 'glinear', PROF_MM_GATE);
   setProfile(ffnNodes, 'gudq', PROF_DQ);
   setProfile(ffnNodes, 'gu', PROF_QMM);
-  setProfile(ffnNodes, 'swiglu', 'SwiGlu');
+  setProfile(ffnNodes, 'swiglu', ['SwiGlu']);
   setProfile(ffnNodes, 'downdq', PROF_DQ);
   setProfile(ffnNodes, 'down', PROF_QMM);
-  setProfile(moeNodes, 'topk', 'MoeGatingTopK');
-  setProfile(moeNodes, 'fuse', 'DispatchFFNCombine');
+  setProfile(moeNodes, 'topk', ['MoeGatingTopK', 'aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
+  setProfile(moeNodes, 'fuse', ['DispatchFFNCombine']);
   setProfile(moeNodes, 'shq', PROF_DQ);
   setProfile(moeNodes, 'shgu', PROF_QMM);
-  setProfile(moeNodes, 'shsw', 'SwiGlu');
+  setProfile(moeNodes, 'shsw', ['SwiGlu', 'SwigluGroupQuant']);
   setProfile(moeNodes, 'shd', PROF_DQ);
   setProfile(moeNodes, 'shdn', PROF_QMM);
-  setProfile(moeNodes, 'sadd', 'aclnnAdd_AddAiCore_Add');
+  setProfile(moeNodes, 'sadd', ['aclnnAdd_AddAiCore_Add', 'aclnnForeachAddListV2_ForeachAddListV2_ForeachAddList']);
   setProfile(prologInner.nodes, 'qkvq', PROF_AQ);
   setProfile(prologInner.nodes, 'qkv', PROF_QMM);
   setProfile(prologInner.nodes, 'uq', PROF_AQ);
-  setProfile(prologInner.nodes, 'qrms', 'RmsNorm');
-  setProfile(prologInner.nodes, 'kvcache', 'KvRmsNormRopeCache');
+  setProfile(prologInner.nodes, 'qrms', ['RmsNorm']);
+  setProfile(prologInner.nodes, 'kvcache', PROF_KV);
   setProfile(prologInner.nodes, 'qup', PROF_QMM);
   // _q_proj_and_k_up_proj 在 token 维超限时走 torch.bmm。这份样本 W_UK 是 AsStrided 后的 BatchMatMulV2，V 升维才是 batch_matmul_transpose。
-  setProfile(prologInner.nodes, 'uk', 'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2');
-  setProfile(prologInner.nodes, 'qroper', 'InterleaveRope');
-  setProfile(prologInner.nodes, 'cat', 'aclnnCat_ConcatD_ConcatD');
-  setProfile(prologInner.nodes, 'rcache', 'ReshapeAndCacheNdKernel');
-  setProfile(sfaNodes, 'qtr', 'aclnnContiguous_TransposeAiCore_Transpose');
-  setProfile(dsaNodes, 'qtr', 'aclnnContiguous_TransposeAiCore_Transpose');
+  setProfile(prologInner.nodes, 'uk', PROF_TBMM_UK);
+  setProfile(prologInner.nodes, 'qroper', PROF_ROPE);
+  setProfile(prologInner.nodes, 'cat', ['aclnnCat_ConcatD_ConcatD']);
+  setProfile(prologInner.nodes, 'rcache', PROF_SCATTER_RC);
+  setProfile(sfaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
+  setProfile(dsaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
 
   function pushLayers(layers, n, attn, mlp, title) {
     for (var i = 0; i < n; i++) layers.push({ attn: attn, mlp: mlp, title: title });
@@ -751,18 +803,20 @@
     return api.scene;
   };
 
-  setProfile(graph.modules.resid.nodes, 'nin', 'RmsNorm\nAddRmsNormBias');
-  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
-  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-  setProfile(graph.modules.embed.nodes, 'lnot', 'aclnnBitwiseNot_LogicalNotAiCore_LogicalNot');
-  setProfile(graph.modules.embed.nodes, 'mfill', 'aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill');
-  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
+  setProfile(graph.modules.resid.nodes, 'nin', ['RmsNorm', 'AddRmsNormBias']);
+  setProfile(graph.modules.resid.nodes, 'npost', ['AddRmsNormBias']);
+  setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+  setProfile(graph.modules.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+  setProfile(graph.modules.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+  setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.embed.nodes, 'lnot', ['aclnnBitwiseNot_LogicalNotAiCore_LogicalNot']);
+  setProfile(graph.modules.embed.nodes, 'mfill', ['aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill']);
+  setProfile(graph.modules.fnorm.nodes, 'nn', ['AddRmsNormBias']);
+  setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
+  setProfile(graph.modules.lmhead.nodes, 'am', ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

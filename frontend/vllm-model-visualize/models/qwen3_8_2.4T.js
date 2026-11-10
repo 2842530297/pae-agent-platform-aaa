@@ -187,12 +187,18 @@
 
   // profile 是 kernel_details.csv 的 Name。2.4T 没有自己的 profiling，落点迁移自
   // 同版本 vllm-ascend 的 Qwen3.5-35B-A3B（tp=4，22 步，rank0 20260903130152032）。
-  // 同一条代码路径，核名不带形状。大 T 的 GEMM 才换 MatMulV3，照 35B 只标 V2。
-  // 一个节点对应多个设备核时用 \n 分隔（prefill / decode，或 L1 / L2 起）。
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_GMM = 'aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul';
-  var PROF_DELTA = 'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRule_ChunkGatedDeltaRule\naclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule';
-  var PROF_SIG = 'aclnnSigmoid_SigmoidAiCore_Sigmoid';
+  // 同一条代码路径，核名不带形状。大 T 的 GEMM 换 MatMulV3，和 MatMulV2 都保留，V2 在前。
+  // 一个节点对应多个设备核时写成数组（prefill / decode，或 L1 / L2 起）。
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_GMM = ['aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul'];
+  var PROF_DELTA = [
+    'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRule_ChunkGatedDeltaRule',
+    'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'
+  ];
+  var PROF_SIG = ['aclnnSigmoid_SigmoidAiCore_Sigmoid'];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
@@ -200,40 +206,40 @@
   setProfile(gdnNodes, 'qkv', PROF_MM);
   setProfile(gdnNodes, 'ba', PROF_MM);
   setProfile(gdnNodes, 'core', PROF_DELTA);
-  setProfile(gdnNodes, 'rms', '_layer_norm_fwd_1pass_kernel_npu');
+  setProfile(gdnNodes, 'rms', ['_layer_norm_fwd_1pass_kernel_npu']);
   setProfile(gdnNodes, 'o', PROF_MM);
   var gdnCore = gdnNodes.filter(function (n) { return n.id === 'core'; })[0].inner.nodes;
-  setProfile(gdnCore, 'conv', 'CausalConv1d');
-  setProfile(gdnCore, 'gating', 'fused_gdn_gating_kernel');
-  setProfile(gdnCore, 'l2q', 'l2norm_fwd_kernel2');
-  setProfile(gdnCore, 'l2k', 'l2norm_fwd_kernel2');
+  setProfile(gdnCore, 'conv', ['CausalConv1d']);
+  setProfile(gdnCore, 'gating', ['fused_gdn_gating_kernel']);
+  setProfile(gdnCore, 'l2q', ['l2norm_fwd_kernel2']);
+  setProfile(gdnCore, 'l2k', ['l2norm_fwd_kernel2']);
   setProfile(gdnCore, 'rec', PROF_DELTA);
 
   // 没有 mrope 融合核。qn/kn 是 npu_gemma_rms_norm，35B 样本里 L1 的同名算子落到 GemmaRmsNorm。
   // rope 是 npu_rotary_embedding。35B 把 RoPE 收进 split_qkv_rmsnorm_mrope_kernel，样本里没有单独的 RoPE 核。
   // v0.30.0rc2 在有 Triton 时（这份样本有 Triton 核）落到 _triton_rope。
   setProfile(fullNodes, 'qkv', PROF_MM);
-  setProfile(fullNodes, 'qn', 'GemmaRmsNorm');
-  setProfile(fullNodes, 'kn', 'GemmaRmsNorm');
-  setProfile(fullNodes, 'rope', '_triton_rope');
-  setProfile(fullNodes, 'cacheop', 'aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache');
-  setProfile(fullNodes, 'fia', 'FusedInferAttentionScore');
+  setProfile(fullNodes, 'qn', ['GemmaRmsNorm']);
+  setProfile(fullNodes, 'kn', ['GemmaRmsNorm']);
+  setProfile(fullNodes, 'rope', ['_triton_rope']);
+  setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache']);
+  setProfile(fullNodes, 'fia', ['FusedInferAttentionScore']);
   setProfile(fullNodes, 'sig', PROF_SIG);
-  setProfile(fullNodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(fullNodes, 'mul', ['aclnnMul_MulAiCore_Mul']);
   setProfile(fullNodes, 'o', PROF_MM);
 
   setProfile(moeNodes, 'gate', PROF_MM);
-  setProfile(moeNodes, 'topk', 'MoeGatingTopK');
+  setProfile(moeNodes, 'topk', ['MoeGatingTopK']);
   setProfile(moeNodes, 'gmm1', PROF_GMM);
   setProfile(moeNodes, 'gmm2', PROF_GMM);
-  setProfile(moeNodes, 'swiglu', 'SwiGlu');
+  setProfile(moeNodes, 'swiglu', ['SwiGlu']);
   setProfile(moeNodes, 'gu', PROF_MM);
   setProfile(moeNodes, 'down', PROF_MM);
   setProfile(moeNodes, 'gs', PROF_MM);
-  setProfile(moeNodes, 'sswiglu', 'SwiGlu');
+  setProfile(moeNodes, 'sswiglu', ['SwiGlu']);
   setProfile(moeNodes, 'ssig', PROF_SIG);
-  setProfile(moeNodes, 'smul', 'aclnnMul_MulAiCore_Mul');
-  setProfile(moeNodes, 'add', 'aclnnAdd_AddAiCore_Add');
+  setProfile(moeNodes, 'smul', ['aclnnMul_MulAiCore_Mul']);
+  setProfile(moeNodes, 'add', ['aclnnAdd_AddAiCore_Add', 'aclnnForeachAddListV2_ForeachAddListV2_ForeachAddList']);
 
   var layers = [];
   for (var i = 0; i < 92; i++) {
@@ -664,18 +670,18 @@
     return api.scene;
   };
 
-  setProfile(graph.modules.resid.nodes, 'nin', 'GemmaRmsNorm\nAddRmsNormBias');
-  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
-  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
+  setProfile(graph.modules.resid.nodes, 'nin', ['GemmaRmsNorm', 'AddRmsNormBias']);
+  setProfile(graph.modules.resid.nodes, 'npost', ['AddRmsNormBias']);
+  setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+  setProfile(graph.modules.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+  setProfile(graph.modules.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+  setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.fnorm.nodes, 'nn', ['AddRmsNormBias']);
   setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
-  setProfile(graph.modules.lmhead.nodes, 'am', 'aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2');
+  setProfile(graph.modules.lmhead.nodes, 'am', ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

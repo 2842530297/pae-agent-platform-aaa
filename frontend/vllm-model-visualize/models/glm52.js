@@ -8,6 +8,7 @@
  * 后 75 层后半是 MoE，indexer_types 为 shared/full 交替：
  * 每四层只有一层（L7、L11、…、L75）会跑 LI，其余复用 top-k。
  * 不从 glm5next 取算子。浏览器不解析 Python。
+ * A5 的核名和 shape 以 GLM5.2/5.3算子结构 为准。同一功能的多个 profiling Name 写成数组。
  */
 (function (root) {
   var SFA = 'vllm_ascend/attention/sfa_v1.py';
@@ -50,16 +51,16 @@
     node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。这份样本走 native：fused_qkv_a_proj 是一次 npu_quantize 加一次 npu_quant_matmul，q 和 kv 的拆分是 Slice，不单列。点开查看内部。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
-    node('kv', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'npu_kv_rmsnorm_rope_cache 按 slot 写入的分页 KV。sparse flash 再按 topk 读回来。', 2, 2),
-    node('qtr', 'op', 'transpose', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._q_proj_and_k_up_proj', 'bmm 回退里 ql_nope.transpose(0, 1)，把 (heads, T, kv_lora) 转成 (T, heads, kv_lora)。这是 view，contiguous 核在 sparse flash 读 ql_nope 时才发出，所以 profiling 里夹在 LightningIndexer 和 SparseFlashAttention 之间。', 0, 3),
-    node('topk', 'tensor', 'topk_indices', '[T, 2048]', PATCH, '_should_skip_indexer_init', '本层 indexer_types 为 shared，不建 Indexer，复用前面跑过 LI 的层写入的 top-k。', 3, 2),
-    node('sfa', 'op', 'npu_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', '吃 ql_nope、q_pe、kv cache 和 topk。sparse_block_size = 1，sparse_mode = 3。', 0, 4),
+    node('kv', 'cache', 'kv cache', '[blocks, block, 1, 656]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'A5 主 KV 是打包页：k_nope 512 + k_pe 128 + scale 16。ScatterPaCache 写入，KvQuantSparseFlashAttention 再按 topk 读。', 2, 2),
+    node('qtr', 'op', 'transpose', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._q_proj_and_k_up_proj', 'ql_nope 的转置。A5 的 TransposeBatchMatMul 自己带 perm，这份样本没有单独的 Transpose 核。', 0, 3),
+    node('topk', 'tensor', 'topk_indices', '[T, 1, 2048]', PATCH, '_should_skip_indexer_init', '本层 indexer_types 为 shared，不建 Indexer，复用前面跑过 LI 的层写入的 top-k。A5 的 KvQuantSparseFlashAttention 读到的是 [T, 1, 2048]。', 3, 2),
+    node('sfa', 'op', 'npu_kv_quant_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', 'A5 走 torch_npu.npu_kv_quant_sparse_flash_attention。query 是 [T, local_heads, 576]（512 + 64），输出是 [T, local_heads, kv_lora_rank]。KV 是打包后的 [blocks, block, 1, 656]。', 0, 4),
     node('ao', 'tensor', 'attn_out', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._execute_sparse_flash_attention_process', '', 0, 5),
     node('wo', 'weight', 'W_UV', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 5),
-    node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '用 W_UV 把 V 从 kv_lora_rank 升到 v_head_dim。', 0, 6),
-    node('vu', 'tensor', 'v', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 7),
+    node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads, v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', 'A5 核是 TransposeBatchMatMul。[T, local_heads, 512] × [local_heads, 512, 256] → [T, local_heads, v_head_dim]。随后 reshape 成 [T, local_heads × v_head_dim] 才进 o_proj。', 0, 6),
+    node('vu', 'tensor', 'v', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', 'reshape 之后的 V。A5 的 o_proj 输入是 [T, 16384]。', 0, 7),
     node('ow', 'weight', 'o_proj', '[local_heads × v_head_dim → hidden]', W8S, 'AscendW8A8LinearMethod.apply', '输出投影的 Linear 权重。', 1, 9),
-    node('oq', 'op', 'npu_quantize', '[T, local_heads × v_head_dim]', W8S, 'torch.ops.vllm.quantize', 'o_proj 的激活量化。这份样本是 W8A8 static 的 npu_quantize。', 0, 8),
+    node('oq', 'op', 'npu_dynamic_mx_quant', '[T, local_heads × v_head_dim]', W8, 'torch_npu.npu_dynamic_mx_quant', 'o_proj 的激活量化。A5 是 DynamicMxQuant，量化后的矩阵乘是 QuantBatchMatmulV3。o_proj 这份样本走 QuantMatmulV5，输入 [T, 16384]，输出 [T, hidden]。', 0, 8),
     node('o', 'op', 'npu_quant_matmul', '[T, hidden]', W8S, 'AscendW8A8LinearMethod.apply', '_finalize_o_proj 里是 self.o_proj(attn_output)。先 npu_quantize，再这一次 npu_quant_matmul。', 0, 9),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 10)
   ];
@@ -75,32 +76,33 @@
     node('w_mla', 'weight', 'MLA weights', '[hidden → q_lora, kv_lora]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '入口两段：weight_dq 是 [hidden → q_lora_rank]，weight_dkv_kr 是 [hidden → kv_lora_rank + qk_rope_head_dim]。weight_uq_qr、weight_uk 在融合内部，各自也是 [入 → 出]。', 1, 0),
     node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, q_c, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。query_norm 打开时分出 q_c。这份样本走 native：fused_qkv_a_proj 是一次 npu_quantize 加一次 npu_quant_matmul，q 和 kv 的拆分是 Slice，不单列。点开查看内部。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
-    node('qtr', 'op', 'transpose', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._q_proj_and_k_up_proj', 'bmm 回退里 ql_nope.transpose(0, 1)，把 (heads, T, kv_lora) 转成 (T, heads, kv_lora)。这是 view，contiguous 核在 sparse flash 读 ql_nope 时才发出，所以 profiling 里夹在 LightningIndexer 和 SparseFlashAttention 之间。', 0, 3),
+    node('qtr', 'op', 'transpose', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._q_proj_and_k_up_proj', 'ql_nope 的转置。A5 的 TransposeBatchMatMul 自己带 perm，这份样本没有单独的 Transpose 核。', 0, 3),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
-    node('kv', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'npu_kv_rmsnorm_rope_cache 按 slot 写入的分页 KV。sparse flash 再按 topk 读回来。', 2, 2),
+    node('kv', 'cache', 'kv cache', '[blocks, block, 1, 656]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'A5 主 KV 是打包页：k_nope 512 + k_pe 128 + scale 16。ScatterPaCache 写入，KvQuantSparseFlashAttention 再按 topk 读。', 2, 2),
     node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '只供给外挂的 Indexer，不进 sparse flash。', 3, 1),
     node('wk', 'weight', 'wk_weights_proj', '[hidden → 128 + 32]', IDX, 'AscendSFAIndexer.forward_k', '一次 GEMM 投出 k_li（128）和 indexer weights（32）。量化关掉，走 F.linear。', 4, 0),
-    node('wkk', 'op', 'F.linear', '[T, 128 + 32]', LIN, 'torch.ops.vllm.unquantized_gemm', 'forward_k 里的 wk_weights_proj(hidden)。unquantized_gemm 就是 F.linear。k_li 取前 128 维，送进 k_norm。', 4, 1),
+    node('wkk', 'op', 'F.linear', '[T, 160]', LIN, 'torch.ops.vllm.unquantized_gemm', 'forward_k 里的 wk_weights_proj(hidden)。A5 是 MatMulV3，[T, hidden] → [T, 160]，160 = 128 + 32。k_li 取前 128 维。同名的另一路 MatMulV3 是后面的 Hadamard [T, 128] × [128, 128]。', 4, 1),
     node('knw', 'weight', 'k_norm', '[128 → 128]', IDX, 'AscendSFAIndexer.forward_k', 'Indexer K 的 LayerNorm gamma。', 5, 2),
     node('knorm', 'op', 'F.layer_norm', '[T, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_li = self.k_norm(k_li)。在 K 侧 RoPE 之前。', 4, 2),
     node('wkw', 'op', 'F.linear', '[T, 32]', LIN, 'torch.ops.vllm.unquantized_gemm', 'hidden_states 和 k_hidden_states 不是同一张量时，forward 再调用一次 wk_weights_proj，只取 indexer weights。这份样本里它在 wq_b 前面。', 5, 3),
     node('wqb', 'weight', 'wq_b', '[q_lora → 32 × 128]', IDX, 'AscendSFAIndexer.forward', '把 q_c 投成 q_li。量化开启。', 3, 2),
-    node('qquant', 'op', 'npu_quantize', '[T, q_lora_rank]', W8S, 'torch.ops.vllm.quantize', 'wq_b 的激活量化。这份样本是 W8A8 static 的 npu_quantize。', 3, 3),
-    node('qmm', 'op', 'npu_quant_matmul', '[T, 32 × 128]', W8S, 'torch_npu.npu_quant_matmul', 'wq_b(q_c) 的矩阵乘。q_c 已经带 scale 时，indexer 直接调这一次。', 3, 4),
-    node('qrope', 'op', 'rope_forward_triton_siso', '[T, 32, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward 里对 q_li 做 RoPE。有 Triton 时走这个函数，没有时改走 npu_rotary_mul。这不是主注意力的 npu_interleave_rope。', 3, 5),
-    node('krope', 'op', 'rope_forward_triton_siso', '[T, 1, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward_k 里对 k_li 做 RoPE，在写入 Indexer cache 之前。和 q 侧是同一次调用。', 4, 3),
+    node('qmm', 'op', 'npu_quant_matmul', '[T, 32 × 128]', W8, 'torch_npu.npu_quant_matmul', 'wq_b(q_c)。q_c 已经带 MX scale，直接做 QuantBatchMatmulV3。', 3, 4),
+    node('qrope', 'op', 'rope_forward_triton_siso', '[T, 32, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward 里对 q_li 做 RoPE。A5 核是 _triton_rope_siso，输入 [T, 32, 128]。', 3, 5),
+    node('qquant', 'op', 'npu_dynamic_quant', '[T × 32, 128]', IDX, 'AscendSFAIndexer._quantize_li_tensor', 'RoPE 之后。Hadamard 是同名 MatMulV3，[T × 32, 128] × [128, 128]，再 DynamicQuantV2。Indexer 读回 [T, 32, 128]。', 3, 6),
+    node('krope', 'op', 'rope_forward_triton_siso', '[T, 1, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward_k 里对 k_li 做 RoPE。A5 核是 _triton_rope_siso，形状 [T, 1, 128]。', 4, 3),
+    node('kquant', 'op', 'npu_dynamic_quant', '[T, 128]', IDX, 'AscendSFAIndexer._quantize_li_tensor', 'K 侧 RoPE 之后。Hadamard 是 MatMulV3，[T, 128] × [128, 128]，再 DynamicQuantV2。和 Q 侧是同一个核。', 4, 4),
     node('qli', 'tensor', 'q_li', '[T, 32, 128]', IDX, 'AscendSFAIndexer.forward', 'RoPE 之后的 indexer Q。index_n_heads = 32，index_head_dim = 128。直接送进 npu_lightning_indexer。', 3, 6),
     node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 和 RoPE 之后的 indexer K。', 4, 4),
-    node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache。', 4, 5),
-    node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。吃 q_li、k cache 和 indexer weights。', 3, 7),
-    node('topk', 'tensor', 'topk_indices', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写进 topk_indices_buffer，后面 shared SFA 层直接复用。', 3, 8),
-    node('sfa', 'op', 'npu_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', '与 SFA 层同一个 sparse flash，topk 从旁边的 Indexer 汇入。', 0, 4),
+    node('kcache', 'cache', 'kv cache', '[blocks, block, 1, 128]', IDX, 'AscendSFAIndexer.write_cache', 'ScatterPaCache 按 slot 写入 Indexer 的 k_cache。A5 写入 [T, 1, 128]，页形状 [blocks, block, 1, 128]。', 4, 5),
+    node('li', 'op', 'npu_quant_lightning_indexer', '[T, 1, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'A5 是 torch_npu.npu_quant_lightning_indexer。输入 q [T, 32, 128]、k 页 [blocks, block, 1, 128]，输出 [T, 1, 2048]。', 3, 7),
+    node('topk', 'tensor', 'topk_indices', '[T, 1, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写进 topk_indices_buffer，后面 shared SFA 层直接复用。A5 读到的是 [T, 1, 2048]。', 3, 8),
+    node('sfa', 'op', 'npu_kv_quant_sparse_flash_attention', '[T, local_heads, kv_lora_rank]', DEV, 'DeviceOperator.execute_sparse_flash_attention_process', '与 SFA 层同一个 KvQuantSparseFlashAttention，topk 从旁边的 Indexer 汇入。', 0, 4),
     node('ao', 'tensor', 'attn_out', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._execute_sparse_flash_attention_process', '', 0, 5),
     node('wo', 'weight', 'W_UV', '[kv_lora_rank → v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 1, 5),
-    node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 6),
+    node('vup', 'op', 'npu_transpose_batchmatmul', '[T, local_heads, v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', 'A5 核是 TransposeBatchMatMul，输出 [T, local_heads, v_head_dim]，再 reshape 成 [T, local_heads × v_head_dim]。', 0, 6),
     node('vu', 'tensor', 'v', '[T, local_heads × v_head_dim]', SFA, 'AscendSparseFlashAttention._v_up_proj', '', 0, 7),
     node('ow', 'weight', 'o_proj', '[local_heads × v_head_dim → hidden]', W8S, 'AscendW8A8LinearMethod.apply', '输出投影的 Linear 权重。', 1, 9),
-    node('oq', 'op', 'npu_quantize', '[T, local_heads × v_head_dim]', W8S, 'torch.ops.vllm.quantize', 'o_proj 的激活量化。这份样本是 W8A8 static 的 npu_quantize。', 0, 8),
+    node('oq', 'op', 'npu_dynamic_mx_quant', '[T, local_heads × v_head_dim]', W8, 'torch_npu.npu_dynamic_mx_quant', 'o_proj 的激活量化。A5 是 DynamicMxQuant，量化后的矩阵乘是 QuantBatchMatmulV3。o_proj 这份样本走 QuantMatmulV5，输入 [T, 16384]，输出 [T, hidden]。', 0, 8),
     node('o', 'op', 'npu_quant_matmul', '[T, hidden]', W8S, 'AscendW8A8LinearMethod.apply', '_finalize_o_proj 里是 self.o_proj(attn_output)。先 npu_quantize，再这一次 npu_quant_matmul。', 0, 9),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 10)
   ];
@@ -108,8 +110,8 @@
     ['h', 'prolog'], ['w_mla', 'prolog'],
     ['prolog', 'ql'], ['prolog', 'qpe'], ['prolog', 'kv'], ['prolog', 'qc'],
     ['ql', 'qtr'], ['qtr', 'sfa'],
-    ['qc', 'qquant'], ['qquant', 'qmm'], ['wqb', 'qmm'], ['qmm', 'qrope'], ['qrope', 'qli'],
-    ['wk', 'wkk'], ['wkk', 'knorm'], ['knw', 'knorm'], ['knorm', 'krope'], ['krope', 'kli'],
+    ['qc', 'qmm'], ['wqb', 'qmm'], ['qmm', 'qrope'], ['qrope', 'qquant'], ['qquant', 'qli'],
+    ['wk', 'wkk'], ['wkk', 'knorm'], ['knw', 'knorm'], ['knorm', 'krope'], ['krope', 'kquant'], ['kquant', 'kli'],
     ['wk', 'wkw'], ['wkw', 'li'],
     ['qli', 'li'], ['kli', 'kcache'], ['kcache', 'li'], ['li', 'topk'],
     ['qpe', 'sfa'], ['kv', 'sfa'], ['topk', 'sfa'],
@@ -119,35 +121,36 @@
   var liNodes = [
     node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'query_norm 打开时才有。只供给外挂 Indexer，不进 sparse flash。', 0, 0),
     node('wk', 'weight', 'wk_weights_proj', '[hidden → 128 + 32]', IDX, 'AscendSFAIndexer.forward_k', '一次 GEMM 投出 k_li（128）和 indexer weights（32）。量化关掉，走 F.linear。', 1, 0),
-    node('wkk', 'op', 'F.linear', '[T, 128 + 32]', LIN, 'torch.ops.vllm.unquantized_gemm', 'forward_k 里的 wk_weights_proj(hidden)。unquantized_gemm 就是 F.linear。k_li 取前 128 维，送进 k_norm。', 1, 1),
+    node('wkk', 'op', 'F.linear', '[T, 160]', LIN, 'torch.ops.vllm.unquantized_gemm', 'forward_k 里的 wk_weights_proj(hidden)。A5 是 MatMulV3，[T, hidden] → [T, 160]。同名的另一路是 Hadamard。', 1, 1),
     node('knw', 'weight', 'k_norm', '[128 → 128]', IDX, 'AscendSFAIndexer.forward_k', 'Indexer K 的 LayerNorm gamma。', 2, 2),
-    node('knorm', 'op', 'F.layer_norm', '[T, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_li = self.k_norm(k_li)。在 K 侧 RoPE 之前。', 1, 2),
-    node('krope', 'op', 'rope_forward_triton_siso', '[T, 1, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward_k 里对 k_li 做 RoPE，在写入 Indexer cache 之前。和 q 侧是同一次调用。', 1, 3),
-    node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_norm 和 RoPE 之后的 indexer K。', 1, 4),
-    node('kcache', 'cache', 'kv cache', 'k_li', IDX, 'AscendSFAIndexer.write_cache', 'DeviceOperator.scatter_cache 按 slot 写入 Indexer 自己的 k_cache。npu_lightning_indexer 读的是这份 cache，不是刚算出的 k_li。', 1, 5),
-    node('wkw', 'op', 'F.linear', '[T, 32]', LIN, 'torch.ops.vllm.unquantized_gemm', 'hidden_states 和 k_hidden_states 不是同一张量时，forward 再调用一次 wk_weights_proj，只取 indexer weights。这份样本里它在 wq_b 前面。', 2, 5),
-    node('wqb', 'weight', 'wq_b', '[q_lora → 32 × 128]', IDX, 'AscendSFAIndexer.forward', '把 q_c 投成 q_li。量化开启。', 0, 1),
-    node('qquant', 'op', 'npu_quantize', '[T, q_lora_rank]', W8S, 'torch.ops.vllm.quantize', 'wq_b 的激活量化。这份样本是 W8A8 static 的 npu_quantize。', 0, 2),
-    node('qmm', 'op', 'npu_quant_matmul', '[T, 32 × 128]', W8S, 'torch_npu.npu_quant_matmul', 'wq_b(q_c) 的矩阵乘。q_c 已经带 scale 时，indexer 直接调这一次。', 0, 3),
-    node('qrope', 'op', 'rope_forward_triton_siso', '[T, 32, 128]', IDX, 'rope_forward_triton_siso', 'AscendSFAIndexer.forward 里对 q_li 做 RoPE。有 Triton 时走这个函数，没有时改走 npu_rotary_mul。这不是主注意力的 npu_interleave_rope。', 0, 4),
-    node('qli', 'tensor', 'q_li', '[T, 32, 128]', IDX, 'AscendSFAIndexer.forward', 'RoPE 之后的 indexer Q。index_n_heads = 32，index_head_dim = 128。直接送进 npu_lightning_indexer。', 0, 5),
-    node('li', 'op', 'npu_lightning_indexer', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'torch_npu.npu_lightning_indexer，一次调用。sparse_count = 2048，sparse_mode = 3。吃 q_li、k cache 和 indexer weights。', 0, 6),
-    node('topk', 'tensor', 'topk_indices', '[T, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写入 topk_indices_buffer，从侧面送进 sparse flash。同组里不跑 LI 的层直接复用这份 top-k。', 0, 7)
+    node('knorm', 'op', 'F.layer_norm', '[T, 128]', IDX, 'AscendSFAIndexer.forward_k', 'k_li = self.k_norm(k_li)。A5 核是 LayerNormV4，输入 [T, 128]。', 1, 2),
+    node('krope', 'op', 'rope_forward_triton_siso', '[T, 1, 128]', IDX, 'rope_forward_triton_siso', 'K 侧 RoPE。A5 核是 _triton_rope_siso。', 1, 3),
+    node('kquant', 'op', 'npu_dynamic_quant', '[T, 128]', IDX, 'AscendSFAIndexer._quantize_li_tensor', 'K 侧 RoPE 之后的 DynamicQuantV2。Hadamard 是同名 MatMulV3。', 1, 4),
+    node('kli', 'tensor', 'k_li', '[T, 1, 128]', IDX, 'AscendSFAIndexer.forward_k', '量化之后的 indexer K。', 1, 5),
+    node('kcache', 'cache', 'kv cache', '[blocks, block, 1, 128]', IDX, 'AscendSFAIndexer.write_cache', 'ScatterPaCache 写入 Indexer k_cache。A5 页形状 [blocks, block, 1, 128]。', 1, 6),
+    node('wkw', 'op', 'F.linear', '[T, 32]', LIN, 'torch.ops.vllm.unquantized_gemm', 'hidden_states 和 k_hidden_states 不是同一张量时再跑一次 wk_weights_proj，只取 indexer weights。A5 同样是 MatMulV3。', 2, 5),
+    node('wqb', 'weight', 'wq_b', '[q_lora → 32 × 128]', IDX, 'AscendSFAIndexer.forward', '把 q_c 投成 q_li。', 0, 1),
+    node('qmm', 'op', 'npu_quant_matmul', '[T, 32 × 128]', W8, 'torch_npu.npu_quant_matmul', 'wq_b(q_c)。q_c 已带 MX scale，直接 QuantBatchMatmulV3。', 0, 2),
+    node('qrope', 'op', 'rope_forward_triton_siso', '[T, 32, 128]', IDX, 'rope_forward_triton_siso', 'Q 侧 RoPE。A5 核是 _triton_rope_siso，形状 [T, 32, 128]。', 0, 3),
+    node('qquant', 'op', 'npu_dynamic_quant', '[T × 32, 128]', IDX, 'AscendSFAIndexer._quantize_li_tensor', 'RoPE 之后的 DynamicQuantV2。量化前 Hadamard 把 Q 展成 [T × 32, 128]。', 0, 4),
+    node('qli', 'tensor', 'q_li', '[T, 32, 128]', IDX, 'AscendSFAIndexer.forward', '量化后再 view 回 [T, 32, 128]，送进 QuantLightningIndexer。', 0, 5),
+    node('li', 'op', 'npu_quant_lightning_indexer', '[T, 1, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', 'A5 是 npu_quant_lightning_indexer，输出 [T, 1, 2048]。', 0, 6),
+    node('topk', 'tensor', 'topk_indices', '[T, 1, 2048]', DEV, 'DeviceOperator.indexer_select_post_process', '写入 topk_indices_buffer。A5 形状是 [T, 1, 2048]。', 0, 7)
   ];
   var liEdges = [
-    ['qc', 'qquant'], ['qquant', 'qmm'], ['wqb', 'qmm'], ['qmm', 'qrope'], ['qrope', 'qli'],
-    ['wk', 'wkk'], ['wkk', 'knorm'], ['knw', 'knorm'], ['knorm', 'krope'], ['krope', 'kli'],
+    ['qc', 'qmm'], ['wqb', 'qmm'], ['qmm', 'qrope'], ['qrope', 'qquant'], ['qquant', 'qli'],
+    ['wk', 'wkk'], ['wkk', 'knorm'], ['knw', 'knorm'], ['knorm', 'krope'], ['krope', 'kquant'], ['kquant', 'kli'],
     ['wk', 'wkw'], ['wkw', 'li'],
     ['qli', 'li'], ['kli', 'kcache'], ['kcache', 'li'], ['li', 'topk']
   ];
 
   var ffnNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '前 3 层后半，W8A8 dynamic。', 0, 0),
-    node('gudq', 'op', 'npu_dynamic_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_quant', 'gate_up_proj 之前的激活量化。', 0, 1),
-    node('wgu', 'weight', 'gate_up_proj', '[hidden → 2 × intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', 'int8 权重，加载后转置。', 1, 2),
-    node('gu', 'op', 'npu_quant_matmul', '[T, 2 × intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', '吃上面的 npu_dynamic_quant。', 0, 2),
-    node('swiglu', 'op', 'npu_swiglu', '[T, intermediate]', ACT, 'AscendSiluAndMul.forward', 'torch_npu.npu_swiglu。', 0, 3),
-    node('downdq', 'op', 'npu_dynamic_quant', '[T, intermediate]', W8, 'torch_npu.npu_dynamic_quant', 'down_proj 之前的激活量化。', 0, 4),
+    node('gudq', 'op', 'npu_dynamic_mx_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_mx_quant', 'gate_up_proj 之前的激活量化。A5 核是 DynamicMxQuant。', 0, 1),
+    node('wgu', 'weight', 'gate_up_proj', '[hidden → 3072]', W8, 'AscendW8A8DynamicLinearMethod.apply', '配置 intermediate_size = 12288。A5 这张卡上 gate_up 是 3072。', 1, 2),
+    node('gu', 'op', 'npu_quant_matmul', '[T, 3072]', W8, 'AscendW8A8DynamicLinearMethod.apply', 'QuantBatchMatmulV3。输出 [T, 3072]。', 0, 2),
+    node('swiglu', 'op', 'npu_swiglu', '[T, 1536]', ACT, 'AscendSiluAndMul.forward', 'A5 核是 SwiGlu。这张卡上 [T, 3072] → [T, 1536]。前 3 层才有单独的 SwiGlu。', 0, 3),
+    node('downdq', 'op', 'npu_dynamic_mx_quant', '[T, 1536]', W8, 'torch_npu.npu_dynamic_mx_quant', 'down_proj 之前。A5 核是 DynamicMxQuant。', 0, 4),
     node('wd', 'weight', 'down_proj', '[intermediate → hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '', 1, 5),
     node('down', 'op', 'npu_quant_matmul', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '吃上面的 npu_dynamic_quant。', 0, 5),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '这一层的第一个返回值，MLP 的输出。还没和 residual 相加。', 0, 6),
@@ -160,26 +163,26 @@
   var moeNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', ROUTER, 'AscendFusedMoERouter._compute_routing', '第 4 层起的后半段。', 0, 0),
     node('wg', 'weight', 'gate.weight', '[hidden → num_experts]', ROUTER, 'AscendFusedMoE._apply_router_linear', '有 weight_fp32 时给 F.linear 用。', 1, 0),
-    node('glinear', 'op', 'F.linear', '[T, num_experts]', MOE, 'AscendFusedMoE._apply_router_linear', 'gate(hidden_states)。有 weight_fp32 时是 F.linear(router_input, gate.weight_fp32)。输出是 router logits，送给 moe_gating_top_k。', 0, 1),
-    node('topk', 'op', 'moe_gating_top_k', 'topk_ids, topk_weights', DEV, 'torch.ops._C_ascend.moe_gating_top_k', 'A2/A3 走这个算子。A5 的同名入口是 torch_npu.npu_moe_gating_top_k。', 0, 2),
+    node('glinear', 'op', 'F.linear', '[T, num_experts]', MOE, 'AscendFusedMoE._apply_router_linear', 'gate(hidden_states)。A5 是 MatMulV3，[T, hidden] × [256, hidden] → [T, 256]。同名的另一路 MatMulV3 是 Indexer 的 F.linear。', 0, 1),
+    node('topk', 'op', 'moe_gating_top_k', '[T, top_k]; [T, top_k]; [T, num_experts]', DEV, 'torch_npu.npu_moe_gating_top_k', 'A5 核是 MoeGatingTopK。输入 [T, 256]，输出 topk_weights、topk_ids 和一份 [T, 256]。top_k = 8。', 0, 2),
     node('ids', 'tensor', 'topk_ids', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中的专家号。送进 dispatch_ffn_combine：dispatch 按它派发，combine 也按它把专家输出收回 token 序。', 0, 3),
     node('wts', 'tensor', 'topk_weights', '[T, top_k]', ROUTER, 'AscendFusedMoERouter._compute_routing', '选中专家的权重。送进 dispatch_ffn_combine，combine 时按它把专家输出加回 token。', 1, 3),
     node('w1', 'weight', 'expert w1', '[hidden → 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', 'w13_weight，含 scale。', 1, 3),
-    node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '按 topk 派到专家后的第一段 GEMM。', 0, 3),
-    node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm1', '', 0, 4),
-    node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', 'torch_npu.npu_swiglu。', 0, 5),
+    node('gmm1', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'A5 一次核做完第一段 GEMM、SwiGLU 和量化。输出 [n, 2048] 和 scale [n, 32, 2]。没有单独的 routed SwiGlu。', 0, 3),
+    node('up', 'tensor', 'gate_up', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', '融合核的激活输出，宽度是 moe_intermediate。', 0, 4),
+    node('swiglu', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'A5 routed 专家的 SwiGLU 收在上面的 GroupedMatmulSwigluQuantV2 里。单独的 SwiGlu 只出现在前 3 层稠密 FFN。', 0, 5),
     node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', MMLP, 'apply_moe_mlp', '', 0, 6),
     node('w2', 'weight', 'expert w2', '[moe_intermediate → hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 1, 7),
-    node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'AscendUnquantizedFusedMoEMethod.apply_gmm2', '', 0, 7),
-    node('fuse', 'fusion', 'dispatch_ffn_combine', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '一次调用里做完 dispatch、gmm1、npu_swiglu、gmm2、combine。use_mega_moe 时改走 mega_moe。点开查看内部。', 0, 8),
-    node('shq', 'op', 'npu_dynamic_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_quant', '共享专家 gate_up_proj 之前。LINEAR_WRAPPER 路径，吃本层 hidden_states。', 0, 9),
-    node('shw', 'weight', 'shared gate_up_proj', '[hidden → 2 × moe_intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家的 gate_up 权重。', 1, 10),
-    node('shgu', 'op', 'npu_quant_matmul', '[T, 2 × moe_intermediate]', W8, 'AscendW8A8DynamicLinearMethod.apply', 'SharedFusedMoE.part1 里的 self.layer.gate_up_proj。', 0, 10),
-    node('shsw', 'op', 'npu_swiglu', '[T, moe_intermediate]', ACT, 'AscendSiluAndMul.forward', '共享专家的激活，apply_activation。', 0, 11),
-    node('shd', 'op', 'npu_dynamic_quant', '[T, moe_intermediate]', W8, 'torch_npu.npu_dynamic_quant', '共享专家 down_proj 之前。', 0, 12),
+    node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', 'A5 核是 GroupedMatmul。[n, 2048] → [n, hidden]。', 0, 7),
+    node('fuse', 'fusion', 'moe_init_routing', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', 'A5 没有 DispatchFFNCombine。展开是 MoeInitRoutingV2，接着 MoeInitRoutingV3 吃 MX scale，专家计算在外面的 GroupedMatmulSwigluQuantV2 和 GroupedMatmul，收回是 MoeFinalizeRoutingV2。', 0, 8),
+    node('shq', 'op', 'npu_dynamic_mx_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_mx_quant', '共享专家 gate_up_proj 之前。A5 核是 DynamicMxQuant。', 0, 9),
+    node('shw', 'weight', 'shared gate_up_proj', '[hidden → 512]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家 gate_up。A5 这张卡上是 512，SwigluGroupQuant 之后是 256。', 1, 10),
+    node('shgu', 'op', 'npu_quant_matmul', '[T, 512]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家 gate_up。QuantBatchMatmulV3，输出 [T, 512]。', 0, 10),
+    node('shsw', 'op', 'npu_swiglu_group_quant', '[T, 256]', ACT, 'torch.ops._C_ascend.npu_swiglu_group_quant', 'A5 核是 SwigluGroupQuant。[T, 512] → [T, 256]，另给 scale。', 0, 11),
+    node('shd', 'op', 'npu_dynamic_mx_quant', '[T, 256]', W8, 'torch_npu.npu_dynamic_mx_quant', '共享专家 down_proj 之前。激活已经由 SwigluGroupQuant 量化时，这一步和它是同一段。', 0, 12),
     node('shw2', 'weight', 'shared down_proj', '[moe_intermediate → hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', '共享专家的 down 权重。', 1, 13),
     node('shdn', 'op', 'npu_quant_matmul', '[T, hidden]', W8, 'AscendW8A8DynamicLinearMethod.apply', 'SharedFusedMoE.part2 里的 self.layer.down_proj。', 0, 13),
-    node('sadd', 'op', 'torch._foreach_add', '[T, hidden]', MOE, 'AscendFusedMoE.forward', '共享专家输出和 routed 输出相加。', 0, 14),
+    node('sadd', 'op', 'torch._foreach_add', '[T, hidden]', MOE, 'AscendFusedMoE.forward', '共享专家输出和 routed 输出相加。A5 核是 ForeachAddList，两边都是 [T, hidden]。', 0, 14),
     node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '这一层的第一个返回值，MLP 的输出。还没和 residual 相加。', 0, 15),
     node('res', 'tensor', 'residual', '[T, hidden]', PATCH, '_patched_forward', '第 1 层进来时 residual 是空的，把 Embedding 的 hidden_states 抄成第一份。之后每一层收到的都是上一层交回来的这份和。本层 MLP 还没加进去。', 1, 15)
   ];
@@ -196,25 +199,25 @@
   var prologInner = {
     nodes: [
       node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'npu_mla_prolog_v3', '', 1, 0),
-      node('qkvq', 'op', 'npu_quantize', '[T, hidden]', W8S, 'torch.ops.vllm.quantize', 'native 路径 fused_qkv_a_proj 的激活量化。这份样本是 W8A8 static。', 1, 1),
+      node('qkvq', 'op', 'npu_dynamic_mx_quant', '[T, hidden]', W8, 'torch_npu.npu_dynamic_mx_quant', 'fused_qkv_a_proj 的激活量化。A5 核是 DynamicMxQuant。', 1, 1),
       node('wqkv', 'weight', 'fused_qkv_a_proj', '[hidden → q_lora_rank + kv_lora_rank + qk_rope_head_dim]', SFA, 'AscendW8A8LinearMethod.apply', '一次 Linear。融合权重准备时才切成 weight_dq 和 weight_dkv_kr。', 0, 2),
-      node('qkv', 'op', 'npu_quant_matmul', '[T, q_lora_rank + kv_lora_rank + qk_rope_head_dim]', SFA, 'torch_npu.npu_quant_matmul', 'native 是这一次矩阵乘。拆成 q_lora 和 kv 的是 Slice，不单列。', 1, 2),
+      node('qkv', 'op', 'npu_quant_matmul', '[T, 2624]', SFA, 'torch_npu.npu_quant_matmul', 'QuantBatchMatmulV3。[T, hidden] → [T, 2624]，2624 = 2048 + 512 + 64。拆开的 Slice 不单列。', 1, 2),
       node('qlora', 'tensor', 'q_lora', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', '从上面一次输出里 Slice 出来的 q 段。', 1, 3),
       node('kvpack', 'tensor', 'kv_lora, k_rope', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '从上面一次输出里 Slice 出来的 kv 段。', 2, 3),
       node('qrms', 'op', 'npu_rms_norm', '[T, q_lora_rank]', LN, 'torch_npu.npu_rms_norm', INSIDE + 'gamma 是 rmsnorm_gamma_cq，模块名 q_a_layernorm。', 1, 4),
-      node('kvcache', 'op', 'npu_kv_rmsnorm_rope_cache', '[T, kv_lora_rank + qk_rope_head_dim]', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', INSIDE + '未融合路径是 exec_kv 这一次调用：nope 段 rmsnorm、k 的 RoPE，然后按 slot 写入下面的 kv cache。cache_mode = PA。', 2, 4),
-      node('cat', 'op', 'torch.cat', '[T, 704]', SFACP, 'AscendSFADSACPImpl._prepare_kv_for_parallel', 'exec_kv 之后、q_proj 的量化矩阵乘之前。DSA-CP 把 KV 拼起来再 all_gather。这份样本的输入是 k_pe [T, 64]、k_nope [T, 512]、indexer K [T, 128]。当前源码注释写 k_li 已改由 indexer 自己 gather，这次 torch.cat 只拼 k_pe 和 k_nope。', 3, 5),
+      node('kvcache', 'op', 'npu_rms_norm', '[T, 1, 1, kv_lora_rank]', LN, 'torch_npu.npu_rms_norm', 'A5 C8 不走 npu_kv_rmsnorm_rope_cache。k_nope 是 RmsNorm，形状 [T, 1, 1, 512]。接着 DynamicBlockQuant 仍是 [T, 1, 512]，scale 是 [T, 1, 4]。k_pe 走 RotaryPositionEmbedding。', 2, 4),
+      node('cat', 'op', 'torch.cat', '[T, 656]', SFA, 'AscendSparseFlashAttention._store_parallel_kv', 'k_nope [T, 512]、k_pe [T, 128]、scale [T, 16] 拼成 [T, 656]，再交给 ScatterPaCache。', 3, 5),
       node('qc', 'tensor', 'q_c', '[T, q_lora_rank]', SFA, 'npu_mla_prolog_v3', 'query_norm 打开时分给 Lightning Indexer。', 1, 5),
       node('kstore', 'cache', 'kv cache', 'k_nope, k_pe', SFA, 'torch_npu.npu_kv_rmsnorm_rope_cache', '写入分页 KV cache。k_nope 进 kv_cache[0]，k_pe 进 kv_cache[1]。sparse flash 按 topk 从这里读。', 2, 6),
-      node('rcache', 'op', 'reshape_and_cache', '[T, 1, kv_lora], [T, 1, qk_rope]', SFACP, 'AscendSFADSACPImpl._store_parallel_kv', 'DeviceOperator.reshape_and_cache。all_gather 回来的 k_nope、k_pe 写入主 KV cache。在 rope_single 之后、Indexer 的 scatter_cache 之前。', 3, 6),
+      node('rcache', 'op', 'scatter_cache', '[T, 1, 656]', SFA, 'DeviceOperator.scatter_cache', 'A5 核是 ScatterPaCache。打包后的 [T, 1, 656] 写入主 KV 页 [blocks, block, 1, 656]。', 3, 6),
       node('wuq', 'weight', 'weight_uq_qr', '[q_lora_rank → local_heads × qk_head_dim]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'q_proj 的权重，NZ。乘完再拆成 q_nope 和 q_rope。', 0, 7),
-      node('uq', 'op', 'npu_quantize', '[T, q_lora_rank]', W8S, 'torch.ops.vllm.quantize', 'q_proj 的激活量化。这份样本是 W8A8 static。', 1, 7),
-      node('qup', 'op', 'npu_quant_matmul', '[T, local_heads, qk_head_dim]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + '吃 weight_uq_qr。', 1, 8),
+      node('uq', 'op', 'npu_dynamic_mx_quant', '[T, q_lora_rank]', W8, 'torch_npu.npu_dynamic_mx_quant', 'q_proj 的激活量化。A5 是 DynamicMxQuant，[T, 2048] 配 scale [T, 32, 2]。', 1, 7),
+      node('qup', 'op', 'npu_quant_matmul', '[T, 16384]', SFA, 'torch_npu.npu_quant_matmul', INSIDE + 'QuantBatchMatmulV3。[T, 2048] → [T, 16384]，16384 = 64 × 256。再切成 q_nope 192 和 q_rope 64。', 1, 8),
       node('qnope', 'tensor', 'q_nope', '[T, local_heads, qk_nope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 0, 9),
       node('wuk', 'weight', 'weight_uk', '[qk_nope_head_dim → kv_lora_rank]', SFA, 'AscendSparseFlashAttention._process_weights_for_fused_prolog_v3', 'W_UK_T。把 q_nope 从 qk_nope_head_dim 投到 kv_lora_rank。', 1, 9),
       node('qrope', 'tensor', 'q_rope', '[T, local_heads, qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 2, 9),
-      node('uk', 'op', 'npu_transpose_batchmatmul', '[T, local_heads, kv_lora_rank]', SFA, 'torch_npu.npu_transpose_batchmatmul', INSIDE + '吃 weight_uk。bmm 回退前的 AsStrided 是形状变换，不单列。', 0, 10),
-      node('qroper', 'op', 'npu_interleave_rope', '[T, local_heads, qk_rope_head_dim]', SFA, 'torch_npu.npu_interleave_rope', INSIDE + '未融合路径是 rope_single。', 2, 10),
+      node('uk', 'op', 'npu_transpose_batchmatmul', '[T, local_heads, kv_lora_rank]', SFA, 'torch_npu.npu_transpose_batchmatmul', 'A5 和 V 升维是同一个 TransposeBatchMatMul。[T, local_heads, 192] × [local_heads, 192, 512] → [T, local_heads, 512]。', 0, 10),
+      node('qroper', 'op', 'npu_interleave_rope', '[T, local_heads, 1, qk_rope_head_dim]', SFA, 'torch_npu.npu_interleave_rope', '代码是 npu_interleave_rope。A5 核是 RotaryPositionEmbedding，Q 是 [T, 64, 1, 64]，K 是 [T, 1, 1, 64]。', 2, 10),
       node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'npu_mla_prolog_v3', '', 0, 11),
       node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'npu_mla_prolog_v3', '', 2, 11)
     ],
@@ -231,14 +234,14 @@
     nodes: [
       node('h', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 0),
       node('ids', 'tensor', 'topk_ids', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。dispatch 和 combine 都吃它，未融合时参数名是 expert_ids。', 1, 0),
-      node('disp', 'op', 'npu_moe_distribute_dispatch_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_dispatch_v2', INSIDE + '按 topk_ids 把 token 派到专家。', 0, 1),
-      node('gmm1', 'op', 'npu_grouped_matmul', '[n, 2 × moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight1，含 scale1、bias1。', 0, 2),
-      node('up', 'tensor', 'gate_up', '[n, 2 × moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 3),
-      node('swiglu', 'op', 'npu_swiglu', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_swiglu', INSIDE + 'swiglu_limit 来自 moe config。', 0, 4),
-      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', COMM, 'dispatch_ffn_combine', '', 0, 5),
-      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', INSIDE + '权重 weight2，含 scale2、bias2。', 0, 6),
-      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。未融合时 combine 的参数名是 expert_scales。', 1, 7),
-      node('comb', 'op', 'npu_moe_distribute_combine_v2', '[T, hidden]', DISP, 'torch_npu.npu_moe_distribute_combine_v2', INSIDE + '按 topk_ids 收回 token 序，再按 topk_weights 加权。', 0, 7),
+      node('disp', 'op', 'npu_moe_init_routing', '[T × top_k, hidden]', DISP, 'torch_npu.npu_moe_init_routing_v2', 'A5 是 MoeInitRoutingV2。[T, hidden] 和 [T, 8] 展开成 [T × top_k, hidden]。接着 MoeInitRoutingV3 吃 MX scale [n, 96, 2]。', 0, 1),
+      node('gmm1', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', EXP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'GroupedMatmulSwigluQuantV2。输出 [n, 2048] 和 scale [n, 32, 2]。', 0, 2),
+      node('up', 'tensor', 'gate_up', '[n, moe_intermediate]', COMM, 'npu_grouped_matmul_swiglu_quant_v2', '', 0, 3),
+      node('swiglu', 'op', 'npu_grouped_matmul_swiglu_quant', '[n, moe_intermediate]', MMLP, 'torch_npu.npu_grouped_matmul_swiglu_quant_v2', 'SwiGLU 在 GroupedMatmulSwigluQuantV2 里面，不再单发 SwiGlu。', 0, 4),
+      node('act', 'tensor', 'expert_act', '[n, moe_intermediate]', COMM, 'npu_grouped_matmul_swiglu_quant_v2', '', 0, 5),
+      node('gmm2', 'op', 'npu_grouped_matmul', '[n, hidden]', EXP, 'torch_npu.npu_grouped_matmul', 'GroupedMatmul。[n, 2048] → [n, hidden]。', 0, 6),
+      node('wts', 'tensor', 'topk_weights', '[T, top_k]', COMM, 'MoECommMethod.fused_experts', '和外层是同一张。combine 按它加权。', 1, 7),
+      node('comb', 'op', 'npu_moe_token_unpermute', '[T, hidden]', DISP, 'torch_npu.npu_moe_token_unpermute', 'A5 核是 MoeFinalizeRoutingV2。展开后的 [T × top_k, hidden] 收回 [T, hidden]。', 0, 7),
       node('out', 'tensor', 'hidden_states', '[T, hidden]', COMM, 'MoECommMethod.fused_experts', '', 0, 8)
     ],
     edges: [
@@ -255,69 +258,116 @@
   attachInner(dsaNodes, 'prolog', prologInner);
   attachInner(moeNodes, 'fuse', moeInner);
 
-  // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
+  // profile 是 kernel_details 的 Name，一律写成数组。只有一个核名时数组里也只放这一项。
   // 卡片 name 仍是代码里的算子名。这份样本没有单独核的算子不填。
-  var PROF_QMM = 'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3';
+  var PROF_QMM = [
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
+    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
+  ];
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3',
+    'aclnnMm_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_MM_GATE = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMm_MatMulV3Common_MatMulV3',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_LN = [
+    'aclnnLayerNormWithImplMode_LayerNormV3WithImplMode_LayerNormV3',
+    'aclnnLayerNormWithImplMode_LayerNormV4_LayerNormV4'
+  ];
+  var PROF_QUANT = [
+    'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2',
+    'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant',
+    'aclnnDynamicQuantV2_DynamicQuantV2_DynamicQuantV2',
+    'DynamicMxQuant'
+  ];
+  var PROF_TBMM = [
+    'batch_matmul_transpose',
+    'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2',
+    'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'
+  ];
+  var PROF_ROPE = [
+    'InterleaveRope',
+    'aclnnRotaryPositionEmbedding_RotaryPositionEmbedding_RotaryPositionEmbedding'
+  ];
+  var PROF_SFA = ['SparseFlashAttention', 'KvQuantSparseFlashAttention'];
+  var PROF_LI = ['LightningIndexer', 'QuantLightningIndexer'];
+  var PROF_SCATTER = [
+    'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate',
+    'ReshapeAndCacheNdKernel',
+    'ScatterPaCache'
+  ];
+  var PROF_GMM1 = ['aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2'];
+  var PROF_GMM2 = ['aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul'];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
-  setProfile(sfaNodes, 'sfa', 'SparseFlashAttention');
-  setProfile(sfaNodes, 'vup', 'batch_matmul_transpose');
+  setProfile(sfaNodes, 'sfa', PROF_SFA);
+  setProfile(sfaNodes, 'vup', PROF_TBMM);
   setProfile(sfaNodes, 'o', PROF_QMM);
-  setProfile(dsaNodes, 'li', 'LightningIndexer');
-  setProfile(dsaNodes, 'sfa', 'SparseFlashAttention');
-  setProfile(dsaNodes, 'vup', 'batch_matmul_transpose');
+  setProfile(dsaNodes, 'li', PROF_LI);
+  setProfile(dsaNodes, 'sfa', PROF_SFA);
+  setProfile(dsaNodes, 'vup', PROF_TBMM);
   setProfile(dsaNodes, 'o', PROF_QMM);
-  setProfile(dsaNodes, 'kcache', 'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate');
-  setProfile(liNodes, 'li', 'LightningIndexer');
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_LN = 'aclnnLayerNormWithImplMode_LayerNormV3WithImplMode_LayerNormV3';
-  var PROF_AQ = 'aclnnAscendQuantV3_AscendQuantV2Aicore_AscendQuantV2';
-  var PROF_DQ = 'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant';
-  setProfile(sfaNodes, 'oq', PROF_AQ);
-  setProfile(dsaNodes, 'oq', PROF_AQ);
+  setProfile(dsaNodes, 'kcache', PROF_SCATTER);
+  setProfile(liNodes, 'li', PROF_LI);
+  setProfile(sfaNodes, 'oq', PROF_QUANT);
+  setProfile(dsaNodes, 'oq', PROF_QUANT);
   setProfile(liNodes, 'wkk', PROF_MM);
   setProfile(liNodes, 'wkw', PROF_MM);
   setProfile(liNodes, 'knorm', PROF_LN);
-  setProfile(liNodes, 'qquant', PROF_AQ);
+  setProfile(liNodes, 'qquant', PROF_QUANT);
+  setProfile(liNodes, 'kquant', PROF_QUANT);
   setProfile(liNodes, 'qmm', PROF_QMM);
-  setProfile(liNodes, 'qrope', '_triton_rope_siso');
-  setProfile(liNodes, 'krope', '_triton_rope_siso');
-  setProfile(liNodes, 'kcache', 'aclnnScatterNdUpdate_ScatterNdUpdateAiCore_ScatterNdUpdate');
+  setProfile(liNodes, 'qrope', ['_triton_rope_siso']);
+  setProfile(liNodes, 'krope', ['_triton_rope_siso']);
+  setProfile(liNodes, 'kcache', PROF_SCATTER);
   setProfile(dsaNodes, 'wkk', PROF_MM);
   setProfile(dsaNodes, 'wkw', PROF_MM);
   setProfile(dsaNodes, 'knorm', PROF_LN);
-  setProfile(dsaNodes, 'qquant', PROF_AQ);
+  setProfile(dsaNodes, 'qquant', PROF_QUANT);
+  setProfile(dsaNodes, 'kquant', PROF_QUANT);
   setProfile(dsaNodes, 'qmm', PROF_QMM);
-  setProfile(dsaNodes, 'qrope', '_triton_rope_siso');
-  setProfile(dsaNodes, 'krope', '_triton_rope_siso');
-  setProfile(moeNodes, 'glinear', PROF_MM);
-  setProfile(ffnNodes, 'gudq', PROF_DQ);
+  setProfile(dsaNodes, 'qrope', ['_triton_rope_siso']);
+  setProfile(dsaNodes, 'krope', ['_triton_rope_siso']);
+  setProfile(moeNodes, 'glinear', PROF_MM_GATE);
+  setProfile(ffnNodes, 'gudq', PROF_QUANT);
   setProfile(ffnNodes, 'gu', PROF_QMM);
-  setProfile(ffnNodes, 'swiglu', 'SwiGlu');
-  setProfile(ffnNodes, 'downdq', PROF_DQ);
+  setProfile(ffnNodes, 'swiglu', ['SwiGlu']);
+  setProfile(ffnNodes, 'downdq', PROF_QUANT);
   setProfile(ffnNodes, 'down', PROF_QMM);
-  setProfile(moeNodes, 'topk', 'MoeGatingTopK');
-  setProfile(moeNodes, 'fuse', 'DispatchFFNCombine');
-  setProfile(moeNodes, 'shq', PROF_DQ);
+  setProfile(moeNodes, 'topk', ['MoeGatingTopK', 'aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
+  setProfile(moeNodes, 'fuse', ['DispatchFFNCombine']);
+  setProfile(moeNodes, 'gmm1', PROF_GMM1);
+  setProfile(moeNodes, 'gmm2', PROF_GMM2);
+  setProfile(moeNodes, 'shq', PROF_QUANT);
   setProfile(moeNodes, 'shgu', PROF_QMM);
-  setProfile(moeNodes, 'shsw', 'SwiGlu');
-  setProfile(moeNodes, 'shd', PROF_DQ);
+  setProfile(moeNodes, 'shsw', ['SwiGlu', 'SwigluGroupQuant']);
+  setProfile(moeNodes, 'shd', PROF_QUANT);
   setProfile(moeNodes, 'shdn', PROF_QMM);
-  setProfile(moeNodes, 'sadd', 'aclnnAdd_AddAiCore_Add');
-  setProfile(prologInner.nodes, 'qkvq', PROF_AQ);
+  setProfile(moeNodes, 'sadd', ['aclnnAdd_AddAiCore_Add', 'aclnnForeachAddListV2_ForeachAddListV2_ForeachAddList']);
+  setProfile(prologInner.nodes, 'qkvq', PROF_QUANT);
   setProfile(prologInner.nodes, 'qkv', PROF_QMM);
-  setProfile(prologInner.nodes, 'uq', PROF_AQ);
-  setProfile(prologInner.nodes, 'qrms', 'RmsNorm');
-  setProfile(prologInner.nodes, 'kvcache', 'KvRmsNormRopeCache');
+  setProfile(prologInner.nodes, 'uq', PROF_QUANT);
+  setProfile(prologInner.nodes, 'qrms', ['RmsNorm']);
+  setProfile(prologInner.nodes, 'kvcache', ['KvRmsNormRopeCache', 'RmsNorm', 'DynamicBlockQuant']);
   setProfile(prologInner.nodes, 'qup', PROF_QMM);
-  // _q_proj_and_k_up_proj 在 token 维超限时走 torch.bmm。这份样本 W_UK 是 AsStrided 后的 BatchMatMulV2，V 升维才是 batch_matmul_transpose。
-  setProfile(prologInner.nodes, 'uk', 'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2');
-  setProfile(prologInner.nodes, 'qroper', 'InterleaveRope');
-  setProfile(prologInner.nodes, 'cat', 'aclnnCat_ConcatD_ConcatD');
-  setProfile(prologInner.nodes, 'rcache', 'ReshapeAndCacheNdKernel');
-  setProfile(sfaNodes, 'qtr', 'aclnnContiguous_TransposeAiCore_Transpose');
-  setProfile(dsaNodes, 'qtr', 'aclnnContiguous_TransposeAiCore_Transpose');
+  setProfile(prologInner.nodes, 'uk', PROF_TBMM);
+  setProfile(prologInner.nodes, 'qroper', PROF_ROPE);
+  setProfile(prologInner.nodes, 'cat', ['aclnnCat_ConcatD_ConcatD']);
+  setProfile(prologInner.nodes, 'rcache', PROF_SCATTER);
+  setProfile(moeInner.nodes, 'disp', [
+    'aclnnMoeTokenPermute_MoeInitRoutingV2_MoeInitRoutingV2',
+    'aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3'
+  ]);
+  setProfile(moeInner.nodes, 'gmm1', PROF_GMM1);
+  setProfile(moeInner.nodes, 'gmm2', PROF_GMM2);
+  setProfile(moeInner.nodes, 'comb', ['aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2']);
+  setProfile(sfaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
+  setProfile(dsaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
 
   function pushLayers(layers, n, attn, mlp, title) {
     for (var i = 0; i < n; i++) layers.push({ attn: attn, mlp: mlp, title: title });
@@ -344,8 +394,17 @@
       { key: 'qk_nope_head_dim', text: '每个头里不做 RoPE 的那一段，配置值 192。' },
       { key: 'qk_head_dim', text: 'qk_nope_head_dim 加 qk_rope_head_dim，配置值 256。' },
       { key: 'v_head_dim', text: 'V 每个头的宽度，配置值 256。' },
-      { key: 'intermediate', text: '前 3 层稠密 FFN 的中间宽度，intermediate_size = 12288。' },
-      { key: 'moe_intermediate', text: '专家 FFN 的中间宽度，moe_intermediate_size = 2048。' },
+      { key: 'intermediate', text: '前 3 层稠密 FFN 的配置中间宽度，intermediate_size = 12288。' },
+      { key: '3072', text: 'A5 这张卡上稠密 FFN 的 gate_up 宽度。SwiGlu 输入 [T, 3072]，输出 [T, 1536]。' },
+      { key: '1536', text: 'A5 这张卡上稠密 FFN 的 SwiGlu 输出宽度。' },
+      { key: '2624', text: 'fused_qkv_a_proj 的输出宽度：q_lora 2048 + kv_lora 512 + qk_rope 64。' },
+      { key: '16384', text: 'q_proj 的输出宽度，local_heads × qk_head_dim = 64 × 256。o_proj 的输入也是这个宽度。' },
+      { key: '656', text: '主 KV 打包宽度：k_nope 512 + k_pe 128 + scale 16。' },
+      { key: 'blocks', text: '分页 KV 的 page 个数。这份样本读注意力时是 3701。' },
+      { key: 'block', text: '每个 KV page 的 token 数。这份样本是 128。和 index_head_dim 的 128 不是同一个量。' },
+      { key: '160', text: 'Indexer wk 一次 GEMM 的输出宽度，128 维 k_li 再拼 32 维 weights。' },
+      { key: '512', text: '共享专家 gate_up 在这张卡上的宽度。SwigluGroupQuant 把它收成 256。' },
+      { key: 'moe_intermediate', text: '路由专家 FFN 的中间宽度，moe_intermediate_size = 2048。GroupedMatmulSwigluQuantV2 的输出就是这个宽度。' },
       { key: 'top_k', text: '每个 token 选中的专家数，num_experts_per_tok = 8。' },
       { key: 'num_experts', text: '路由专家总数，n_routed_experts = 256。' },
       { key: 'vocab', text: '词表大小，vocab_size = 154880。' },
@@ -409,14 +468,14 @@
       ffn: {
         label: 'FFN',
         title: 'QuantMatmul FFN',
-        summary: '前 3 层的稠密 FFN，W8A8 dynamic 的 npu_quant_matmul。',
+        summary: '前 3 层的稠密 FFN。A5 是 DynamicMxQuant、QuantBatchMatmulV3 和 SwiGlu。',
         nodes: ffnNodes,
         edges: ffnEdges
       },
       moe: {
         label: 'MoE',
-        title: 'GatingTopK + DispatchFFNCombine',
-        summary: 'router 选出专家后，dispatch_ffn_combine 一次做完专家 FFN。',
+        title: 'GatingTopK + GroupedMatmul',
+        summary: 'A5 没有 DispatchFFNCombine。MoeGatingTopK 之后是 MoeInitRouting，专家计算是 GroupedMatmulSwigluQuantV2 和 GroupedMatmul，收回是 MoeFinalizeRoutingV2。',
         nodes: moeNodes,
         edges: moeEdges
       },
@@ -558,7 +617,7 @@
       link('a-h', 'a-wkk', 'down', '', 0, 14);
       link('a-wk', 'a-wkk');
       link('a-wk', 'a-wkw', 'skirt', '', 755, 0);
-      link('a-qc', 'a-qquant');
+      link('a-qc', 'a-qmm', 'down', 'src');
     }
     y += 108;
     add('a-ql', 'tensor', rec(attn, 'ql'), attnKey, 36, y, W, H);
@@ -571,8 +630,6 @@
     link('a-qpe', 'a-sfa', 'down', 'src');
     link('a-kv', 'a-sfa', 'down', 'src');
     if (li) {
-      add('a-qquant', 'op', rec(li, 'qquant'), 'li', xQ, y, wQ, H);
-      link('a-qquant', 'a-qmm', 'skirt', '', 694, 0);
       link('a-wkk', 'a-knorm', 'skirt', '', 812, 16);
       y += 108;
       add('a-wqb', 'weight', rec(li, 'wqb'), 'li', xQ, y, wQ, H);
@@ -587,8 +644,13 @@
       y += 108;
       add('a-qrope', 'op', rec(li, 'qrope'), 'li', xQ, y, wQ, H);
       add('a-krope', 'op', rec(li, 'krope'), 'li', xK, y, wK, H);
-      link('a-qrope', 'a-qli');
-      link('a-krope', 'a-kli');
+      link('a-qrope', 'a-qquant');
+      link('a-krope', 'a-kquant');
+      y += 108;
+      add('a-qquant', 'op', rec(li, 'qquant'), 'li', xQ, y, wQ, H);
+      add('a-kquant', 'op', rec(li, 'kquant'), 'li', xK, y, wK, H);
+      link('a-qquant', 'a-qli');
+      link('a-kquant', 'a-kli');
       y += 108;
       add('a-qli', 'tensor', rec(li, 'qli'), 'li', xQ, y, wQ, H);
       add('a-kli', 'tensor', rec(li, 'kli'), 'li', xK, y, wK, H);
@@ -733,7 +795,7 @@
 
     var liMember = {
       'a-qc': 1, 'a-wk': 1, 'a-wqb': 1, 'a-wkk': 1, 'a-wkw': 1, 'a-knw': 1, 'a-knorm': 1,
-      'a-qquant': 1, 'a-qmm': 1, 'a-qrope': 1, 'a-krope': 1, 'a-qli': 1, 'a-kli': 1,
+      'a-qquant': 1, 'a-kquant': 1, 'a-qmm': 1, 'a-qrope': 1, 'a-krope': 1, 'a-qli': 1, 'a-kli': 1,
       'a-kcache': 1, 'a-li': 1, 'a-topk': 1
     };
     var attnIds = [];
@@ -757,18 +819,20 @@
     return api.scene;
   };
 
-  setProfile(graph.modules.resid.nodes, 'nin', 'RmsNorm\nAddRmsNormBias');
-  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
-  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-  setProfile(graph.modules.embed.nodes, 'lnot', 'aclnnBitwiseNot_LogicalNotAiCore_LogicalNot');
-  setProfile(graph.modules.embed.nodes, 'mfill', 'aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill');
-  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
+  setProfile(graph.modules.resid.nodes, 'nin', ['RmsNorm', 'AddRmsNormBias']);
+  setProfile(graph.modules.resid.nodes, 'npost', ['AddRmsNormBias']);
+  setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+  setProfile(graph.modules.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+  setProfile(graph.modules.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+  setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.embed.nodes, 'lnot', ['aclnnBitwiseNot_LogicalNotAiCore_LogicalNot']);
+  setProfile(graph.modules.embed.nodes, 'mfill', ['aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill']);
+  setProfile(graph.modules.fnorm.nodes, 'nn', ['AddRmsNormBias']);
+  setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
+  setProfile(graph.modules.lmhead.nodes, 'am', ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

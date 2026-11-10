@@ -173,13 +173,19 @@
   // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
   // 卡片 name 仍是代码里的算子名。27B 还没有自己的 profiling，落点迁移自同版本
   // vllm-ascend v0.30.0rc2 的 35B-A3B 数据：两个模型走同一条 vllm_ascend 代码路径，
-  // 核名不带形状，模型间只有 GEMM 变体的差别（大 T 的 GEMM 才换 MatMulV3，
-  // 照 GLM 的做法只标 V2）。FFN 的 SwiGlu 和全注意力的 Mul 是 GLM 样本证实的。
+  // 核名不带形状。大 T 的 GEMM 换 MatMulV3，和 MatMulV2 是同一功能，两个名称都保留，V2 在前。
+  // FFN 的 SwiGlu 和全注意力的 Mul 是 GLM 样本证实的。
   // 等 27B 的 profiling 到位后再核对修订。
-  // 一个节点对应多个设备核时用 \n 分隔（prefill / decode 两条路）。
-  var PROF_MM = 'aclnnMatmul_MatMulCommon_MatMulV2';
-  var PROF_DELTA = 'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRule_ChunkGatedDeltaRule\naclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule';
-  var PROF_SIG = 'aclnnSigmoid_SigmoidAiCore_Sigmoid';
+  // 一个节点对应多个设备核时写成数组（prefill / decode 两条路）。
+  var PROF_MM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnMatmul_MatMulV3Common_MatMulV3'
+  ];
+  var PROF_DELTA = [
+    'aclnnChunkGatedDeltaRule_ChunkGatedDeltaRule_ChunkGatedDeltaRule',
+    'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'
+  ];
+  var PROF_SIG = ['aclnnSigmoid_SigmoidAiCore_Sigmoid'];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
@@ -188,28 +194,28 @@
   setProfile(gdnNodes, 'qkv', PROF_MM);
   setProfile(gdnNodes, 'ba', PROF_MM);
   setProfile(gdnNodes, 'core', PROF_DELTA);
-  setProfile(gdnNodes, 'rms', '_layer_norm_fwd_1pass_kernel_npu');
+  setProfile(gdnNodes, 'rms', ['_layer_norm_fwd_1pass_kernel_npu']);
   setProfile(gdnNodes, 'o', PROF_MM);
   var gdnCore = gdnNodes.filter(function (n) { return n.id === 'core'; })[0].inner.nodes;
-  setProfile(gdnCore, 'conv', 'CausalConv1d');
-  setProfile(gdnCore, 'gating', 'fused_gdn_gating_kernel');
-  setProfile(gdnCore, 'l2q', 'l2norm_fwd_kernel2');
-  setProfile(gdnCore, 'l2k', 'l2norm_fwd_kernel2');
+  setProfile(gdnCore, 'conv', ['CausalConv1d']);
+  setProfile(gdnCore, 'gating', ['fused_gdn_gating_kernel']);
+  setProfile(gdnCore, 'l2q', ['l2norm_fwd_kernel2']);
+  setProfile(gdnCore, 'l2k', ['l2norm_fwd_kernel2']);
   setProfile(gdnCore, 'rec', PROF_DELTA);
 
   // Full Attention 层。fuse 内部的 qn/kn/rope 是未融合路径的假想节点，实际收在
   // split_qkv_rmsnorm_mrope_kernel 一个核里，不单独标。
   setProfile(fullNodes, 'qkv', PROF_MM);
-  setProfile(fullNodes, 'fuse', 'split_qkv_rmsnorm_mrope_kernel');
-  setProfile(fullNodes, 'cacheop', 'aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache');
-  setProfile(fullNodes, 'fia', 'FusedInferAttentionScore');
+  setProfile(fullNodes, 'fuse', ['split_qkv_rmsnorm_mrope_kernel']);
+  setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache']);
+  setProfile(fullNodes, 'fia', ['FusedInferAttentionScore']);
   setProfile(fullNodes, 'sig', PROF_SIG);
-  setProfile(fullNodes, 'mul', 'aclnnMul_MulAiCore_Mul');
+  setProfile(fullNodes, 'mul', ['aclnnMul_MulAiCore_Mul']);
   setProfile(fullNodes, 'o', PROF_MM);
 
   // dense FFN。没有路由和 shared expert，SwiGlu 是 GLM 样本证实的落点。
   setProfile(mlpNodes, 'gu', PROF_MM);
-  setProfile(mlpNodes, 'swiglu', 'SwiGlu');
+  setProfile(mlpNodes, 'swiglu', ['SwiGlu']);
   setProfile(mlpNodes, 'down', PROF_MM);
 
   var layers = [];
@@ -543,18 +549,18 @@
   };
 
   // 书挡。resid 的 nin 在 L1 走 GemmaRmsNorm（无 residual），L2 起走 AddRmsNormBias。
-  setProfile(graph.modules.resid.nodes, 'nin', 'GemmaRmsNorm\nAddRmsNormBias');
-  setProfile(graph.modules.resid.nodes, 'npost', 'AddRmsNormBias');
-  setProfile(graph.modules.embed.nodes, 'idx', 'aclnnIndex_IndexAiCore_Index');
-  setProfile(graph.modules.embed.nodes, 'ge', 'aclnnGeScalar_GreaterEqual_GreaterEqual');
-  setProfile(graph.modules.embed.nodes, 'lt', 'aclnnLtScalar_LessAiCore_Less');
-  setProfile(graph.modules.embed.nodes, 'land', 'aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd');
-  setProfile(graph.modules.embed.nodes, 'sub', 'aclnnSub_SubAiCore_Sub');
-  setProfile(graph.modules.embed.nodes, 'mul', 'aclnnMul_MulAiCore_Mul');
-  setProfile(graph.modules.embed.nodes, 'emb', 'aclnnEmbedding_GatherV2AiCore_GatherV2');
-  setProfile(graph.modules.fnorm.nodes, 'nn', 'AddRmsNormBias');
+  setProfile(graph.modules.resid.nodes, 'nin', ['GemmaRmsNorm', 'AddRmsNormBias']);
+  setProfile(graph.modules.resid.nodes, 'npost', ['AddRmsNormBias']);
+  setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
+  setProfile(graph.modules.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
+  setProfile(graph.modules.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
+  setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
+  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.fnorm.nodes, 'nn', ['AddRmsNormBias']);
   setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
-  setProfile(graph.modules.lmhead.nodes, 'am', 'aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2');
+  setProfile(graph.modules.lmhead.nodes, 'am', ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

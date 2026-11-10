@@ -760,13 +760,35 @@
     return '<table class="terms"><caption>形状</caption><tbody>' + rows + '</tbody></table>';
   }
 
+  function profileNames(profile) {
+    if (Array.isArray(profile)) {
+      return profile.map(function (s) { return String(s).trim(); }).filter(Boolean);
+    }
+    if (!profile) return [];
+    return [String(profile)];
+  }
+
+  function profileHtml(profile) {
+    var names = profileNames(profile);
+    if (!names.length) return { row: '', block: '' };
+    var items = names.map(function (name, i) {
+      return '<li><span class="idx">' + (i + 1) + '</span><code>' + softBreak(name) + '</code></li>';
+    }).join('');
+    return {
+      row: '',
+      block: '<div class="profiles"><div class="profiles-label">Profiling算子名称</div><ol>' + items + '</ol></div>'
+    };
+  }
+
   function nodeDetail(picked, terms) {
     var kindName = { tensor: '张量', weight: '权重', op: '算子', fusion: '融合', cache: 'KV Cache' }[picked.kind] || picked.kind;
+    var profiles = profileHtml(picked.profile);
     return '<div class="side-head"><h2>' + esc(picked.name) + '</h2><span class="kind">' + esc(kindName) + '</span></div>' +
       (picked.shape ? '<p class="shape">' + esc(picked.shape) + '</p>' + shapeLegend(picked.shape, terms) : '') +
       '<table class="src"><caption>代码</caption><tbody><tr><th>文件</th><td>' + softBreak(picked.file) + '</td></tr><tr><th>函数</th><td>' + softBreak(picked.symbol) + '</td></tr>' +
-      (picked.profile ? '<tr><th>Profiling算子名称</th><td>' + String(picked.profile).split('\n').map(softBreak).join('<br>') + '</td></tr>' : '') +
+      profiles.row +
       '</tbody></table>' +
+      profiles.block +
       (picked.detail ? '<p class="note">' + esc(picked.detail) + '</p>' : '');
   }
 

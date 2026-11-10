@@ -1,389 +1,389 @@
 {
- "model": "DeepSeek-V4-Flash-w8a8-mtp",
- "quantization": "w8a8",
- "device_type": "950PR",
- "npu_hbm_gb": 128,
- "input_len": 16384,
- "output_len": 1024,
- "max_model_len": 131072,
- "max_num_seqs": 128,
- "num_speculative_tokens": 0,
- "num_speculative_tokens_source": "cli_arg(--speculative-config)",
- "mtp_runtime_enabled": false,
- "enable_prefix_caching": true,
- "prefix_caching_source": "vllm_default(True)",
- "weight_breakdown": null,
- "kv_bytes_per_token": 25432.0,
- "kv_bytes_source": "v4_structural_layered",
- "num_kv_layers": 43,
- "num_kv_layers_source": "all_layers",
- "head_dim": 512,
- "head_dim_source": "explicit",
- "num_key_value_heads": 1,
- "mtp_num_layers": 1,
- "num_linear_attn_layers": 0,
- "has_linear_attention": false,
- "num_linear_groups": 0,
- "kv_group_size": null,
- "kv_padding_waste": 0.0,
- "compress_ratios": [
-  0,
-  0,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  128,
-  4,
-  0
- ],
- "index_head_dim": 128,
- "kv_lora_rank": null,
- "qk_rope_head_dim": 64,
- "qk_nope_head_dim": null,
- "v_head_dim": null,
- "sliding_window": 128,
- "index_topk": 512,
- "index_n_heads": 64,
- "indexer_types": null,
- "v4_structural": {
-  "is_v4": true,
-  "num_layers": 44,
-  "ratio_counts": {
-   "r0": 3,
-   "r4": 21,
-   "r128": 20
-  },
-  "num_blocks_per_request": 6935,
-  "typical_num_blocks_per_request": 91,
-  "nbpr_vllm": 4833,
-  "admission_length": 131072,
-  "typical_length": 17408,
-  "pool_bytes_per_block": 1627648,
-  "layer_tuple_page_bytes": 73984,
-  "num_layer_tuples": 22,
-  "sum_stride_bytes": 1553664,
-  "unify_pad_factor": 1.0,
-  "block_size_resolved": 64,
-  "launch_block_size": 64,
-  "device_family": "A5",
-  "steady_blocks_per_request": 554,
-  "transient_blocks_per_pool": 6656,
-  "steady_dims": {
-   "mla_block": 64,
-   "swa_block": 64,
-   "c4_block": 4,
-   "c128_block": 8,
-   "window": 128,
-   "c4_window": 8,
-   "c128_window": 128
-  },
-  "in_flight_tokens": 16384,
-  "groups": {
-   "g0_mla_cr4": {
-    "max_pages": 512,
-    "sum_page": 1553664
-   },
-   "g1_mla_cr128": {
-    "max_pages": 16,
-    "sum_page": 1310720
-   },
-   "g2_swa_mtp": {
-    "max_pages": 259,
-    "sum_page": 1441792,
-    "window": 128
-   },
-   "g3_swa_sub": {
-    "max_pages": 259,
-    "sum_page": 1441792,
-    "window": 128
-   },
-   "g4_c4_state": {
-    "max_pages": 4099,
-    "sum_page": 1037568,
-    "window": 8
-   },
-   "g5_c128_state": {
-    "max_pages": 2065,
-    "sum_page": 819200,
-    "window": 128
-   }
-  },
-  "kv_bytes_source": "v4_structural_layered"
- },
- "glm_dsa_structural": null,
- "block_size": 128,
- "overhead_blocks": 0,
- "overhead_blocks_runtime": 0,
- "overhead_source": "none(non-hybrid)",
- "mamba_cache_mode": null,
- "kv_page_alignment_factor": 1.0,
- "memory_defaults": {
+  "model": "DeepSeek-V4-Flash-w8a8-mtp",
+  "quantization": "w8a8",
+  "device_type": "950PR",
   "npu_hbm_gb": 128,
-  "os_reserved_gb": 3.5,
-  "gpu_memory_utilization": 0.9,
-  "peak_activation_gb": 1.8,
-  "peak_activation_gb_v4": 1.14,
-  "non_torch_gb": 0.1,
-  "npu_graph_gb": null,
-  "kv_block_size": 128,
-  "mtp_num_speculative_tokens": 3,
-  "kv_page_alignment_factor": 1.0,
-  "kv_page_alignment_factor_hybrid": 1.023,
-  "v4_unify_pad_factor": 1.0
- },
- "combinations": [
-  {
-   "dp": 1,
-   "tp": 8,
-   "ep": 8,
-   "label": "DP1TP8EP8",
-   "context_len": 17408,
-   "weight_per_npu_gb": 37.3906,
-   "weight_per_npu_source": "v4_ckpt_analytic_structural",
-   "weight_per_rank_split": {
-    "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer": [
-     3.0044126510620117,
-     "复制",
-     3.0044126510620117
-    ],
-    "routed experts（w8a8）": [
-     32.333984375,
-     "÷EP8",
-     258.671875
-    ],
-    "shared experts": [
-     1.01043701171875,
-     "复制",
-     1.01043701171875
-    ],
-    "wo_a/wo_b（BF16）": [
-     0.671875,
-     "÷TP8",
-     5.375
-    ],
-    "embed_tokens（BF16）+ lm_head（F32）": [
-     0.369873046875,
-     "÷TP8",
-     2.958984375
-    ],
-    "MTP draft（attn 复制 + experts ÷EP + e/h_proj 复制 + emb,head ÷TP）": [
-     0.0,
-     "混合",
-     0.0
-    ]
-   },
-   "os_reserved_gb": 3.5,
-   "gpu_memory_utilization": 0.9,
-   "free_hbm_gb": 124.5,
-   "vllm_budget_gb": 112.05,
-   "peak_activation_gb": 1.14,
-   "non_torch_gb": 0.51,
-   "budget_per_npu_gb": 73.0094,
-   "available_kv_gb": 73.0094,
-   "kv_bytes_per_token": 25432.0,
-   "kv_bytes_source": "v4_structural_layered",
-   "per_request_kv_gb": 1.427734,
-   "max_concurrency_memory_linear": 51,
-   "block_size": 64,
-   "bytes_per_block": 1627648,
-   "num_blocks": 48163,
-   "num_blocks_per_request": 6935,
-   "typical_num_blocks_per_request": 91,
-   "overhead_blocks": 0,
-   "per_request_blocks": 6935,
-   "kv_pool_tokens": 3082432,
-   "max_concurrency_memory": 6,
-   "max_concurrency_typical": 529,
-   "nbpr_vllm": 4833,
-   "steady_blocks_per_request": 554,
-   "transient_blocks_per_pool": 6656,
-   "max_concurrent_batches": 2,
-   "transient_blocks_runtime": 13312,
-   "max_concurrency_vllm": 62.9079,
-   "peak_kv_cache_size": 8245469,
-   "kv_cache_size": 8245469,
-   "kv_cache_size_source": "v4_peak_kv_cache_size",
-   "effective_concurrency": {
-    "kv_cache_size": 8245469,
-    "kv_cache_size_source": "v4_peak_kv_cache_size",
-    "max_num_seqs": 128,
-    "max_num_seqs_source": "cli_arg",
-    "input_len": 16384,
-    "output_len": 1024,
-    "hit_rates": [
-     0.0,
-     0.1,
-     0.2,
-     0.3,
-     0.4,
-     0.5,
-     0.6,
-     0.7,
-     0.8,
-     0.9,
-     1.0
-    ],
-    "sweep": [
-     {
-      "hit_rate": 0.0,
-      "shared_prefix_blocks": 0,
-      "private_len": 17408.0,
-      "steady_blocks": 97.0,
-      "raw_concurrency": 359.2887,
-      "effective_concurrency": 359
-     },
-     {
-      "hit_rate": 0.1,
-      "shared_prefix_blocks": 8.0,
-      "private_len": 15769.6,
-      "steady_blocks": 90.0,
-      "raw_concurrency": 387.1444,
-      "effective_concurrency": 387
-     },
-     {
-      "hit_rate": 0.2,
-      "shared_prefix_blocks": 14.0,
-      "private_len": 14131.2,
-      "steady_blocks": 84.0,
-      "raw_concurrency": 414.7262,
-      "effective_concurrency": 414
-     },
-     {
-      "hit_rate": 0.3,
-      "shared_prefix_blocks": 21.0,
-      "private_len": 12492.8,
-      "steady_blocks": 77.0,
-      "raw_concurrency": 452.3377,
-      "effective_concurrency": 452
-     },
-     {
-      "hit_rate": 0.4,
-      "shared_prefix_blocks": 27.0,
-      "private_len": 10854.4,
-      "steady_blocks": 71.0,
-      "raw_concurrency": 490.4789,
-      "effective_concurrency": 490
-     },
-     {
-      "hit_rate": 0.5,
-      "shared_prefix_blocks": 33.0,
-      "private_len": 9216.0,
-      "steady_blocks": 64.0,
-      "raw_concurrency": 544.0312,
-      "effective_concurrency": 544
-     },
-     {
-      "hit_rate": 0.6,
-      "shared_prefix_blocks": 41.0,
-      "private_len": 7577.6,
-      "steady_blocks": 57.0,
-      "raw_concurrency": 610.7018,
-      "effective_concurrency": 610
-     },
-     {
-      "hit_rate": 0.7,
-      "shared_prefix_blocks": 47.0,
-      "private_len": 5939.200000000001,
-      "steady_blocks": 51.0,
-      "raw_concurrency": 682.4314,
-      "effective_concurrency": 682
-     },
-     {
-      "hit_rate": 0.8,
-      "shared_prefix_blocks": 54.0,
-      "private_len": 4300.799999999999,
-      "steady_blocks": 44.0,
-      "raw_concurrency": 790.8409,
-      "effective_concurrency": 790
-     },
-     {
-      "hit_rate": 0.9,
-      "shared_prefix_blocks": 60.0,
-      "private_len": 2662.3999999999996,
-      "steady_blocks": 38.0,
-      "raw_concurrency": 915.5526,
-      "effective_concurrency": 915
-     },
-     {
-      "hit_rate": 1.0,
-      "shared_prefix_blocks": 66.0,
-      "private_len": 1024.0,
-      "steady_blocks": 31.0,
-      "raw_concurrency": 1122.0968,
-      "effective_concurrency": 1122
-     }
-    ],
-    "max_concurrent_batches": 2,
-    "transient_blocks_runtime": 13312,
-    "formula": "v4_steady_transient_prefix_mcb: (nb−mcb×T−shared(p))/steady(L')"
-   },
-   "v4_layout": {
+  "input_len": 16384,
+  "output_len": 1024,
+  "max_model_len": 131072,
+  "max_num_seqs": 128,
+  "num_speculative_tokens": 0,
+  "num_speculative_tokens_source": "cli_arg(--speculative-config)",
+  "mtp_runtime_enabled": false,
+  "enable_prefix_caching": true,
+  "prefix_caching_source": "vllm_default(True)",
+  "weight_breakdown": null,
+  "kv_bytes_per_token": 16280,
+  "kv_bytes_source": "v4_structural_layered",
+  "num_kv_layers": 43,
+  "num_kv_layers_source": "all_layers",
+  "head_dim": 512,
+  "head_dim_source": "explicit",
+  "num_key_value_heads": 1,
+  "mtp_num_layers": 1,
+  "num_linear_attn_layers": 0,
+  "has_linear_attention": false,
+  "num_linear_groups": 0,
+  "kv_group_size": null,
+  "kv_padding_waste": 0,
+  "compress_ratios": [
+    0,
+    0,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    128,
+    4,
+    0
+  ],
+  "index_head_dim": 128,
+  "kv_lora_rank": null,
+  "qk_rope_head_dim": 64,
+  "qk_nope_head_dim": null,
+  "v_head_dim": null,
+  "sliding_window": 128,
+  "index_topk": 512,
+  "index_n_heads": 64,
+  "indexer_types": null,
+  "v4_structural": {
+    "is_v4": true,
     "num_layers": 44,
     "ratio_counts": {
-     "r0": 3,
-     "r4": 21,
-     "r128": 20
+      "r0": 3,
+      "r4": 21,
+      "r128": 20
     },
     "num_blocks_per_request": 6935,
     "typical_num_blocks_per_request": 91,
-    "nbpr_vllm": 4833,
+    "nbpr_vllm": 6686,
+    "admission_length": 131072,
+    "typical_length": 17408,
+    "pool_bytes_per_block": 1041920,
+    "layer_tuple_page_bytes": 47360,
+    "num_layer_tuples": 22,
+    "sum_stride_bytes": 994560,
+    "unify_pad_factor": 1,
+    "block_size_resolved": 64,
+    "launch_block_size": 64,
+    "device_family": "A5",
     "steady_blocks_per_request": 554,
     "transient_blocks_per_pool": 6656,
     "steady_dims": {
-     "mla_block": 64,
-     "swa_block": 64,
-     "c4_block": 4,
-     "c128_block": 8,
-     "window": 128,
-     "c4_window": 8,
-     "c128_window": 128
+      "mla_block": 64,
+      "swa_block": 64,
+      "c4_block": 4,
+      "c128_block": 8,
+      "window": 128,
+      "c4_window": 8,
+      "c128_window": 128
     },
-    "admission_length": 131072,
-    "typical_length": 17408,
-    "pool_bytes_per_block": 1627648,
-    "layer_tuple_page_bytes": 73984,
-    "num_layer_tuples": 22,
-    "sum_stride_bytes": 1553664,
-    "unify_pad_factor": 1.0,
     "in_flight_tokens": 16384,
-    "block_size_resolved": 64
-   }
-  }
- ]
+    "groups": {
+      "g0_mla_cr4": {
+        "max_pages": 512,
+        "sum_page": 994560
+      },
+      "g1_mla_cr128": {
+        "max_pages": 16,
+        "sum_page": 778240
+      },
+      "g2_swa_mtp": {
+        "max_pages": 259,
+        "sum_page": 856064,
+        "window": 128
+      },
+      "g3_swa_sub": {
+        "max_pages": 259,
+        "sum_page": 856064,
+        "window": 128
+      },
+      "g4_c4_state": {
+        "max_pages": 4099,
+        "sum_page": 994560,
+        "window": 8
+      },
+      "g5_c128_state": {
+        "max_pages": 2065,
+        "sum_page": 778240,
+        "window": 128
+      }
+    },
+    "kv_bytes_source": "v4_structural_layered"
+  },
+  "glm_dsa_structural": null,
+  "block_size": 128,
+  "overhead_blocks": 0,
+  "overhead_blocks_runtime": 0,
+  "overhead_source": "none(non-hybrid)",
+  "mamba_cache_mode": null,
+  "kv_page_alignment_factor": 1,
+  "memory_defaults": {
+    "npu_hbm_gb": 128,
+    "os_reserved_gb": 3.5,
+    "gpu_memory_utilization": 0.9,
+    "peak_activation_gb": 1.8,
+    "peak_activation_gb_v4": 1.14,
+    "non_torch_gb": 0.1,
+    "npu_graph_gb": null,
+    "kv_block_size": 128,
+    "mtp_num_speculative_tokens": 3,
+    "kv_page_alignment_factor": 1,
+    "kv_page_alignment_factor_hybrid": 1.023,
+    "v4_unify_pad_factor": 1
+  },
+  "combinations": [
+    {
+      "dp": 1,
+      "tp": 8,
+      "ep": 8,
+      "label": "DP1TP8EP8",
+      "context_len": 17408,
+      "weight_per_npu_gb": 37.3906,
+      "weight_per_npu_source": "v4_ckpt_analytic_structural",
+      "weight_per_rank_split": {
+        "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer": [
+          3.0044126510620117,
+          "复制",
+          3.0044126510620117
+        ],
+        "routed experts（w8a8）": [
+          32.333984375,
+          "÷EP8",
+          258.671875
+        ],
+        "shared experts": [
+          1.01043701171875,
+          "复制",
+          1.01043701171875
+        ],
+        "wo_a/wo_b（BF16）": [
+          0.671875,
+          "÷TP8",
+          5.375
+        ],
+        "embed_tokens（BF16）+ lm_head（F32）": [
+          0.369873046875,
+          "÷TP8",
+          2.958984375
+        ],
+        "MTP draft（attn 复制 + experts ÷EP + e/h_proj 复制 + emb,head ÷TP）": [
+          0,
+          "混合",
+          0
+        ]
+      },
+      "os_reserved_gb": 3.5,
+      "gpu_memory_utilization": 0.9,
+      "free_hbm_gb": 124.5,
+      "vllm_budget_gb": 112.05,
+      "peak_activation_gb": 1.14,
+      "non_torch_gb": 0.51,
+      "budget_per_npu_gb": 73.0094,
+      "available_kv_gb": 73.0094,
+      "kv_bytes_per_token": 16280,
+      "kv_bytes_source": "v4_structural_layered",
+      "per_request_kv_gb": 1.427734,
+      "max_concurrency_memory_linear": 51,
+      "block_size": 64,
+      "bytes_per_block": 1041920,
+      "num_blocks": 75239,
+      "num_blocks_per_request": 6935,
+      "typical_num_blocks_per_request": 91,
+      "overhead_blocks": 0,
+      "per_request_blocks": 6935,
+      "kv_pool_tokens": 4815296,
+      "max_concurrency_memory": 10,
+      "max_concurrency_typical": 826,
+      "nbpr_vllm": 6686,
+      "steady_blocks_per_request": 554,
+      "transient_blocks_per_pool": 6656,
+      "max_concurrent_batches": 2,
+      "transient_blocks_runtime": 6722,
+      "max_concurrency_vllm": 5.4262,
+      "peak_kv_cache_size": 711216,
+      "kv_cache_size": 711216,
+      "kv_cache_size_source": "v4_peak_kv_cache_size",
+      "effective_concurrency": {
+        "kv_cache_size": 711216,
+        "kv_cache_size_source": "v4_peak_kv_cache_size",
+        "max_num_seqs": 128,
+        "max_num_seqs_source": "cli_arg",
+        "input_len": 16384,
+        "output_len": 1024,
+        "hit_rates": [
+          0,
+          0.1,
+          0.2,
+          0.3,
+          0.4,
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1
+        ],
+        "sweep": [
+          {
+            "hit_rate": 0,
+            "shared_prefix_blocks": 0,
+            "private_len": 17408,
+            "steady_blocks": 97,
+            "raw_concurrency": 707.3608,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.1,
+            "shared_prefix_blocks": 8,
+            "private_len": 15769.6,
+            "steady_blocks": 90,
+            "raw_concurrency": 762.2111,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.2,
+            "shared_prefix_blocks": 14,
+            "private_len": 14131.2,
+            "steady_blocks": 84,
+            "raw_concurrency": 816.5119,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.3,
+            "shared_prefix_blocks": 21,
+            "private_len": 12492.8,
+            "steady_blocks": 77,
+            "raw_concurrency": 890.5584,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.4,
+            "shared_prefix_blocks": 27,
+            "private_len": 10854.4,
+            "steady_blocks": 71,
+            "raw_concurrency": 965.6479,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.5,
+            "shared_prefix_blocks": 33,
+            "private_len": 9216,
+            "steady_blocks": 64,
+            "raw_concurrency": 1071.0625,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.6,
+            "shared_prefix_blocks": 41,
+            "private_len": 7577.6,
+            "steady_blocks": 57,
+            "raw_concurrency": 1202.3333,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.7,
+            "shared_prefix_blocks": 47,
+            "private_len": 5939.200000000001,
+            "steady_blocks": 51,
+            "raw_concurrency": 1343.549,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.8,
+            "shared_prefix_blocks": 54,
+            "private_len": 4300.799999999999,
+            "steady_blocks": 44,
+            "raw_concurrency": 1556.9773,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 0.9,
+            "shared_prefix_blocks": 60,
+            "private_len": 2662.3999999999996,
+            "steady_blocks": 38,
+            "raw_concurrency": 1802.5,
+            "effective_concurrency": 128
+          },
+          {
+            "hit_rate": 1,
+            "shared_prefix_blocks": 66,
+            "private_len": 1024,
+            "steady_blocks": 31,
+            "raw_concurrency": 2209.0968,
+            "effective_concurrency": 128
+          }
+        ],
+        "max_concurrent_batches": 2,
+        "transient_blocks_runtime": 6722,
+        "formula": "v4_steady_transient_prefix_mcb: (nb−mcb×T−shared(p))/steady(L')"
+      },
+      "v4_layout": {
+        "num_layers": 44,
+        "ratio_counts": {
+          "r0": 3,
+          "r4": 21,
+          "r128": 20
+        },
+        "num_blocks_per_request": 6935,
+        "typical_num_blocks_per_request": 91,
+        "nbpr_vllm": 6686,
+        "steady_blocks_per_request": 554,
+        "transient_blocks_per_pool": 6656,
+        "steady_dims": {
+          "mla_block": 64,
+          "swa_block": 64,
+          "c4_block": 4,
+          "c128_block": 8,
+          "window": 128,
+          "c4_window": 8,
+          "c128_window": 128
+        },
+        "admission_length": 131072,
+        "typical_length": 17408,
+        "pool_bytes_per_block": 1041920,
+        "layer_tuple_page_bytes": 47360,
+        "num_layer_tuples": 22,
+        "sum_stride_bytes": 994560,
+        "unify_pad_factor": 1,
+        "in_flight_tokens": 16384,
+        "block_size_resolved": 64
+      }
+    }
+  ]
 }

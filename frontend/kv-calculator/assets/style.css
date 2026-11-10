@@ -119,16 +119,25 @@ h2 { font-size: 15px; margin-bottom: 10px; }
 .results { min-width: 0; }
 
 /* ---------- form ---------- */
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.form-grid { display: grid; grid-template-columns: 136px 136px; gap: 5px 12px; justify-content: start; }
 .form-grid .span2 { grid-column: 1 / -1; }
-.field { display: flex; flex-direction: column; gap: 3px; }
-.field label { font-size: 12px; color: var(--text-muted); }
-.field .derived { font-size: 11px; color: var(--text-faint); }
+.field { display: flex; flex-direction: column; gap: 2px; }
+.field label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.field .derived { font-size: 10.5px; color: var(--text-faint); line-height: 1.4; }
 input[type="text"], input[type="number"], select, textarea {
   width: 100%; padding: 5px 8px; font: inherit; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+/* 表单控件统一窄宽并左对齐(只作用于基本参数/并行与服务化两个表单;模型选择区保持整宽) */
+#form-basic input[type="text"], #form-basic input[type="number"], #form-basic select,
+#form-serving input[type="text"], #form-serving input[type="number"], #form-serving select {
+  width: 136px; max-width: 100%;
+}
+/* 跨两列的字段:输入框仍与其他字段同宽,只有 hint 占满整行 */
+#form-serving .span2 input, #form-serving .span2 select { width: 136px; }
+select:disabled { background: var(--surface-2); color: var(--text-faint); cursor: not-allowed; }
+input::placeholder { color: var(--text-faint); }
 input:disabled { background: var(--surface-2); color: var(--text-faint); }
 .hint { font-size: 12px; color: var(--text-muted); margin: 4px 0; }
 .custom-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
@@ -205,6 +214,17 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 }
 .microbar { display: inline-block; width: 54px; height: 8px; background: var(--surface-2); border-radius: 2px; overflow: hidden; vertical-align: middle; }
 .microbar > div { height: 100%; background: var(--seq-2); }
+/* 权重分片表:固定列宽 + 允许换行,窄窗口下不撑破面板(列宽见 structure.js 的 colgroup) */
+#weight-split table.data { table-layout: fixed; width: 100%; }
+#weight-split table.data th, #weight-split table.data td {
+  padding: 4px 6px; font-size: 12px; white-space: normal; overflow-wrap: anywhere;
+}
+#weight-split table.data th { white-space: normal; }
+#weight-split table.data td code {
+  font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35;
+}
+#weight-split .hint { font-size: 11.5px; }
+
 .sortable-th { cursor: pointer; user-select: none; }
 .sortable-th::after { content: "↕"; opacity: 0.4; margin-left: 3px; font-size: 10px; }
 .sortable-th.sort-asc::after { content: "↑"; opacity: 1; }

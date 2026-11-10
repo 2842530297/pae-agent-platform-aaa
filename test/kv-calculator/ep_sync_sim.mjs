@@ -58,12 +58,14 @@ load("js/engine/device.js");
 load("js/engine/profile.js");
 load("js/engine/layout.js");
 load("js/engine/layout_v4.js");
+load("js/engine/layout_v41.js");
 load("js/engine/layout_glm.js");
 load("js/engine/analysis.js");
 load("js/engine/pp.js");
 load("js/engine/evaluate.js");
 load("js/models.js");
 load("js/format.js");
+load("js/log_caliber.js");
 load("js/app.js");
 load("js/views/kpi.js");
 load("js/views/kv_memory.js");
@@ -293,7 +295,8 @@ const kpiHtml = fakeEl("kpi-tiles").innerHTML, memHtml = fakeEl("kv-memory").inn
 check(kpiHtml.includes("15.88 GiB") && kpiHtml.includes("日志"), true, "KPI: 可用 KV 日志行 15.88");
 check(kpiHtml.includes("预估"), true, "KPI: 预估行带标签");
 check(kpiHtml.includes("5,434,307"), true, "KPI: KV Cache Size 日志行");
-check(kpiHtml.includes("5,232,640"), true, "KPI: KV Cache Size 预估行");
+// 对齐口径下只显示日志值(5,434,307);预估/混合口径由 v4_formula 的 950DT 锚点覆盖
+check(kpiHtml.includes("5,434,307"), true, "KPI: 对齐时 KV Cache Size 只显示日志值");
 check(kpiHtml.includes("40.82") === false, true, "KPI: 并发不再显示日志值");
 // Max Concurrency = min(命中率0% 并发, max_num_seqs)(从本次渲染结果推导期望值)
 {

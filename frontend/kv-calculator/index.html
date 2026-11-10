@@ -44,12 +44,6 @@
       <div class="form-grid" id="form-serving"></div>
     </section>
     <section class="panel-section">
-      <details id="advanced-details">
-        <summary>高级(defaults 覆盖)</summary>
-        <div class="form-grid" id="form-advanced"></div>
-      </details>
-    </section>
-    <section class="panel-section">
       <details id="custom-model-details">
         <summary>自定义模型 config.json</summary>
         <p class="hint">粘贴或上传 HuggingFace config.json(覆盖预设模型结构)。</p>
@@ -91,6 +85,11 @@
     </div>
 
     <div class="panel">
+      <h2>KV Cache Size 预估</h2>
+      <div id="kv-size"></div>
+    </div>
+
+    <div class="panel">
       <h2>Deploy Config
         <button id="btn-copy-deploy" type="button" class="btn-secondary" style="margin-left:12px">复制</button>
       </h2>
@@ -107,6 +106,7 @@
 <script src="js/engine/profile.js"></script>
 <script src="js/engine/layout.js"></script>
 <script src="js/engine/layout_v4.js"></script>
+<script src="js/engine/layout_v41.js"></script>
 <script src="js/engine/layout_glm.js"></script>
 <script src="js/engine/analysis.js"></script>
 <script src="js/engine/pp.js"></script>

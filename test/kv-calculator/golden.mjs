@@ -25,6 +25,7 @@ load("js/engine/device.js");
 load("js/engine/profile.js");
 load("js/engine/layout.js");
 load("js/engine/layout_v4.js");
+load("js/engine/layout_v41.js");
 load("js/engine/layout_glm.js");
 load("js/engine/analysis.js");
 load("js/engine/pp.js");
@@ -45,8 +46,21 @@ const VERBOSE = argv.includes("-v");
 
 // ---------- deep diff ----------
 const SKIP_PATHS = new Set(); // 逃生口:仅当源仓库口径变更且暂无法对齐时使用,须注明理由
+// 口径分歧(2026-10-31,用户指定以桌面推导文档为准):DSV4 的并发改用
+//   conc = 1 + ⌊(numBlocks − shared − Σ_g⌈min(prompt, async_depth×mnbts)/bs_g⌉) / steady(L')⌋
+// 源仓库 Python 仍是 v0.23 池级口径(mcb × transient_pool,无 +1),因此这些字段不参与对拍;
+// 新口径由 test/kv-calculator/v4_formula.mjs 单独锁定(含 2026-10-30 实测锚点 37/38)。
+const SKIP_PATH_RES = [
+  /dsv4.*\.combinations\[\d+\]\.(transient_blocks_runtime|max_concurrency_vllm|peak_kv_cache_size|kv_cache_size|effective_concurrency)$/,
+  /dsv4.*\.combinations\[\d+\]\.pp_stages\[\d+\]\.(transient_blocks_runtime|max_concurrency_vllm|peak_kv_cache_size|kv_cache_size|effective_concurrency)$/,
+  // 2026-11: DP>1 时 JS 的 effective_concurrency 改为总并发(×DP),Python fixture 仍是 per-rank。
+  /a3-atlas16-qwen27b-tp8\.combinations\[\d+\]\.effective_concurrency/,
+  // 2026-11: 权重分片表(JS-only 展示字段,Python fixture 无此键)。
+  /\.weight_rows(\.|$)/,
+];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;
+  if (SKIP_PATH_RES.some((re) => re.test(pathStr))) return;
   if (typeof expected === "number" && typeof got === "number") {
     if (Object.is(expected, got)) return;
     if (TOLERANT && Math.abs(expected - got) <= 1e-9 * Math.max(1, Math.abs(expected))) return;
@@ -63,10 +77,14 @@ function diff(expected, got, pathStr, out) {
   }
   if (expected !== null && got !== null && typeof expected === "object" && typeof got === "object") {
     const ek = Object.keys(expected), gk = Object.keys(got);
-    for (const k of ek) if (!Object.prototype.hasOwnProperty.call(got, k)) {
+    const skipKey = (k) => {
+      const p = `${pathStr}.${k}`;
+      return SKIP_PATHS.has(p) || SKIP_PATH_RES.some((re) => re.test(p));
+    };
+    for (const k of ek) if (!Object.prototype.hasOwnProperty.call(got, k) && !skipKey(k)) {
       out.push({ path: `${pathStr}.${k}`, expected: expected[k], got: "<缺失>" });
     }
-    for (const k of gk) if (!Object.prototype.hasOwnProperty.call(expected, k)) {
+    for (const k of gk) if (!Object.prototype.hasOwnProperty.call(expected, k) && !skipKey(k)) {
       out.push({ path: `${pathStr}.${k}`, expected: "<多余>", got: got[k] });
     }
     for (const k of ek) if (Object.prototype.hasOwnProperty.call(got, k)) {

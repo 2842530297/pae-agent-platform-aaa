@@ -39,6 +39,11 @@
     if (args.output_len != null) input.output_len = Math.trunc(args.output_len);
     if (args.quantization) input.quantization = String(args.quantization);
     if (args.device_type) input.device_type = String(args.device_type);
+    // chat 模板：仅当同时给出「原始」input_len 时启用（引擎会 +83/+4）。
+    // 表单的 input_len 已折算过模板增量，单独传 chat_template 会重复加，故忽略。
+    if (args.chat_template && args.input_len != null) {
+      input.chat_template = String(args.chat_template);
+    }
     return input;
   }
 
@@ -62,6 +67,8 @@
         num_npus: input && input.num_npus,
         tp: serving.tp,
         input_len: input && input.input_len,
+        input_len_effective: c.input_len,
+        chat_template: (input && input.chat_template) || "none",
         output_len: input && input.output_len,
         max_model_len: serving.max_model_len || result.max_model_len,
         gpu_memory_utilization: serving.gpu_memory_utilization,
@@ -167,8 +174,9 @@
       /* 读取相关数据并传输给计算器:kvcache 分析在页面上真实执行(表单预填 + 重算),
        * 同时同步计算一份结果返回。数据来源:
        *   - args 显式字段(modelId/model、dp、tp、pp、ep、num_npus、quantization、device_type、
-       *     input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
+       *     input_len、output_len、chat_template、max_model_len、max_num_seqs、max_num_batched_tokens、
        *     gpu_memory_utilization、num_speculative_tokens)
+       *     chat_template 只在同时给原始 input_len 时生效(none / chat-thinking=+83 / chat-no-thinking=+4)
        *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,
        *     叠加最近一次壳转发的 Profiling 摘要(已存入 app.state.profiling)
        *   - args.from === 'servicelog' 时叠加 PA.query.get('servicelog').get_context()

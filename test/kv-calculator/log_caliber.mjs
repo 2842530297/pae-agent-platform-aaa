@@ -158,6 +158,7 @@ console.log("引擎锚点注入(log_anchor_* defaults 键):");
   load("js/engine/profile.js");
   load("js/engine/layout.js");
   load("js/engine/layout_v4.js");
+load("js/engine/layout_v41.js");
   load("js/engine/layout_glm.js");
   load("js/engine/analysis.js");
   load("js/engine/pp.js");

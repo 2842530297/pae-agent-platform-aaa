@@ -141,9 +141,22 @@
     const weightMeas = wTake !== null ? wTake : (wList.length ? Math.max(...wList) : null);
     // 偏离且无可锚定组件时的参考值:日志实测可用 KV(kv_avail_gib 或 mem_lines[0].kv)
     const refAvail = avail !== null ? avail : (memLines.length ? num(memLines[0].kv) : null);
+    // 手动指定的 KV Cache Memory:跳过预算链,日志实测口径不再适用
+    const kvMemOverride = (KVC.app && KVC.app.state) ? num(KVC.app.state.kvMemOverride) : null;
     let html;
 
-    if (diverged && hybrid) {
+    if (kvMemOverride !== null) {
+      // 手动指定 KV Cache Memory:预算链不参与,直接按该值展示
+      const bRow = (name, val) =>
+        `<tr><td style="text-align:left">${esc(name)}</td><td>${esc(val)}</td></tr>`;
+      html = donutHtml(kv, c) +
+        `<p class="hint">KV Cache Memory 已手动指定;可用 KV 直接取该值,预算链(HBM − OS)×util − 权重 − 激活 − non-torch 不再参与。</p>` +
+        `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead><tbody>` +
+        bRow("KV Cache Memory(每卡)", F.fmtGiB(kvMemOverride)) +
+        bRow("= 可用 KV", F.fmtGiB(c.available_kv_gb)) +
+        bRow("num_gpu_blocks", F.fmtTokens(c.num_blocks)) +
+        `</tbody></table>`;
+    } else if (diverged && hybrid) {
       html = mixedChainHtml(hybrid);
     } else if (!diverged && memLines.length) {
       // worker.py:819 全组件实测:OS 预留 = 名义 HBM(设备表) − 设备可见总量(日志);
@@ -233,7 +246,9 @@
         : "";
       html = donutHtml(kv, c) + staleNote +
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
-        `<tbody>${budget.join("")}</tbody></table>`;
+        `<tbody>${budget.join("")}</tbody></table>` +
+        `<p class="hint">预算为名义链:(HBM − OS 预留) × util − 权重 − 峰值激活 − non-torch。`
+        + `与 vLLM profiling 的实测可用 KV 可能相差约 1%,靠近并发边界时表现为 ±1。</p>`;
     }
 
     host.innerHTML = html;

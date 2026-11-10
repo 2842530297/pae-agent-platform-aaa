@@ -130,5 +130,16 @@ w = D.resolveWorldSize(8, "a2");
 eq(w.world_size, 8, "A2×8卡→world 8");
 throwsMsg(() => D.resolveWorldSize(0, "a2"), "卡数≤0 抛错", "num_cards must be positive");
 
+// ---------- chat 模板 token 增量 ----------
+// DSV4 模板实测：thinking 开 83（1 BOS + 79 提示词 + 3 特殊 token）、
+// 关 thinking 4、裸 prompt 0；未知模式按 0 处理。
+eq(C.chatTemplateTokens("none"), 0, "模板 none → 0");
+eq(C.chatTemplateTokens("chat-thinking"), 83, "模板 chat-thinking → 83");
+eq(C.chatTemplateTokens("chat-no-thinking"), 4, "模板 chat-no-thinking → 4");
+eq(C.chatTemplateTokens(""), 0, "模板空串 → 0");
+eq(C.chatTemplateTokens(undefined), 0, "模板 undefined → 0");
+eq(C.chatTemplateTokens("unknown-mode"), 0, "模板未知模式 → 0");
+eq(C.CHAT_TEMPLATE_TOKENS["chat-thinking"], 83, "常量表 thinking=83");
+
 console.log(`\nunit: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

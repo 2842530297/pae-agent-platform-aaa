@@ -13,6 +13,21 @@
   // A3-560T=128G/卡÷2 die=64G/die;A5 单 die:950PR=128G / 950DT=96G。
   const DEVICE_HBM_GB = { a2: 64, a3: 64, a5: 128, "a5-dt": 96 };
 
+  // chat 模板的固定 token 开销。取值来自 2026-10-30 在 vllm-ascend v0.30.0 +
+  // DeepSeek-V4 上的实测（渲染空内容即得，与用户内容无关）：
+  //   none             —— 裸 prompt（/v1/completions），不加 token
+  //   chat-thinking    —— /v1/chat/completions 默认（thinking 开）= 1 BOS + 79 提示词 + 3 特殊 token
+  //   chat-no-thinking —— chat 模板 + enable_thinking=false = BOS + 两个角色标记 + </think>
+  // 只对 DSV4 的模板成立；其它模型请按各自 tokenizer 核对后再启用。
+  const CHAT_TEMPLATE_TOKENS = { none: 0, "chat-thinking": 83, "chat-no-thinking": 4 };
+
+  /** 模板模式 → 固定 token 增量；未知模式按 0（裸 prompt）处理。 */
+  function chatTemplateTokens(mode) {
+    const key = String(mode || "none");
+    return Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, key)
+      ? CHAT_TEMPLATE_TOKENS[key] : 0;
+  }
+
   function loadMemoryDefaults() {
     return KVC.DATA.memoryDefaults;
   }
@@ -66,5 +81,5 @@
     return { bpt: 131072.0, source: "fallback_default_128KiB" };
   }
 
-  KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken };
+  KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
 })(globalThis);

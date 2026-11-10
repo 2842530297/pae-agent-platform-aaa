@@ -9,8 +9,12 @@
   const { normalizeDeviceFamily, resolveWorldSize, deviceHbmKey: resolveDeviceHbmKey } = KVC.device;
   const { resolveBlockLayout, resolveHybridBlockSize } = KVC.layout;
   const { v4kvLayout, v4WeightPerRankStructural } = KVC.layoutV4;
+  const { isV41, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency } = KVC.layoutV41;
   const { glmDsaLayout } = KVC.layoutGlm;
   const { effectiveConcurrency, epAwareWeightPerNpu } = KVC.analysis;
+
+  // chat 模板 token 的常量与换算放在 common.js（纯函数，便于单测）；这里只做再导出。
+  const { chatTemplateTokens, CHAT_TEMPLATE_TOKENS } = KVC.common;
 
   /** Python repr(str) 近似(错误消息对拍用)。 */
   function pyRepr(s) {
@@ -20,6 +24,30 @@
   function fmtGsigned(x) {
     const s = String(Number(x.toPrecision(6)));
     return (x >= 0 ? "+" : "") + s;
+  }
+
+  /** 把 per-rank 的有效并发扫描扩成 DP 总数。
+   *  vLLM 的 max_num_seqs 是每个 DP engine 的槽位；DP>1 时总并发 = Σ 各 rank。
+   *  raw/effective 乘 dp；max_num_seqs 同步改为总数，供 KPI/曲线封顶。
+   */
+  function dpScaleEffectiveConcurrency(ec, dp, mnsPerRank) {
+    if (!ec) return ec;
+    const d = Math.max(1, Math.trunc(dp || 1));
+    const mns = Math.max(1, Math.trunc(mnsPerRank || ec.max_num_seqs || 1));
+    const out = Object.assign({}, ec, {
+      max_num_seqs: mns * d,
+    });
+    if (Array.isArray(ec.sweep)) {
+      out.sweep = ec.sweep.map((s) => {
+        const raw = Number(s.raw_concurrency || 0) * d;
+        const eff = Math.trunc(Number(s.effective_concurrency || 0)) * d;
+        return Object.assign({}, s, {
+          raw_concurrency: roundN(raw, 4),
+          effective_concurrency: eff,
+        });
+      });
+    }
+    return out;
   }
 
   function deviceMapLookup(defaults, key, fallback, fallbackKey) {
@@ -44,12 +72,13 @@
     const inputLen = opts.inputLen, outputLen = opts.outputLen;
     const defaults = opts.defaults;
     const v4Layout = opts.v4Layout || null;
+    const v41Layout = opts.v41Layout || null;
     const glmDsa = opts.glmDsa || null;
     const blockLayout = opts.blockLayout || null;
     const runtimeSpecTokens = opts.runtimeSpecTokens || 0;
     const asyncScheduling = opts.asyncScheduling !== undefined ? opts.asyncScheduling : null;
     const pipelineParallelSize = opts.pipelineParallelSize !== undefined ? opts.pipelineParallelSize : null;
-    const weightSplit = opts.weightSplit || null;
+    let weightSplit = opts.weightSplit || null;
     const weightPerNpuSource = opts.weightPerNpuSource || "";
     const profile = opts.profile || null;
     const maxModelLen = opts.maxModelLen !== undefined ? opts.maxModelLen : null;
@@ -96,9 +125,17 @@
     } else if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
       peakAct = parseFloat(opts.peakActivationOverride);
       peakActSrc = "family_override";
-    } else if (v4Layout) {
-      peakAct = parseFloat(dget(defaults, "peak_activation_gb_v4", null) !== null ? defaults.peak_activation_gb_v4 : 1.1);
-      peakActSrc = "memory_defaults_v4";
+    } else if (v4Layout || v41Layout) {
+      const actMap = dget(defaults, "v4_peak_activation_gb_by_device", null) || {};
+      const devKey = String(dget(defaults, "device_hbm_key", null) || "");
+      let actDev = null;
+      for (const alias of Object.keys(actMap)) {
+        if (devKey === alias || devKey.startsWith(alias)) { actDev = actMap[alias]; break; }
+      }
+      peakAct = actDev !== null
+        ? parseFloat(actDev)
+        : parseFloat(dget(defaults, "peak_activation_gb_v4", null) !== null ? defaults.peak_activation_gb_v4 : 1.1);
+      peakActSrc = actDev !== null ? "device_v4" : "memory_defaults_v4";
     } else {
       peakAct = parseFloat(dget(defaults, "peak_activation_gb", null) !== null ? defaults.peak_activation_gb : 1.8);
       peakActSrc = "memory_defaults_default";
@@ -141,6 +178,11 @@
         }
       }
     }
+    // V4.1 结构权重（无实测锚点时使用）
+    if (!hasLogWeightAnchor && v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")) {
+      const sw = v41WeightPerRank(profile, tp, Math.trunc(dget(combo, "ep", null) || tp));
+      if (sw) { weightPerNpu = sw[0]; weightSrc = "v41_ckpt_analytic"; weightSplit = sw[2]; }
+    }
     // 量化格式 weight residual 钩子
     const residualMap = dget(defaults, "weight_residual_gb_per_rank_by_quant", null) || {};
     const quantKey = normalizeModelKey(quantization || "");
@@ -162,16 +204,121 @@
     let availableKvDp = Math.max(0.0, budgetPerNpu);   // per-rank,不 × TP
     const perReq = (inputLen + outputLen) * kvBptPerRank / GIB;
     let poolBytes = availableKvDp * GIB;
+    // 手动指定 KV Cache Memory(每卡/rank,GiB):跳过预算链,直接把可用 KV 定成该值。
+    // vLLM 的 --kv-cache-memory 语义;PP 部署时每个 stage 都用同一个值。
+    const kvMemOverride = parseFloat(dget(opts, "kvCacheMemoryGb", null));
+    const hasKvMemOverride = Number.isFinite(kvMemOverride) && kvMemOverride >= 0;
+    const applyKvMemoryOverride = () => {
+      if (!hasKvMemOverride) return;
+      availableKvDp = kvMemOverride;
+      budgetPerNpu = kvMemOverride;
+      poolBytes = availableKvDp * GIB;
+    };
+    applyKvMemoryOverride();
+
+    // ---------- V4.1 分层结构分支 ----------
+    if (v41Layout) {
+      budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
+      availableKvDp = Math.max(0.0, budgetPerNpu);
+      poolBytes = availableKvDp * GIB;
+      applyKvMemoryOverride();
+      const poolBpb = Math.trunc(v41Layout.pool_bytes_per_block) || 0;
+      const numBlocks = poolBpb ? Math.floor(poolBytes / poolBpb) : 0;
+      const steady = Math.trunc(v41Layout.steady_blocks_per_request) || 0;
+      const transient = Math.trunc(v41Layout.transient_blocks_per_request) || 0;
+      const required = Math.trunc(v41Layout.admission_required_blocks) || 0;
+      const mml = Math.trunc(v41Layout.admission_length) || 0;
+      const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
+      const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
+      const kvSizeAnchor = Math.trunc(dget(defaults, "v41_kv_cache_size_tokens", null) || 0);
+      const maxConcVllm = kvSizeAnchor && mml
+        ? kvSizeAnchor / mml
+        : (admAtMax ? numBlocks / admAtMax : 0);
+      const kvCacheSize = kvSizeAnchor
+        || (admAtMax && mml ? Math.trunc(maxConcVllm * mml) : 0);
+      const perReq = (inputLen + outputLen) * kvBptPerRank / GIB;
+      const v41Ec = {
+        kv_cache_size: kvCacheSize,
+        kv_cache_size_source: "v41_admission",
+        max_num_seqs: mns,
+        max_num_seqs_source: mnsSource,
+        input_len: inputLen,
+        output_len: outputLen,
+        hit_rates: hrs.slice(),
+        sweep: [{
+          hit_rate: 0,
+          shared_prefix_blocks: 0,
+          private_len: inputLen + outputLen,
+          steady_blocks: steady,
+          raw_concurrency: kvBound,
+          effective_concurrency: kvBound,
+        }],
+        formula: "v41_admission: 1+floor((N-required)/avg(steady,transient)), cap mns",
+        admission_required_blocks: required,
+        steady_blocks_per_request: steady,
+        transient_blocks_per_request: transient,
+        admission_at_max_model_len: admAtMax,
+      };
+      return Object.assign({}, combo, {
+        context_len: ctx,
+        weight_per_npu_gb: roundN(weightPerNpu, 4),
+        weight_per_npu_source: weightSrc,
+        weight_per_rank_split: weightSplit || null,
+        os_reserved_gb: roundN(osRes, 4),
+        gpu_memory_utilization: roundN(util, 4),
+        free_hbm_gb: roundN(freeHbm, 4),
+        vllm_budget_gb: roundN(vllmBudget, 4),
+        peak_activation_gb: roundN(peakAct, 4),
+        non_torch_gb: roundN(nonTorch, 4),
+        budget_per_npu_gb: roundN(budgetPerNpu, 4),
+        available_kv_gb: roundN(availableKvDp, 4),
+        kv_bytes_per_token: v41Layout.effective_bytes_per_token,
+        kv_bytes_source: "v41_structural_layered",
+        per_request_kv_gb: roundN(perReq, 6),
+        max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
+        block_size: v41Layout.block_size_resolved,
+        bytes_per_block: poolBpb,
+        num_blocks: numBlocks,
+        num_blocks_per_request: required,
+        typical_num_blocks_per_request: steady,
+        overhead_blocks: 0,
+        per_request_blocks: steady,
+        kv_pool_tokens: numBlocks * v41Layout.block_size_resolved,
+        max_concurrency_memory: Math.max(0, kvBound * dp),
+        max_concurrency_typical: Math.max(0, kvBound * dp),
+        max_concurrency_vllm: roundN(maxConcVllm, 4),
+        peak_kv_cache_size: kvCacheSize,
+        kv_cache_size: kvCacheSize,
+        kv_cache_size_source: "v41_admission",
+        steady_blocks_per_request: steady,
+        transient_blocks_per_request: transient,
+        admission_required_blocks: required,
+        effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
+        weight_rows: v41WeightRows(profile, Math.trunc(combo.tp),
+          Math.trunc(dget(combo, "ep", null) || combo.tp)),
+        v41_layout: v41Layout,
+      });
+    }
 
     // ---------- V4 分层结构分支 ----------
     if (v4Layout) {
       if (nonTorchOverride === null && !hasLogNtAnchor) {
-        const v4Nt = dget(defaults, "v4_non_torch_gb", null);
-        if (v4Nt !== null && v4Nt !== undefined) nonTorch = parseFloat(v4Nt);
+        const ntMap = dget(defaults, "v4_non_torch_gb_by_device", null) || {};
+        const devKeyNt = String(dget(defaults, "device_hbm_key", null) || "");
+        let ntDev = null;
+        for (const alias of Object.keys(ntMap)) {
+          if (devKeyNt === alias || devKeyNt.startsWith(alias)) { ntDev = ntMap[alias]; break; }
+        }
+        if (ntDev !== null) nonTorch = parseFloat(ntDev);
+        else {
+          const v4Nt = dget(defaults, "v4_non_torch_gb", null);
+          if (v4Nt !== null && v4Nt !== undefined) nonTorch = parseFloat(v4Nt);
+        }
       }
       budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
       availableKvDp = Math.max(0.0, budgetPerNpu);
       poolBytes = availableKvDp * GIB;
+      applyKvMemoryOverride();
       const poolBpb = Math.trunc(v4Layout.pool_bytes_per_block) || 0;
       const nbpr = Math.trunc(v4Layout.num_blocks_per_request) || 0;
       const nbprTyp = Math.trunc(dget(v4Layout, "typical_num_blocks_per_request", null) || nbpr) || 0;
@@ -185,8 +332,45 @@
       const ppSize = Math.trunc(pipelineParallelSize || 1);
       const asyncOn = asyncScheduling === null ? true : Boolean(asyncScheduling);
       const maxConcurrentBatches = asyncOn ? ppSize + 1 : ppSize;
-      const transientRuntime = transientPool * maxConcurrentBatches;
-      const maxConcVllm = steadyBpr ? (numBlocks - transientRuntime) / steadyBpr : 0.0;
+      // 并发口径以桌面推导文档(2026-10-30 v0.30.0 实测)为准:
+      //   transient = Σ_g ⌈min(prompt, async_depth × mnbts) / 组 block_size⌉   （6 组，每请求）
+      //   conc = 1 + ⌊(numBlocks − transient − shared) / steady(L')⌋          （+1 = 正在 prefill 的请求）
+      // 组 block_size(与 v0.30.0 启动日志 [128, 4096, 32, 32, 2, 8] 对应):
+      //   c4 主 MLA + c4 indexer = mla_block × 4   (indexer 只在 compress_ratio==4 的层创建,
+      //                                             与主 MLA 同组同块;vllm attention.py:301)
+      //   c128 主 MLA = mla_block × 128            (c128 层没有 indexer,block 放大使 32 状态/页)
+      //   SWA × 2 = swa_block,c4 状态 = c4 block,c128 状态 = c128 block
+      // 顺序不影响结果,只求和。
+      const mnbts = Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+        || dget(defaults, "v4_max_num_batched_tokens", 8192) || 8192);
+      const inFlightCap = maxConcurrentBatches * mnbts;
+      const groupBlockSizes = (sd0) => (sd0 && sd0.mla_block)
+        ? [sd0.mla_block * 4, sd0.mla_block * 128, sd0.mla_block, sd0.swa_block,
+          sd0.c4_block, sd0.c128_block]
+        : [];
+      const sd = dget(v4Layout, "steady_dims", null) || {};
+      const _groupBs = groupBlockSizes(sd);
+      function _v4TransientBlocks(promptTokens) {
+        const W = Math.max(0, Math.min(Math.trunc(promptTokens || 0), inFlightCap));
+        if (!W || !_groupBs.length) return 0;
+        return _groupBs.reduce((acc, bs) => acc + cdiv(W, bs), 0);
+      }
+      // transient_blocks_runtime 保持"参与并发公式的瞬时块数"(每请求口径)
+      const transientRuntime = _v4TransientBlocks(inputLen);
+      // 准入口径(与 vLLM 日志 "Maximum concurrency for {max_model_len} tokens" 一致):
+      //   每组 cdiv(max_memory_usage_bytes(@max_model_len), page)；
+      //   window 组 = cdiv(min(window−1 + in_flight, max_model_len), block) + 1
+      const _admPages = (win, bs) => cdiv(
+        Math.min(Math.max(Math.trunc(win || 0) - 1, 0) + inFlightCap, maxModelLenV4 || 0),
+        bs) + 1;
+      const admissionBlocksPerReq = sd.mla_block
+        ? cdiv(maxModelLenV4, sd.mla_block * 4)
+          + cdiv(maxModelLenV4, sd.mla_block * 128)
+          + 2 * _admPages(sd.window, sd.swa_block)
+          + _admPages(sd.c4_window, sd.c4_block)
+          + _admPages(sd.c128_window, sd.c128_block)
+        : 0;
+      const maxConcVllm = admissionBlocksPerReq ? numBlocks / admissionBlocksPerReq : 0.0;
       const peakKvCacheSize = maxModelLenV4 ? Math.trunc(maxConcVllm * maxModelLenV4) : 0;
       const blockSize = Math.trunc(v4Layout.block_size_resolved);
       const kvPoolTokens = numBlocks * blockSize;
@@ -198,15 +382,28 @@
         v4Kvsize = kvPoolTokens;
         v4KvsizeSrc = "kv_pool_tokens_fallback";
       }
-      const sd = dget(v4Layout, "steady_dims", null) || {};
       const ilW = Math.trunc(inputLen || 0), olW = Math.trunc(outputLen || 0);
+      // 稳态持有量按 vLLM 源码逐组精确计算（不区分 MTP / DSpark）：
+      //   allocated = cdiv(L + spec, bs)               最后一步 total_computed=L-1，+1 后抵消
+      //   freed     = floor(max(0, L - f - window)/bs) 释放边界扣 num_in_flight_tokens
+      //   held      = allocated - freed                full-history 组不回收
+      // f = num_in_flight_tokens：一个 batch 在飞的典型值 = 1 × (1 + spec)。
+      //   实测(950DT util 0.7/0.9)：decode 样本 f=6（spec=5，977/977）；
+      //   f=12 是两个 batch 同时在飞的瞬时峰值。源码见 kv_cache_manager.py:526-542、
+      //   single_type_kv_cache_manager.py:211/1176-1180。
+      const specTok = Math.max(0, Math.trunc(runtimeSpecTokens || 0));
+      const inFlight = specTok > 0 ? (1 + specTok) : 0;
       function _v4SteadyPages(L) {
         if (!sd || Object.keys(sd).length === 0 || L <= 0) return 0;
-        const g0 = cdiv(L, sd.mla_block * 4);
-        const g1 = cdiv(L, sd.mla_block * 128);
-        const g2 = cdiv(Math.min(sd.window - 1, L), sd.swa_block) + 1;
-        const g4 = cdiv(Math.min(sd.c4_window - 1, L), sd.c4_block) + 1;
-        const g5 = cdiv(Math.min(sd.c128_window - 1, L), sd.c128_block) + 1;
+        const Ls = L + 2 * specTok;
+        const g0 = cdiv(Ls, sd.mla_block * 4);
+        const g1 = cdiv(Ls, sd.mla_block * 128);
+        const g2 = cdiv(Ls, sd.swa_block)
+          - Math.floor(Math.max(0, L - inFlight - sd.window) / sd.swa_block);
+        const g4 = cdiv(Ls, sd.c4_block)
+          - Math.floor(Math.max(0, L - inFlight - sd.c4_window) / sd.c4_block);
+        const g5 = cdiv(Ls, sd.c128_block)
+          - Math.floor(Math.max(0, L - inFlight - sd.c128_window) / sd.c128_block);
         return g0 + g1 + 2 * g2 + g4 + g5;
       }
       let v4Ec;
@@ -215,16 +412,20 @@
         for (const p of hrs) {
           const shared = p > 0
             ? (cdiv(ilW * p, sd.mla_block * 4) + cdiv(ilW * p, sd.mla_block * 128)) : 0;
-          const Lp = ilW * (1 - p) + olW;
+          const privateInput = ilW * (1 - p);
+          const Lp = privateInput + olW;
           const st = _v4SteadyPages(Lp);
-          const raw = st ? (numBlocks - transientRuntime - shared) / st : 0.0;
+          // transient 按完整 prompt 计(不随命中率下降):保守口径,与推导文档一致
+          const raw = st ? 1 + (numBlocks - transientRuntime - shared) / st : 0.0;
+          // 实际运行还受 max_num_seqs 封顶;负值截断为 0。
+          const eff = st ? Math.max(0, Math.min(mns, Math.floor(raw))) : mns;
           sweep.push({
             hit_rate: p,
             shared_prefix_blocks: shared,
             private_len: Lp,
             steady_blocks: st,
             raw_concurrency: roundN(raw, 4),
-            effective_concurrency: st ? Math.floor(raw) : mns,
+            effective_concurrency: eff,
           });
         }
         v4Ec = {
@@ -259,6 +460,13 @@
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: v4Layout.effective_bytes_per_token,
         kv_bytes_source: "v4_structural_layered",
+        weight_rows: (function () {
+          const sw = v4WeightPerRankStructural(
+            profile, tp, Math.trunc(dget(combo, "ep", null) || tp),
+            quantization, undefined, undefined,
+            { expertDtype: opts.expertDtype, dsaCp: opts.enableDsaCp });
+          return sw && sw[2] ? sw[2] : null;
+        })(),
         per_request_kv_gb: roundN(perReq, 6),
         max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
         block_size: blockSize,
@@ -280,7 +488,7 @@
         peak_kv_cache_size: peakKvCacheSize,
         kv_cache_size: v4Kvsize,
         kv_cache_size_source: v4KvsizeSrc,
-        effective_concurrency: v4Ec,
+        effective_concurrency: dpScaleEffectiveConcurrency(v4Ec, dp, mns),
         v4_layout: {
           num_layers: v4Layout.num_layers,
           ratio_counts: v4Layout.ratio_counts,
@@ -382,7 +590,7 @@
         peak_kv_cache_size: peakKvCacheSize,
         kv_cache_size: dsaKvsize,
         kv_cache_size_source: dsaKvsizeSrc,
-        effective_concurrency: dsaEc,
+        effective_concurrency: dpScaleEffectiveConcurrency(dsaEc, dp, mns),
         glm_dsa_layout: {
           num_layers: glmDsa.num_layers,
           mtp_layers: glmDsa.mtp_layers,
@@ -500,7 +708,7 @@
       kv_cache_size_source: kvCacheSizeSource,
       per_request_blocks_at_max_model_len: prbMl,
       max_concurrency_vllm: maxConcVllm,
-      effective_concurrency: legEc,
+      effective_concurrency: dpScaleEffectiveConcurrency(legEc, dp, mns),
       max_concurrency_memory: Math.max(0, maxConc),
     });
   }
@@ -530,6 +738,16 @@
       if (deviceHbm !== null) defaults.npu_hbm_gb = deviceHbm;
       if (gpuMemoryUtilization !== null) defaults.gpu_memory_utilization = parseFloat(gpuMemoryUtilization);
       defaults.device_hbm_key = deviceHbmKey_;
+      // 设备实测可见 HBM(vLLM 的 device total):存在时直接作为预算基数,不再扣 os_reserved。
+      // 例:950DT 96G 模组 → vLLM 可见 91.75 GiB;A2 64G → 60.96 GiB。
+      const visibleMap = dget(defaults, "device_visible_hbm_gb", null) || {};
+      for (const alias of Object.keys(visibleMap)) {
+        if (deviceHbmKey_ === alias || String(deviceHbmKey_).startsWith(alias)) {
+          defaults.npu_hbm_gb = parseFloat(visibleMap[alias]);
+          defaults.os_reserved_gb = 0;
+          break;
+        }
+      }
     }
 
     const profile = dget(parallel, "profile", null) || {};
@@ -549,6 +767,18 @@
     const model = dget(parallel, "model", null) || "";
     const weightGb = parseFloat(dget(profile, "weight_gb", null) || 0);
     const inputLen = Math.trunc(dget(parallel, "input_len", null) || 0);
+    // 手动指定的 KV Cache Memory(每卡/rank,GiB);空 = 走预算链
+    const kvCacheMemoryGb = dget(parallel, "kv_cache_memory_gb", null);
+    // KV 缓存精度:auto / fp8 / bf16。V4 用它选 DSV4 页表(A5 压缩表 vs A5_BF16 表);
+    // 非 V4 分支只作为展示,不影响页大小。
+    const kvCacheDtype = dget(parallel, "kv_cache_dtype", null)
+      || dget(defaults, "kv_cache_dtype", null) || "auto";
+    // experts 量化:显式设置优先;不设置 = 与 quantization 相同(不再从 config 隐式取)。
+    const expertDtype = dget(parallel, "expert_dtype", null)
+      || dget(defaults, "expert_dtype", null) || null;
+    // DSA CP(vLLM additional-config enable_dsa_cp):开=wq_b 复制(默认),关=wq_b ÷TP
+    const dsaCpRaw = dget(parallel, "enable_dsa_cp", null);
+    const enableDsaCp = (dsaCpRaw === null || dsaCpRaw === undefined) ? true : Boolean(dsaCpRaw);
     const outputLen = Math.trunc(dget(parallel, "output_len", null) || 0);
     const kvRes = kvBytesPerToken(profile, model, defaults, runtimeSpec);
     const kvBpt = kvRes.bpt, kvSource = kvRes.source;
@@ -568,11 +798,18 @@
       || [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]).slice();
 
     const v4LaunchBs = dget(parallel, "launch_block_size", null);
-    const v4Layout = v4kvLayout(profile, defaults, v4LaunchBs, seqLen, {
+    const v41Layout = isV41(profile) ? v41kvLayout(profile, defaults, v4LaunchBs, seqLen, {
+      maxNumBatchedTokens: maxNumBatchedTokens,
+      maxModelLen: resolvedMaxModelLen,
+      runtimeSpecTokens: runtimeSpec,
+      promptTokens: inputLen,
+    }) : null;
+    const v4Layout = v41Layout ? null : v4kvLayout(profile, defaults, v4LaunchBs, seqLen, {
       maxNumBatchedTokens: maxNumBatchedTokens,
       maxModelLen: resolvedMaxModelLen,
       runtimeSpecTokens: runtimeSpec,
       deviceFamily: normalizeDeviceFamily(deviceType),
+      kvCacheDtype: kvCacheDtype,
     });
     const glmDsa = glmDsaLayout(profile, defaults, blockLayout.block_size, seqLen, {
       maxModelLen: resolvedMaxModelLen,
@@ -624,7 +861,7 @@
               view, Math.trunc(combo.tp),
               Math.trunc(dget(combo, "ep", null) || combo.tp),
               String(dget(parallel, "quantization", null) || ""),
-              st.first, st.last);
+              st.first, st.last, { expertDtype: expertDtype, dsaCp: enableDsaCp });
             if (sw !== null) {
               sEpWeight = sw[0];
               sEpSrc = "v4_ckpt_analytic_structural";
@@ -635,6 +872,10 @@
                 sEpSplit = {
                   "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer": [
                     dget(b4, "replicated", null), "复制", dget(b4, "replicated_full", null)],
+                  ...(dget(b4, "attn_tp", 0) ? {
+                    [`wq_b（DSA CP 关 → ÷TP${tpC}）`]: [
+                      dget(b4, "attn_tp", null), `÷TP${tpC}`, dget(b4, "attn_tp_full", null)],
+                  } : {}),
                   "routed experts（w8a8）": [
                     dget(b4, "routed_ep", null), `÷EP${epC}`, dget(b4, "routed_full", null)],
                   "shared experts": [
@@ -658,6 +899,7 @@
             maxModelLen: resolvedMaxModelLen,
             runtimeSpecTokens: runtimeSpec,
             deviceFamily: normalizeDeviceFamily(deviceType),
+            kvCacheDtype: kvCacheDtype,
           }) : null;
           const sGlm = glmDsa ? glmDsaLayout(view, defaults, sBl.block_size, seqLen, {
             maxModelLen: resolvedMaxModelLen,
@@ -671,6 +913,7 @@
             kvBpt: sKv.bpt,
             inputLen: inputLen,
             outputLen: outputLen,
+            kvCacheMemoryGb: kvCacheMemoryGb,
             defaults: defaults,
             contextLen: contextLen,
             blockLayout: sBl,
@@ -742,7 +985,8 @@
         const sw = v4WeightPerRankStructural(
           profile, Math.trunc(combo.tp),
           Math.trunc(dget(combo, "ep", null) || combo.tp),
-          String(dget(parallel, "quantization", null) || ""));
+          String(dget(parallel, "quantization", null) || ""),
+          undefined, undefined, { expertDtype: expertDtype, dsaCp: enableDsaCp });
         if (sw !== null) {
           epWeight = sw[0];
           epSrc = "v4_ckpt_analytic_structural";
@@ -753,6 +997,10 @@
             epSplit = {
               "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer":
                 [dget(b4, "replicated", null), "复制", dget(b4, "replicated_full", null)],
+              ...(dget(b4, "attn_tp", 0) ? {
+                [`wq_b（DSA CP 关 → ÷TP${tpC}）`]:
+                  [dget(b4, "attn_tp", null), `÷TP${tpC}`, dget(b4, "attn_tp_full", null)],
+              } : {}),
               "routed experts（w8a8）":
                 [dget(b4, "routed_ep", null), `÷EP${epC}`, dget(b4, "routed_full", null)],
               "shared experts":
@@ -774,13 +1022,16 @@
         kvBpt: kvBpt,
         inputLen: inputLen,
         outputLen: outputLen,
+        kvCacheMemoryGb: kvCacheMemoryGb,
         defaults: defaults,
         contextLen: contextLen,
         blockLayout: blockLayout,
         v4Layout: v4Layout,
+        v41Layout: v41Layout,
         glmDsa: glmDsa,
         maxModelLen: resolvedMaxModelLen,
         maxNumSeqs: resolvedMaxNumSeqs,
+        maxNumBatchedTokens: maxNumBatchedTokens,
         hitRates: hitRates,
         maxNumSeqsSource: mnsSource,
         weightPerNpuOverride: epWeight,
@@ -790,6 +1041,8 @@
         profile: profile,
         runtimeSpecTokens: runtimeSpec,
         quantization: dget(parallel, "quantization", null) || "",
+        expertDtype: expertDtype,
+        enableDsaCp: enableDsaCp,
         peakActivationOverride: peakActivationOverride,
         asyncScheduling: asyncScheduling,
         pipelineParallelSize: pipelineParallelSize,
@@ -920,13 +1173,39 @@
     const quantization = dget(input, "quantization", null);
     const numNpus = Math.trunc(dget(input, "num_npus", null) || 0);
     const deviceType = dget(input, "device_type", null) || "";
-    const inputLen = Math.trunc(dget(input, "input_len", null) || 0);
+    // input_len 默认已是最终 prompt 长度(UI 会先把 chat 模板增量折算进去);
+    // API 调用方也可以传原始 input_len + chat_template,由引擎补固定增量
+    // (none=0 / chat-thinking=83 / chat-no-thinking=4;未知模式按 0)。
+    const chatMode = dget(input, "chat_template", null);
+    const inputLen = Math.trunc(dget(input, "input_len", null) || 0)
+      + (chatMode ? chatTemplateTokens(chatMode) : 0);
     const outputLen = Math.trunc(dget(input, "output_len", null) || 0);
     if (!(model && quantization && numNpus && deviceType)) {
       throw new Error(
         "deploy-config.md missing basic params (model/quantization/"
         + `num_npus/device_type): model=${pyRepr(model)} quant=${pyRepr(quantization)} `
         + `npus=${numNpus} device=${pyRepr(deviceType)}`);
+    }
+    // 设备 × 量化兼容性:FP8 / FP4(含 fp4+fp8 混合)仅 950PR / 950DT(A5 家族)支持;
+    // A2(A2/A3) 只支持 bf16 / w8a8 / w4a8。
+    {
+      const qk = String(quantization || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const needsFp = qk === "fp8" || qk.indexOf("fp4") === 0;
+      if (needsFp && normalizeDeviceFamily(deviceType) !== "A5") {
+        throw new Error(
+          `设备 ${deviceType} 不支持 ${quantization}:FP8 / FP4 仅 950PR / 950DT 支持`
+          + "(A2 / A3 请用 bf16 / w8a8 / w4a8)");
+      }
+      // KV 精度 / experts 精度也受设备约束(A2/A3 无 fp8 KV、无 fp4 experts)。
+      const kvDt = String(dget(input, "kv_cache_dtype", null) || "").toLowerCase();
+      const expDt = String(dget(input, "expert_dtype", null) || "").toLowerCase();
+      const nonA5 = normalizeDeviceFamily(deviceType) !== "A5";
+      if (nonA5 && kvDt === "fp8") {
+        throw new Error(`设备 ${deviceType} 不支持 kv_cache_dtype=fp8:仅 950PR / 950DT 支持`);
+      }
+      if (nonA5 && expDt === "fp4") {
+        throw new Error(`设备 ${deviceType} 不支持 expert_dtype=fp4:FP4 experts 仅 950PR / 950DT 支持`);
+      }
     }
 
     // 运行时 MTP:overrides → serving → 0
@@ -998,7 +1277,15 @@
       world_size: worldSize,
       input_len: inputLen,
       output_len: outputLen,
+      // 手动指定的 KV Cache Memory(每卡/rank,GiB);空 = 走预算链
+      kv_cache_memory_gb: dget(input, "kv_cache_memory_gb", null),
+      // KV 缓存精度:auto / fp8 / bf16(V4 页表选择用)
+      kv_cache_dtype: dget(input, "kv_cache_dtype", null),
+      // experts 量化:auto / fp4 / fp8 / w8a8 / w4a8(默认取 model_config.expert_dtype)
+      expert_dtype: dget(input, "expert_dtype", null),
       launch_block_size: dget(serving, "block_size", null),
+      // DSA CP(默认开):关掉后 wq_b 从复制变成 ÷TP
+      enable_dsa_cp: ("enable_dsa_cp" in input) ? input.enable_dsa_cp : null,
       profile: profile,
       combinations: combinations,
       current: { dp: dp, tp: tp },
@@ -1022,8 +1309,16 @@
       return dget(serving, key, null);
     }
 
-    return evaluateFromParallelJson(parallel,
-      (overrides && overrides.defaults) ? overrides.defaults : undefined, {
+    // 模型条目可带 `defaults`(部分覆盖 memory defaults,JS-only 扩展):例如
+    // DeepSeek-V4-Flash-0731/DSpark 的实测峰值激活 1.45 GiB。golden 输入不含该键,
+    // 对拍不受影响。
+    let effectiveDefaults = (overrides && overrides.defaults) ? overrides.defaults : undefined;
+    const modelDefaults = dget(input, "defaults", null);
+    if (modelDefaults) {
+      effectiveDefaults = Object.assign({}, effectiveDefaults || loadMemoryDefaults(), modelDefaults);
+    }
+
+    return evaluateFromParallelJson(parallel, effectiveDefaults, {
       contextLen: ov("context_len") !== undefined ? overrides.context_len : null,
       maxModelLen: cliOrServing("max_model_len"),
       maxNumSeqs: cliOrServing("max_num_seqs"),
@@ -1039,5 +1334,5 @@
     });
   }
 
-  KVC.evaluate = { deviceMapLookup, evaluateCombo, evaluateFromParallelJson, evaluateFromConfig };
+  KVC.evaluate = { deviceMapLookup, evaluateCombo, evaluateFromParallelJson, evaluateFromConfig, chatTemplateTokens, CHAT_TEMPLATE_TOKENS, dpScaleEffectiveConcurrency };
 })(globalThis);

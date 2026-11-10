@@ -37,6 +37,11 @@
     const layerTypes = dget(profile, "layer_types", null);
     const compress = dget(profile, "compress_ratios", null);
     const indexer = dget(profile, "indexer_types", null);
+    // checkpoint 尾部多出的 draft/MTP 条目(普通 MTP 1 条、0731 DSpark 3 条)不属于
+    // 任何 target stage,切片后要单独记录,否则末级会丢掉 draft 的 KV 层元组与权重。
+    const globalLayers = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
+    const draftLayers = (Array.isArray(compress) && globalLayers > 0 && compress.length > globalLayers)
+      ? compress.length - globalLayers : 0;
     const views = [];
     let start = 0;
     for (let idx = 0; idx < partition.length; idx++) {
@@ -61,6 +66,8 @@
       if (Array.isArray(compress)) view.compress_ratios = compress.slice(start, end);
       if (Array.isArray(indexer)) view.indexer_types = indexer.slice(start, end);
       if (!last) view.mtp_num_layers = 0;
+      // draft 层(compress_ratios 尾部条目)只挂在末级
+      view._pp_draft_layers = last ? draftLayers : 0;
       if (view.num_linear_attn_layers) {
         const fullCount = (view.num_kv_layers || 0) + (view.mtp_num_layers || 0);
         const [gs, ng, waste] = KVC.profile.computeHybridLayout(fullCount, view.num_linear_attn_layers);

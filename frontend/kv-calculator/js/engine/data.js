@@ -17,6 +17,15 @@
   "non_torch_gb_by_device": {
    "a2": 0.5
   },
+  "device_visible_hbm_gb": {
+   "a5-dt": 91.75
+  },
+  "v4_peak_activation_gb_by_device": {
+   "a5-dt": 2.89
+  },
+  "v4_non_torch_gb_by_device": {
+   "a5-dt": 3.01
+  },
   "kv_dtype_bytes_default": 2,
   "kv_block_size": 128,
   "kv_per_request_overhead_blocks": null,

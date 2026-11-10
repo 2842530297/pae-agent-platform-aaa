@@ -12,6 +12,12 @@
     w8a8: 1.0, "w8a8c16": 1.0, "w8a8c8": 1.0,
     fp8: 1.0, fp8e4m3: 1.0,
     "w4a8": 0.5, "w4a8c16": 0.5, "w4a8c8": 0.5,
+    // FP4 元素 4bit（E2M1）→ 0.5 B/param；MXFP4 每 32 元素 1B E8M0 scale →
+    // 专家部分实际 ≈ 0.531 B，这里按元素字节取 0.5（与 fp8/w8a8 同口径，忽略 scale）。
+    fp4: 0.5, mxfp4: 0.5, nvfp4: 0.5,
+    // 官方 DSV4 混合权重：专家 MXFP4 + 其余 MXFP8。按 DSV4 的参数分布
+    // （routed experts ≈ 97.5%）加权：0.975×0.5 + 0.025×1 = 0.5125 B/param。
+    fp4fp8: 0.5125,
   };
 
   function normalizeQuantKey(q) {
@@ -20,6 +26,8 @@
       bf16: "bf16", bfloat16: "bf16", fp16: "bf16",
       w8a8: "w8a8", w8a8c16: "w8a8", w8a8c8: "w8a8",
       w4a8: "w4a8", w4a8c16: "w4a8", w4a8c8: "w4a8",
+      fp4: "fp4", fp4e2m1: "fp4", mxfp4: "fp4", nvfp4: "fp4",
+      fp4fp8: "fp4fp8", mixedfp4fp8: "fp4fp8",
     };
     return aliases[key] !== undefined ? aliases[key] : key;
   }
@@ -504,6 +512,13 @@
     const nRoutedExpertsCfg = dget(inner, "n_routed_experts", null)
       || dget(inner, "num_local_experts", null) || dget(inner, "num_experts", null);
 
+    const _modelType = dget(inner, "model_type", null) || dget(hf, "model_type", null);
+    const _architectures = (function () {
+      const a = dget(hf, "architectures", null) || dget(inner, "architectures", null);
+      return Array.isArray(a) ? a.slice() : null;
+    })();
+    const _isV41Profile = String(_modelType || "").toLowerCase() === "deepseek_v41"
+      || (Array.isArray(_architectures) && _architectures.some((a) => String(a).includes("V41")));
     return {
       model: model,
       quantization: quantization,
@@ -535,6 +550,14 @@
       index_topk: _intOrNull(dget(inner, "index_topk", null)),
       index_n_heads: _intOrNull(dget(inner, "index_n_heads", null)),
       indexer_types: indexerTypes,
+      // 量化细分:0731 的 checkpoint 是 fp8 权重 + FP4 experts,config 里带 expert_dtype。
+      // 仅在 config 明确给出时输出,避免给所有模型平白增加空字段(golden 严格对拍)。
+      ...(dget(inner, "expert_dtype", null) !== null
+        ? { expert_dtype: dget(inner, "expert_dtype", null) } : {}),
+      ...(dget(inner, "kv_cache_dtype", null) !== null
+        ? { kv_cache_dtype: dget(inner, "kv_cache_dtype", null) } : {}),
+      ...(dget(inner, "indexer_dtype", null) !== null
+        ? { indexer_dtype: dget(inner, "indexer_dtype", null) } : {}),
       kv_lora_rank: _intOrNull(dget(inner, "kv_lora_rank", null)),
       qk_nope_head_dim: _intOrNull(dget(inner, "qk_nope_head_dim", null)),
       v_head_dim: _intOrNull(dget(inner, "v_head_dim", null)),
@@ -549,6 +572,28 @@
       mtp_runtime_enabled: Boolean(runtimeSpecTokens && runtimeSpecTokens > 0),
       vocab_size: _intOrNull(dget(inner, "vocab_size", null)),
       q_lora_rank: _intOrNull(dget(inner, "q_lora_rank", null)),
+      ...(_isV41Profile ? {
+        o_lora_rank: _intOrNull(dget(inner, "o_lora_rank", null)),
+        o_groups: _intOrNull(dget(inner, "o_groups", null)),
+        model_type: _modelType,
+        architectures: _architectures,
+        kv_source_layer_ids: (function () {
+          const a = dget(inner, "kv_source_layer_ids", null);
+          return Array.isArray(a) ? a.map((x) => Math.trunc(x)) : null;
+        })(),
+        index_source_layer_ids: (function () {
+          const a = dget(inner, "index_source_layer_ids", null);
+          return Array.isArray(a) ? a.map((x) => Math.trunc(x)) : null;
+        })(),
+        candidate_source_layer_id: _intOrNull(dget(inner, "candidate_source_layer_id", null)),
+        candidate_topk_blocks: _intOrNull(dget(inner, "candidate_topk_blocks", null)),
+        candidate_block_size: _intOrNull(dget(inner, "candidate_block_size", null)),
+        dspark_markov_rank: _intOrNull(dget(inner, "dspark_markov_rank", null)),
+        dspark_target_layer_ids: (function () {
+          const a = dget(inner, "dspark_target_layer_ids", null);
+          return Array.isArray(a) ? a.map((x) => Math.trunc(x)) : null;
+        })(),
+      } : {}),
       num_attention_heads: _intOrNull(dget(inner, "num_attention_heads", null)),
       n_routed_experts: _intOrNull(nRoutedExpertsCfg),
       n_shared_experts: _intOrNull(dget(inner, "n_shared_experts", null)),

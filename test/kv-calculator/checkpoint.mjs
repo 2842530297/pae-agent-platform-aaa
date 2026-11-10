@@ -1,0 +1,198 @@
+/* checkpoint.mjs — 权重分片(逐模块)的纯函数单测:不联网,只喂合成张量清单。
+ *
+ * checkpoint.js 负责从 ModelScope 读取 safetensors header(见 js/checkpoint.js),
+ * 这里锁定它最容易出错的纯逻辑:模块归类、MTP 识别、切分规则、辅助张量归并。
+ *
+ * 运行: node test/kv-calculator/checkpoint.mjs */
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "frontend", "kv-calculator");
+const load = (rel) => require(path.join(root, rel));
+
+["js/engine/util.js", "js/engine/data.js", "js/engine/common.js", "js/engine/device.js",
+  "js/engine/profile.js", "js/engine/layout.js", "js/engine/layout_v4.js", "js/engine/layout_v41.js",
+  "js/engine/layout_glm.js", "js/engine/analysis.js", "js/engine/evaluate.js",
+  "js/models.js", "js/visualizer_catalog.js", "js/repo_meta.js", "js/checkpoint.js", "js/format.js"].forEach(load);
+const KVC = globalThis.KVC;
+const CP = KVC.checkpoint;
+
+let passed = 0, failed = 0;
+function eq(actual, expected, msg) {
+  if (Object.is(actual, expected)) { passed++; }
+  else { failed++; console.error(`  FAIL ${msg}: got ${String(actual)}, want ${String(expected)}`); }
+}
+
+const DT = { BF16: 2, F32: 4, I8: 1, F8_E4M3: 1 };
+function T(name, dtype, shape) {
+  const numel = shape.reduce((a, b) => a * b, 1);
+  return { name: name, dtype: dtype, shape: shape, bytes: numel * (DT[dtype] || 0) };
+}
+
+// ---------- 模块归类 ----------
+console.log("模块归类:");
+eq(CP.classifyTensor("model.layers.0.self_attn.q_a_proj.weight"), "attention", "q_a_proj → attention");
+eq(CP.classifyTensor("model.layers.0.self_attn.o_proj.weight"), "attention", "o_proj → attention");
+eq(CP.classifyTensor("model.layers.0.mlp.experts.17.gate_proj.weight"), "routed_expert", "routed 专家");
+eq(CP.classifyTensor("model.layers.0.mlp.shared_experts.gate_proj.weight"), "shared_expert", "共享专家");
+eq(CP.classifyTensor("model.layers.0.mlp.gate.weight"), "router", "router gate");
+eq(CP.classifyTensor("model.layers.0.mlp.gate_proj.weight"), "dense_mlp", "dense mlp(3 层)");
+eq(CP.classifyTensor("model.layers.0.input_layernorm.weight"), "norm", "layernorm");
+eq(CP.classifyTensor("model.embed_tokens.weight"), "embedding", "embed");
+eq(CP.classifyTensor("lm_head.weight"), "lm_head", "lm_head");
+eq(CP.classifyTensor("model.layers.61.shared_head.head.weight"), "lm_head", "MTP 的 shared_head");
+eq(CP.classifyTensor("model.vision_model.encoder.w"), "vision", "vision tower");
+
+// ---------- MTP 识别 ----------
+console.log("MTP 识别:");
+eq(CP.isMtpTensor("model.layers.3.self_attn.q_proj.weight", 61), false, "主干层不算 MTP");
+eq(CP.isMtpTensor("model.layers.61.self_attn.q_proj.weight", 61), true, "层号 ≥ 主干层数");
+eq(CP.isMtpTensor("model.layers.61.eh_proj.weight", 61), true, "eh_proj");
+eq(CP.isMtpTensor("model.layers.61.shared_head.head.weight", 61), true, "shared_head");
+eq(CP.isMtpTensor("mtp.layers.0.self_attn.q_proj.weight", 0), true, "独立 mtp 命名");
+eq(CP.isMtpTensor("model.layers.3.eh_proj.weight", 0), true, "eh_proj 无层数也能识别");
+
+// ---------- 逐模块行 ----------
+console.log("逐模块行:");
+const tensors = [
+  T("model.layers.0.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+  T("model.layers.1.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+  T("model.layers.0.self_attn.q_proj.weight_scale", "F32", [4096]),
+  T("model.layers.0.mlp.experts.0.gate_proj.weight", "I8", [2048, 7168]),
+  T("model.layers.0.mlp.experts.1.gate_proj.weight", "I8", [2048, 7168]),
+  T("model.layers.0.mlp.shared_experts.gate_proj.weight", "I8", [2048, 7168]),
+  T("model.layers.0.mlp.gate.weight", "BF16", [256, 7168]),
+  T("model.layers.0.input_layernorm.weight", "BF16", [4096]),
+  T("model.embed_tokens.weight", "BF16", [129280, 4096]),
+  T("lm_head.weight", "F32", [129280, 4096]),
+  T("model.layers.61.eh_proj.weight", "BF16", [4096, 8192]),
+  T("model.layers.61.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+];
+const opts = { tp: 8, ep: 8, isMoe: true, mainLayers: 61, enableMtp: false };
+const noMtp = CP.rowsFromTensors(tensors, opts);
+const row = (res, name) => res.rows.find((r) => r.module === name) || null;
+
+const qproj = row(noMtp, "self_attn.q_proj");
+eq(Boolean(qproj), true, "存在 self_attn.q_proj 行");
+eq(qproj.shard, "÷TP8", "attention ÷TP");
+eq(qproj.count, 2, "权重张量单独成行(2 层)");
+eq(qproj.full_bytes, 2 * 4096 * 4096 * 2, "权重行全模型字节 = 2 层权重");
+eq(qproj.per_bytes, 2 * 4096 * 4096 * 2 / 8, "每卡 = 模块权重 / TP");
+eq(qproj.formula.indexOf("bf16_bytes(4096 × 4096)") === 0, true, "公式带字节函数名");
+eq(qproj.formula.indexOf("layers(2)") > 0, true, "只出现在部分层 → layers(N)");
+// 辅助张量单独成行
+const qScale = row(noMtp, "self_attn.q_proj.weight_scale");
+eq(Boolean(qScale), true, "weight_scale 单独一行");
+eq(qScale.formula.indexOf("fp32_bytes(4096)") === 0, true, "辅助张量有自己的公式");
+eq(qScale.full_bytes, 4096 * 4, "辅助张量单独计数");
+
+const routed = row(noMtp, "mlp.experts.*.gate_proj");
+eq(routed.shard, "÷EP8", "routed 专家 ÷EP");
+eq(routed.full_bytes, 2 * 2048 * 7168, "专家按 EP 切分前是全模型字节");
+eq(routed.formula.indexOf("n_routed_experts(2)") > 0, true, "专家行带专家数具名倍数");
+eq(routed.per_bytes, 2 * 2048 * 7168 / 8, "专家每卡 = 全模型 / EP");
+
+const shared = row(noMtp, "mlp.shared_experts.gate_proj");
+eq(shared.shard, "÷TP8", "共享专家 ÷TP");
+
+eq(row(noMtp, "mlp.gate").shard, "全量", "router gate 全量");
+eq(row(noMtp, "embed_tokens").shard, "全量", "MoE 的 embedding 全量");
+eq(row(noMtp, "lm_head").shard, "全量", "MoE 的 lm_head 全量");
+eq(row(noMtp, "input_layernorm").shard, "全量", "norm 全量");
+
+eq(row(noMtp, "MTP·eh_proj"), null, "spec=0 时剔除 MTP");
+eq(row(noMtp, "MTP·self_attn.q_proj"), null, "spec=0 时剔除 MTP attention");
+const withMtp = CP.rowsFromTensors(tensors, Object.assign({}, opts, { enableMtp: true }));
+eq(Boolean(row(withMtp, "MTP·eh_proj")), true, "spec>0 时保留 MTP");
+eq(row(withMtp, "MTP·self_attn.q_proj").shard, "÷TP8", "MTP 非专家 ÷TP");
+eq(withMtp.totalFullBytes > noMtp.totalFullBytes, true, "MTP 计入全模型总量");
+
+// engram:n-gram 条件记忆表 → host 内存(全模型计数、每卡 0)
+const eng = CP.rowsFromTensors([
+  T("layers.14.engram.embed.weight", "F8_E4M3", [1000, 256]),
+  T("model.layers.0.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+], { tp: 8, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false });
+const engRow = row(eng, "engram.embed");
+eq(CP.classifyTensor("layers.14.engram.embed.weight"), "engram", "engram 张量归类");
+eq(Boolean(engRow), true, "有 engram 行");
+eq(engRow.shard, "host（CPU offload）", "engram 标 host");
+eq(engRow.per_bytes, 0, "engram 不计每卡显存");
+eq(engRow.full_bytes, 1000 * 256, "engram 全模型字节照常统计");
+eq(eng.totalFullBytes, 1000 * 256 + 4096 * 4096 * 2, "全模型合计包含 engram");
+
+// 稠密模型:embedding/lm_head ÷TP
+const dense = CP.rowsFromTensors([
+  T("model.embed_tokens.weight", "BF16", [32000, 4096]),
+  T("lm_head.weight", "BF16", [32000, 4096]),
+], { tp: 4, ep: 4, isMoe: false, mainLayers: 32, enableMtp: false });
+eq(row(dense, "embed_tokens").shard, "÷TP4", "稠密模型 embedding ÷TP");
+eq(row(dense, "lm_head").shard, "÷TP4", "稠密模型 lm_head ÷TP");
+
+// 排序:attention 在 routed 之前,MTP 永远在最后
+const order = withMtp.rows.map((r) => r.module);
+eq(order.indexOf("self_attn.q_proj") < order.indexOf("mlp.experts.*.gate_proj"), true,
+  "attention 排在 routed 专家之前");
+eq(order[order.length - 1].indexOf("MTP·") === 0, true, "MTP 行排在最后");
+
+// dtype 字节(漏掉 E8M0 会把 V4.1 官方 checkpoint 少算 ~4.6%)
+eq(CP.dtypeBytes("BF16"), 2, "BF16 = 2 B");
+eq(CP.dtypeBytes("I8"), 1, "I8 = 1 B");
+eq(CP.dtypeBytes("F8_E4M3"), 1, "FP8 E4M3 = 1 B");
+eq(CP.dtypeBytes("F8_E8M0"), 1, "E8M0 块缩放 = 1 B");
+eq(CP.dtypeBytes("F4_E2M1"), 0.5, "FP4 E2M1 = 0.5 B");
+eq(CP.dtypeBytes("NOPE"), 0, "未知 dtype = 0");
+
+// resolve 直链(owner 来自权重下拉:原始仓库或 Eco-Tech)
+eq(CP.resolveUrl("Eco-Tech", "DeepSeek-V3.2-w8a8-mtp-QuaRot", "config.json"),
+  "https://modelscope.cn/models/Eco-Tech/DeepSeek-V3.2-w8a8-mtp-QuaRot/resolve/master/config.json",
+  "ModelScope resolve 直链");
+eq(CP.resolveUrl("deepseek-ai", "DeepSeek-V4-Flash-0731", "config.json"),
+  "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4-Flash-0731/resolve/master/config.json",
+  "原始权重仓库 resolve 直链");
+
+// ---------- 仓库 → 量化格式(repo_meta.js,纯函数) ----------
+console.log("仓库量化推导:");
+const R = KVC.repo;
+eq(R.quantFromConfig({ quantization_config: { quant_method: "fp8" }, expert_dtype: "fp4" }).quant,
+  "fp8", "config: fp8");
+eq(R.quantFromConfig({ quantization_config: { quant_method: "fp8" }, expert_dtype: "fp4" }).expertDtype,
+  "fp4", "config: expert fp4");
+eq(R.quantFromConfig({ text_config: { quantization_config: { quant_method: "w8a8" } } }).quant,
+  "w8a8", "config: text_config 里的 w8a8");
+eq(R.quantFromConfig({}).quant, null, "无 quantization_config → null");
+eq(R.quantFromConfig(null).quant, null, "无 config → null");
+eq(R.quantFromRepoName("DeepSeek-V4-Flash-0731-w8a8"), "w8a8", "仓库名 w8a8");
+eq(R.quantFromRepoName("GLM-5.1-w4a8c8"), "w4a8", "仓库名 w4a8c8 → w4a8");
+eq(R.quantFromRepoName("GLM-5.1-w4a4c8-mxfp4"), "fp4", "仓库名 mxfp4 → fp4");
+eq(R.quantFromRepoName("Qwen3-32B"), "bf16", "无量化后缀 → bf16");
+eq(R.normalizeQuant("W8A8"), "w8a8", "目录 quant 归一化");
+eq(R.normalizeQuant("w4a8"), "w4a8", "w4a8 归一化");
+eq(R.normalizeQuant(""), null, "空 quant → null");
+
+// ---------- MTP / DSpark 能力检测 ----------
+console.log("MTP/DSpark 能力:");
+eq(R.capsFromConfig({ num_nextn_predict_layers: 1 }).mtp, true, "config nextn=1 → MTP");
+eq(R.capsFromConfig({ num_nextn_predict_layers: 0 }).mtp, false, "config nextn=0 → 无 MTP");
+eq(R.capsFromConfig({}).mtp, false, "空 config → 无 MTP");
+eq(R.capsFromConfig({ text_config: { dspark_target_layer_ids: [37, 38, 39] } }).dspark, true,
+  "text_config 里的 dspark_target_layer_ids → DSpark");
+eq(R.capsFromConfig({ dspark_block_size: 5 }).dspark, true, "dspark_block_size → DSpark");
+eq(R.capsFromConfig({ num_nextn_predict_layers: 1 }).dspark, false, "普通 MTP 不算 DSpark");
+eq(CP.capabilitiesFromTensors([
+  T("model.layers.0.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+], 61).mtp, false, "只有主干张量 → 无 MTP");
+eq(CP.capabilitiesFromTensors([
+  T("model.layers.61.eh_proj.weight", "BF16", [4096, 8192]),
+], 61).mtp, true, "eh_proj/layer≥主干 → MTP");
+eq(CP.capabilitiesFromTensors([
+  T("model.layers.0.self_attn.q_proj.weight", "BF16", [4096, 4096]),
+  T("model.layers.61.mlp.experts.0.gate_proj.weight", "I8", [2048, 7168]),
+], 61).mtp, true, "draft 层专家 → MTP");
+eq(CP.capabilitiesFromTensors([
+  T("model.layers.61.markov_w1.weight", "BF16", [256, 4096]),
+], 61).dspark, true, "markov head → DSpark");
+
+console.log(`\ncheckpoint: ${passed} passed, ${failed} failed`);
+if (failed) process.exitCode = 1;

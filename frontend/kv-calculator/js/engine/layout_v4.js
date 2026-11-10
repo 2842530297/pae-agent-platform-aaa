@@ -199,61 +199,61 @@
       per_bytes: Math.round(perBytes === undefined ? fullBytes : perBytes),
     });
     const f = (x) => Math.trunc(x).toLocaleString("en-US");
-    addRow("wq_a",
+    addRow(`wq_a（${N} 层）`,
       `attention_weight_bytes(q_lora_rank(${QL}), hidden_size(${H}), quant=${attnQ}) × num_hidden_layers(${N})`,
       mod(QL, H, attnQ) * N, "全量");
-    addRow("wkv",
+    addRow(`wkv（${N} 层）`,
       `attention_weight_bytes(kv_lora_rank(512), hidden_size(${H}), quant=${attnQ}) × num_hidden_layers(${N})`,
       mod(512, H, attnQ) * N, "全量");
-    addRow("wq_b",
+    addRow(`wq_b（${N} 层）`,
       `attention_weight_bytes(num_attention_heads(${heads}) × head_dim(${headDim}), q_lora_rank(${QL}), quant=${attnQ}) × num_hidden_layers(${N})` +
       (dsaCp ? "" : " · DSA CP 关 → ColumnParallel"),
-      wqbAll, dsaCp ? "全量" : `÷tensor_parallel_size(${tp})`, wqbAll / wqbDiv);
-    addRow("wo_a",
+      wqbAll, dsaCp ? "全量" : `÷TP(${tp})`, wqbAll / wqbDiv);
+    addRow(`wo_a（${N} 层）`,
       `bf16_bytes(2 × hidden_size(${H}), hidden_size(${H})) × num_hidden_layers(${N})`,
-      bf16(2 * H, H) * N, `÷tensor_parallel_size(${tp})`, bf16(2 * H, H) * N / tp);
-    addRow("wo_b",
+      bf16(2 * H, H) * N, `÷TP(${tp})`, bf16(2 * H, H) * N / tp);
+    addRow(`wo_b（${N} 层）`,
       `bf16_bytes(hidden_size(${H}), 2 × hidden_size(${H})) × num_hidden_layers(${N})`,
-      bf16(H, 2 * H) * N, `÷tensor_parallel_size(${tp})`, bf16(H, 2 * H) * N / tp);
-    addRow("gate.weight",
+      bf16(H, 2 * H) * N, `÷TP(${tp})`, bf16(H, 2 * H) * N / tp);
+    addRow(`gate.weight（${N} 层）`,
       `n_routed_experts(${E}) × hidden_size(${H}) × bf16_bytes(2 B/param) × num_hidden_layers(${N})`,
       bf16(E, H) * N, "全量");
-    addRow("gate.bias",
+    addRow(`gate.bias（${N} 层）`,
       `n_routed_experts(${E}) × fp32_bytes(4 B) × num_hidden_layers(${N})`,
       E * 4 * N, "全量");
-    addRow("compressor_c4",
+    addRow(`compressor_c4（${nR4} 层）`,
       `compressor_c4_bytes(${f(comp4)}) × ratio_4_layers(${nR4})`,
       comp4 * nR4, "全量");
-    addRow("compressor_c128",
+    addRow(`compressor_c128（${nR128} 层）`,
       `compressor_c128_bytes(${f(comp128)}) × ratio_128_layers(${nR128})`,
       comp128 * nR128, "全量");
-    addRow("indexer",
+    addRow(`indexer（${nR4} 层）`,
       `indexer_bytes(${f(idx)}) × ratio_4_layers(${nR4})`,
       idx * nR4, "全量");
-    addRow("shared_experts.w1",
+    addRow(`shared_experts.w1（${N} 层）`,
       `shared_w1_bytes(${f(mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
       mod(MI, H, expertQ) * N, "全量");
-    addRow("shared_experts.w2",
+    addRow(`shared_experts.w2（${N} 层）`,
       `shared_w2_bytes(${f(mod(H, MI, expertQ))}) × num_hidden_layers(${N})`,
       mod(H, MI, expertQ) * N, "全量");
-    addRow("shared_experts.w3",
+    addRow(`shared_experts.w3（${N} 层）`,
       `shared_w3_bytes(${f(mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
       mod(MI, H, expertQ) * N, "全量");
-    addRow("routed_experts.w1",
+    addRow(`routed_experts.w1（${N} 层）`,
       `routed_w1_bytes(${f(E * mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(MI, H, expertQ) * N, `÷expert_parallel_size(${ep})`, E * mod(MI, H, expertQ) * N / ep);
-    addRow("routed_experts.w2",
+      E * mod(MI, H, expertQ) * N, `÷EP(${ep})`, E * mod(MI, H, expertQ) * N / ep);
+    addRow(`routed_experts.w2（${N} 层）`,
       `routed_w2_bytes(${f(E * mod(H, MI, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(H, MI, expertQ) * N, `÷expert_parallel_size(${ep})`, E * mod(H, MI, expertQ) * N / ep);
-    addRow("routed_experts.w3",
+      E * mod(H, MI, expertQ) * N, `÷EP(${ep})`, E * mod(H, MI, expertQ) * N / ep);
+    addRow(`routed_experts.w3（${N} 层）`,
       `routed_w3_bytes(${f(E * mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(MI, H, expertQ) * N, `÷expert_parallel_size(${ep})`, E * mod(MI, H, expertQ) * N / ep);
+      E * mod(MI, H, expertQ) * N, `÷EP(${ep})`, E * mod(MI, H, expertQ) * N / ep);
     addRow("embed",
       `vocab_size(${V}) × hidden_size(${H}) × bf16_bytes(2 B/param)`,
-      emb, `÷tensor_parallel_size(${tp})`, emb / tp);
+      emb, `÷TP(${tp})`, emb / tp);
     addRow("lm_head",
       `vocab_size(${V}) × hidden_size(${H}) × fp32_bytes(4 B/param)`,
-      lmHead, `÷tensor_parallel_size(${tp})`, lmHead / tp);
+      lmHead, `÷TP(${tp})`, lmHead / tp);
     if (mtpFull > 0) {
       addRow("MTP / DSpark",
         `mtp_full_bytes(${f(mtpFull)})`,

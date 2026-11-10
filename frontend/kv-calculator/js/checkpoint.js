@@ -1,0 +1,463 @@
+/* checkpoint.js — 从 ModelScope 直链读取 safetensors 头部,按模块汇总权重。
+ *
+ * 直接用 infer-memory-visualizer 的取数方式:
+ *   resolve 直链(modelscope.cn/models/<owner>/<repo>/resolve/master/<file>)开放 CORS 且支持
+ *   HTTP Range,因此在浏览器里可以只拉每个分片的 header(8 字节长度字段 + header JSON),
+ *   不下载权重本体。index.json 提供分片清单与 张量→分片 映射(用于剔除同名旧副本)。
+ *   owner 来自权重下拉(原始仓库 deepseek-ai/… 或 Eco-Tech/…)。
+ *
+ * 产出的行与引擎 weight_rows 同构:{ module, formula, full_bytes, shard, per_bytes },
+ * 全模型 B 是 checkpoint 真实字节,每卡 B 按模块规则切分(专家 ÷EP、注意力/稠密/共享 ÷TP、
+ * 稠密模型 embedding/lm_head ÷TP、MoE 复制、norm/router 复制)。 */
+;(function (global) {
+  "use strict";
+  const KVC = (global.KVC = global.KVC || {});
+
+  const REF = "master";
+  const CONCURRENCY = 8;
+  const REQ_TIMEOUT_MS = 30000;      // 分片 header(小请求)
+  const INDEX_TIMEOUT_MS = 180000;   // index.json 可达 30 MB+(Kimi-K2.5 34 MB),慢链路要放宽
+  const RETRIES = 2;                 // 失败重试次数(索引/分片)
+
+  const DTYPE_BYTES = {
+    F64: 8, F32: 4, F16: 2, BF16: 2, I64: 8, I32: 4, I16: 2, I8: 1,
+    U8: 1, BOOL: 1, F8_E4M3: 1, F8_E5M2: 1, I4: 0.5, U4: 0.5,
+    // 块级量化缩放(DeepSeek-V4.1 官方 checkpoint 大量使用):E8M0 是 1 B/元素的 scale,
+    // 专家张量按 1/16 比例附带;漏掉会把整模型少算 ~4.6%(see 2026-11-10 对账)
+    F8_E8M0: 1, F8_UE8M0: 1, F4_E2M1: 0.5, U16: 2, U32: 4,
+  };
+
+  const INDEX_CANDIDATES = [
+    "model.safetensors.index.json",
+    "quant_model_weights.safetensors.index.json",
+    "pytorch_model.safetensors.index.json",
+    "quant_model_weight_w8a8_dynamic.safetensors.index.json",
+    "quant_model_weights.index.json",
+  ];
+  const SINGLE_CANDIDATES = [
+    "model.safetensors", "quant_model_weights.safetensors",
+    "quant_model_weight_w8a8.safetensors",
+  ];
+  const OPTIONAL_SHARDS = ["optional/quarot.safetensors", "quarot.safetensors"];
+
+  // ---------- HTTP ----------
+  function resolveUrl(owner, repo, file) {
+    if (KVC.repo && KVC.repo.resolveUrl) return KVC.repo.resolveUrl(owner, repo, file);
+    return `https://modelscope.cn/models/${owner}/${repo}/resolve/${REF}/${file}`;
+  }
+
+  async function req(url, headers, timeoutMs) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs || REQ_TIMEOUT_MS);
+    try {
+      return await fetch(url, { headers: headers || {}, signal: ctl.signal });
+    } finally { clearTimeout(timer); }
+  }
+
+  /** 带重试的请求:网络抖动/超时不再让整张表退回粗粒度分片。 */
+  async function reqRetry(url, headers, timeoutMs, tries) {
+    let lastErr = null;
+    const n = tries === undefined ? RETRIES + 1 : tries;
+    for (let i = 0; i < n; i++) {
+      try {
+        const res = await req(url, headers, timeoutMs);
+        if (res.ok || res.status === 404) return res;
+        lastErr = new Error(`HTTP ${res.status}`);
+      } catch (e) {
+        lastErr = e;
+      }
+      if (i < n - 1) await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+    }
+    throw lastErr || new Error("请求失败");
+  }
+
+  async function mapWithConcurrency(items, limit, fn) {
+    const out = new Array(items.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (;;) {
+        const i = cursor++;
+        if (i >= items.length) return;
+        out[i] = await fn(items[i], i);
+      }
+    });
+    await Promise.all(workers);
+    return out;
+  }
+
+  function readULong(buf) {
+    const dv = new DataView(buf);
+    if (typeof dv.getBigUint64 === "function") return Number(dv.getBigUint64(0, true));
+    return dv.getUint32(0, true) + dv.getUint32(4, true) * 4294967296;
+  }
+
+  // ---------- 分片清单 ----------
+  async function fetchManifest(owner, repo) {
+    for (const file of INDEX_CANDIDATES) {
+      let res;
+      try { res = await reqRetry(resolveUrl(owner, repo, file), null, INDEX_TIMEOUT_MS); }
+      catch (e) { continue; }
+      if (!res.ok) continue;
+      let idx;
+      try { idx = await res.json(); } catch (e) { continue; }
+      const wm = idx && idx.weight_map;
+      if (!wm || typeof wm !== "object") continue;
+      const shards = Array.from(new Set(Object.values(wm)))
+        .filter((s) => typeof s === "string" && s.endsWith(".safetensors")).sort();
+      if (shards.length) return { shards: shards, weightMap: wm };
+    }
+    for (const file of SINGLE_CANDIDATES) {
+      try {
+        const res = await reqRetry(resolveUrl(owner, repo, file), { Range: "bytes=0-7" });
+        if (res.ok) return { shards: [file], weightMap: null };
+      } catch (e) { /* 不存在 */ }
+    }
+    throw new Error("未找到 safetensors 权重清单");
+  }
+
+  async function fetchOptionalShards(owner, repo) {
+    const found = [];
+    await mapWithConcurrency(OPTIONAL_SHARDS, OPTIONAL_SHARDS.length, async (file) => {
+      try {
+        const res = await reqRetry(resolveUrl(owner, repo, file), { Range: "bytes=0-7" }, REQ_TIMEOUT_MS, 1);
+        if (res.ok) found.push(file);
+      } catch (e) { /* 不存在 */ }
+    });
+    return found;
+  }
+
+  // ---------- header 解析 ----------
+  async function fetchShardTensors(owner, repo, file) {
+    const url = resolveUrl(owner, repo, file);
+    let res = await reqRetry(url, { Range: "bytes=0-7" });
+    if (!res.ok) throw new Error(`header 长度读取失败: HTTP ${res.status}`);
+    const head = await res.arrayBuffer();
+    if (head.byteLength < 8) throw new Error("safetensors header 长度字段不足 8 字节");
+    const len = readULong(head);
+    if (!(len > 0 && len < 64 * 1024 * 1024)) throw new Error(`safetensors header 长度异常: ${len}`);
+    res = await reqRetry(url, { Range: `bytes=8-${8 + len - 1}` });
+    if (!res.ok) throw new Error(`header 读取失败: HTTP ${res.status}`);
+    const body = await res.arrayBuffer();
+    if (body.byteLength < len) throw new Error("safetensors header 被截断");
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(body, 0, len)));
+    const out = [];
+    for (const name of Object.keys(json)) {
+      if (name === "__metadata__") continue;
+      const info = json[name];
+      if (!info || !Array.isArray(info.shape)) continue;
+      const numel = info.shape.reduce((a, b) => a * b, 1);
+      const bytes = numel * (DTYPE_BYTES[String(info.dtype || "").toUpperCase()] || 0);
+      out.push({ name: name, dtype: String(info.dtype || ""), shape: info.shape.slice(), bytes: bytes });
+    }
+    return out;
+  }
+
+  const progressSubs = new Map();
+
+  function emitProgress(owner, repo, p) {
+    const fn = progressSubs.get(repoKey(owner, repo));
+    if (fn) fn(p);
+  }
+
+  async function fetchTensors(owner, repo, onProgress) {
+    const manifest = await fetchManifest(owner, repo);
+    const optional = await fetchOptionalShards(owner, repo);
+    const shards = manifest.shards.concat(optional.filter((f) => manifest.shards.indexOf(f) < 0));
+    let done = 0;
+    emitProgress(owner, repo, { done: 0, total: shards.length });
+    const lists = await mapWithConcurrency(shards, CONCURRENCY, async (shard) => {
+      const tensors = await fetchShardTensors(owner, repo, shard);
+      done += 1;
+      emitProgress(owner, repo, { done: done, total: shards.length });
+      if (manifest.weightMap && manifest.shards.indexOf(shard) >= 0) {
+        return tensors.filter((t) => manifest.weightMap[t.name] === shard);
+      }
+      return tensors;
+    });
+    return { tensors: lists.reduce((a, b) => a.concat(b), []), shards: shards.length };
+  }
+
+  // ---------- 模块归类(沿用 visualizer 的规则) ----------
+  const ENGRAM = ["engram", "ple."];
+  const VISION = ["vision", "visual", "projector", "patch_merge", "vae", "vision_model"];
+  const EMBEDDING = ["embed_tokens", "word_embedding", "wte."];
+  const LM_HEAD = ["lm_head", "final_fc", "score_head"];
+  const SHARED_EXPERT = ["shared_expert", "share_expert", "shared_mlp"];
+  const ROUTER = ["router", "expert_bias", "e_score", "tid2eid", ".gate.weight", ".gate.bias"];
+  const NORM = ["layernorm", "rmsnorm", "norm.weight", "norm.", "norm1", "norm2", "q_norm",
+    "k_norm", "kv_norm", "ln_1", "ln_2", "final_norm"];
+  const ATTENTION = ["attention", "attn", "q_proj", "k_proj", "v_proj", "o_proj", "wq", "wkv",
+    "q_a_proj", "q_b_proj", "kv_a_proj", "kv_b_proj", "index", "linear_attn",
+    "mamba", "a_log", "conv1d", "dt_bias", "mixer"];
+  const DENSE_MLP = ["gate_proj", "up_proj", "down_proj", "dense_h_to_4h", "dense_4h_to_h",
+    "fc1", "fc2", "linear_fc1", "linear_fc2", "mlp", "ffn"];
+  const OPROJ = ["o_proj", "out_proj", "wo_a", "wo_b"];
+
+  function includes(name, words) {
+    const n = name.toLowerCase();
+    return words.some((w) => n.indexOf(w) >= 0);
+  }
+
+  function classifyTensor(name) {
+    // Engram(n-gram 条件记忆表):默认 CPU offload,计入 host 内存,不占 NPU 显存
+    if (includes(name, ENGRAM) || /(^|\.)engram\./i.test(name) || /(^|\.)ple\./i.test(name)) {
+      return "engram";
+    }
+    if (includes(name, VISION)) return "vision";
+    if (includes(name, EMBEDDING) || /(^|\.)(embed|tok_emb)\./i.test(name)) return "embedding";
+    if (includes(name, LM_HEAD) || /(^|\.)head\./i.test(name)
+      || /(^|\.)shared_head\.(head|output)\./i.test(name)) return "lm_head";
+    if (includes(name, ["shared_expert_gate"])) return "router";
+    if (includes(name, SHARED_EXPERT)) return "shared_expert";
+    if (/(^|\.)routed_expert_(down|up)_proj\./i.test(name)) return "dense_mlp";
+    if (/(^|\.)routed_expert_norm\./i.test(name)) return "norm";
+    if (/(^|\.)experts?\./i.test(name)) return "routed_expert";
+    if (includes(name, ROUTER)) return "router";
+    if (name.toLowerCase().indexOf("expert") >= 0) return "routed_expert";
+    if (includes(name, NORM)) return "norm";
+    if (/(^|[._])moe(?=[._]|$)/i.test(name)) return "routed_expert";
+    if (includes(name, ATTENTION)) return "attention";
+    if (includes(name, DENSE_MLP)) return "dense_mlp";
+    return "other";
+  }
+
+  const CATEGORY_ORDER = {
+    attention: 0, shared_expert: 1, routed_expert: 2, dense_mlp: 3, router: 4,
+    norm: 5, embedding: 6, lm_head: 7, engram: 8, vision: 9, other: 10,
+  };
+
+  /** MTP/draft 张量:独立 mtp 命名、shared_head/eh_proj、或层号 ≥ 主干层数。 */
+  function isMtpTensor(name, mainLayers) {
+    if (/(^|\.)(mtp|mtp_layers|nextn_predict_layers)(\.|_)/i.test(name)) return true;
+    if (/(^|\.)shared_head(\.|$)/i.test(name)) return true;
+    if (/(^|\.)eh_proj(\.|$)/i.test(name)) return true;
+    const m = name.match(/(?:^|\.)layers\.(\d+)(?:\.|$)/);
+    return Boolean(m && mainLayers > 0 && Number(m[1]) >= mainLayers);
+  }
+
+  function divisorFor(category, mod, isMoe, tp, ep) {
+    if (category === "MTP") return mod === "routed_expert" ? ep : tp;
+    switch (mod) {
+      case "routed_expert": return ep;
+      case "shared_expert":
+      case "dense_mlp":
+      case "attention":
+      case "vision":
+        return tp;
+      case "embedding":
+      case "lm_head":
+        return isMoe ? 1 : tp;
+      case "engram":
+        return 1;
+      default:
+        return 1;
+    }
+  }
+
+  function shortName(name) {
+    return name
+      .replace(/^(model|transformer|language_model)\./, "")
+      .replace(/^layers\.\*\./, "")
+      .replace(/^model\.layers\.\*\./, "");
+  }
+
+  /** 参数张量后缀:量化辅助张量(scale/bias/deq_scale…)并入所属模块。 */
+  const PARAM_SUFFIX = /\.(weight|bias|weight_scale|weight_offset|weight_scale_inv|scale|offset|scales|zeros|qweight|qzeros|g_idx|deq_scale|quant_bias|input_scale|input_offset)$/;
+
+  /** DSpark 专属张量名(main_proj / markov head / dspark.*)。 */
+  const DSPARK_NAME = /(^|\.)(markov_w[12]|main_proj|dspark)(\.|$)/i;
+
+  /** 张量清单里是否真的带 MTP / DSpark 权重(spec 方式选项的依据)。 */
+  function capabilitiesFromTensors(tensors, mainLayers) {
+    let mtp = false, dspark = false;
+    for (const t of tensors || []) {
+      if (!mtp && isMtpTensor(t.name, mainLayers)) mtp = true;
+      if (!dspark && DSPARK_NAME.test(t.name)) dspark = true;
+      if (mtp && dspark) break;
+    }
+    return { mtp: mtp, dspark: dspark };
+  }
+
+  /** 存储 dtype → 计算式里的字节函数名(bf16_bytes / int8_bytes / fp8_bytes …)。 */
+  function dtypeFn(dtype) {
+    const d = String(dtype || "").toUpperCase();
+    if (d === "BF16") return "bf16";
+    if (d === "F16") return "fp16";
+    if (d === "F32") return "fp32";
+    if (d === "F64") return "fp64";
+    if (d === "I8" || d === "U8") return "int8";
+    if (d === "I4" || d === "U4") return "int4";
+    if (d === "F8_E4M3" || d === "F8_E5M2") return "fp8";
+    return d.toLowerCase();
+  }
+
+  /**
+   * 张量清单 → 逐模块行。
+   * opts: { tp, ep, isMoe, mainLayers, enableMtp }
+   */
+  function rowsFromTensors(tensors, opts) {
+    const tp = Math.max(1, Math.trunc(opts.tp || 1));
+    const ep = Math.max(1, Math.trunc(opts.ep || tp));
+    const isMoe = Boolean(opts.isMoe);
+    const mainLayers = Math.trunc(opts.mainLayers || 0);
+    const enableMtp = Boolean(opts.enableMtp);
+    const groups = new Map();
+    let totalFull = 0;
+    for (const t of tensors) {
+      if (!(t.bytes > 0)) continue;
+      const mtp = isMtpTensor(t.name, mainLayers);
+      if (mtp && !enableMtp) continue;
+      const mod = classifyTensor(t.name);
+      const category = mtp ? "MTP" : mod;
+      const divisor = divisorFor(category, mod, isMoe, tp, ep);
+      const display = shortName(t.name.replace(/\.\d+(?=\.|$)/g, ".*")).replace(PARAM_SUFFIX, "");
+      const key = [category, display, divisor].join("|");
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          module: display, category: category, mod: mod, divisor: divisor,
+          count: 0, full_bytes: 0, per_bytes: 0, sigs: new Map(),
+          layers: new Set(), experts: new Set(),
+        };
+        groups.set(key, g);
+      }
+      const numel = t.shape.reduce((a, b) => a * b, 1);
+      const bpe = numel ? t.bytes / numel : 0;
+      const lm = t.name.match(/(?:^|\.)layers\.(\d+)(?:\.|$)/);
+      if (lm) g.layers.add(Number(lm[1]));
+      const em = t.name.match(/\.experts?\.(\d+)(?:\.|$)/);
+      if (em) g.experts.add(Number(em[1]));
+      const suffix = (t.name.match(PARAM_SUFFIX) || [""])[0];
+      const sigKey = `${t.dtype}|${t.shape.join("x")}|${suffix}`;
+      let sig = g.sigs.get(sigKey);
+      if (!sig) {
+        sig = { dtype: t.dtype, shape: t.shape.slice(), bpe: bpe, count: 0, bytes: 0,
+          suffix: suffix, layers: new Set(), experts: new Set() };
+        g.sigs.set(sigKey, sig);
+      }
+      if (lm) sig.layers.add(Number(lm[1]));
+      if (em) sig.experts.add(Number(em[1]));
+      sig.count += 1;
+      sig.bytes += t.bytes;
+      g.count += 1;
+      g.full_bytes += t.bytes;
+      g.per_bytes += t.bytes / divisor;
+      totalFull += t.bytes;
+    }
+    // 每个 signature(权重 / weight_scale / weight_offset / scale …)各占一行:
+    // 量化辅助张量也单独计算,模块名后缀区分。
+    const rows = [];
+    for (const g of groups.values()) {
+      const sigs = Array.from(g.sigs.values()).sort((a, b) => b.bytes - a.bytes);
+      for (const sig of sigs) {
+        const isMtp = g.category === "MTP";
+        const nL = sig.layers.size, nE = sig.experts.size;
+        const layerName = isMtp ? "draft_layers"
+          : (mainLayers > 0 && nL === mainLayers ? "num_hidden_layers" : "layers");
+        const parts = [];
+        if (sig.count > 1) {
+          if (nL > 0 && nE > 1 && sig.count === nL * nE) {
+            parts.push(`${layerName}(${nL})`, `n_routed_experts(${nE})`);
+          } else if (nL > 0 && sig.count === nL) {
+            parts.push(`${layerName}(${nL})`);
+          } else if (nE > 1 && sig.count === nE) {
+            parts.push(`n_routed_experts(${nE})`);
+          } else {
+            parts.push(String(sig.count));
+          }
+        }
+        const shape = sig.shape.length ? sig.shape.join(" × ") : "1";
+        const formula = `${dtypeFn(sig.dtype)}_bytes(${shape})`
+          + (parts.length ? " × " + parts.join(" × ") : "");
+        const suffix = sig.suffix && sig.suffix !== ".weight" ? sig.suffix : "";
+        const row = {
+          module: g.module + suffix, category: g.category, mod: g.mod,
+          formula: formula, full_bytes: Math.round(sig.bytes), count: sig.count,
+        };
+        if (g.mod === "engram") {
+          row.shard = "host（CPU offload）";
+          row.host = true;
+          row.per_bytes = 0;
+        } else {
+          let shard;
+          if (g.category === "MTP") shard = g.mod === "routed_expert"
+            ? (ep > 1 ? "÷EP" + ep : "全量") : "÷TP" + tp;
+          else if (g.mod === "routed_expert") shard = ep > 1 ? "÷EP" + ep : "全量";
+          else if (g.mod === "shared_expert" || g.mod === "dense_mlp" || g.mod === "attention"
+            || g.mod === "vision") shard = "÷TP" + tp;
+          else if ((g.mod === "embedding" || g.mod === "lm_head") && !isMoe) shard = "÷TP" + tp;
+          else shard = "全量";
+          row.shard = shard;
+          row.per_bytes = Math.round(sig.bytes / g.divisor);
+        }
+        rows.push(row);
+      }
+    }
+    rows.sort((a, b) => {
+      const am = a.category === "MTP", bm = b.category === "MTP";
+      if (am !== bm) return am ? 1 : -1;
+      const ca = CATEGORY_ORDER[a.category] !== undefined ? CATEGORY_ORDER[a.category] : 11;
+      const cb = CATEGORY_ORDER[b.category] !== undefined ? CATEGORY_ORDER[b.category] : 11;
+      if (ca !== cb) return ca - cb;
+      if (a.full_bytes !== b.full_bytes) return b.full_bytes - a.full_bytes;
+      return a.module < b.module ? -1 : (a.module > b.module ? 1 : 0);
+    });
+    for (const r of rows) if (r.category === "MTP") r.module = "MTP·" + r.module;
+    return { rows: rows, totalFullBytes: totalFull };
+  }
+
+  // ---------- 缓存 ----------
+  const resultCache = new Map();   // repo → Promise<{tensors, shards}>
+  const pending = new Map();
+
+  function getCached(owner, repo) { return resultCache.get(repoKey(owner, repo)) || null; }
+
+  function repoKey(owner, repo) { return `${owner}/${repo}`; }
+
+  function fetchRepo(owner, repo, onProgress) {
+    const key = repoKey(owner, repo);
+    // 复用 pending promise 时也要更新订阅者,否则首次加载后重新渲染会丢掉进度
+    if (onProgress) progressSubs.set(key, onProgress);
+    if (resultCache.has(key)) return Promise.resolve(resultCache.get(key));
+    if (pending.has(key)) return pending.get(key);
+    const p = fetchTensors(owner, repo, onProgress).then((res) => {
+      resultCache.set(key, res);
+      pending.delete(key);
+      return res;
+    }, (err) => {
+      pending.delete(key);
+      throw err;
+    });
+    pending.set(key, p);
+    return p;
+  }
+
+  /** 模块行(带缓存);失败时抛错,由调用方保留引擎分片表。 */
+  async function moduleRowsFor(owner, repo, opts, onProgress) {
+    const res = await fetchRepo(owner, repo, onProgress);
+    const out = rowsFromTensors(res.tensors, opts);
+    out.caps = capabilitiesFromTensors(res.tensors, Math.trunc(opts.mainLayers || 0));
+    return out;
+  }
+
+  /** 已拉取过的仓库同步出模块行(用于参数变化时避免表格闪烁)。 */
+  function rowsFromCache(owner, repo, opts) {
+    const res = resultCache.get(repoKey(owner, repo));
+    if (!res) return null;
+    const out = rowsFromTensors(res.tensors, opts);
+    out.caps = capabilitiesFromTensors(res.tensors, Math.trunc(opts.mainLayers || 0));
+    return out;
+  }
+
+  KVC.checkpoint = {
+    moduleRowsFor: moduleRowsFor,
+    dtypeBytes: (d) => DTYPE_BYTES[String(d || "").toUpperCase()] || 0,
+    rowsFromTensors: rowsFromTensors,
+    rowsFromCache: rowsFromCache,
+    capabilitiesFromTensors: capabilitiesFromTensors,
+    classifyTensor: classifyTensor,
+    isMtpTensor: isMtpTensor,
+    getCached: getCached,
+    resolveUrl: resolveUrl,
+  };
+})(globalThis);

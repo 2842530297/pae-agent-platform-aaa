@@ -18,7 +18,7 @@ const load = (rel) => require(path.join(root, rel));
 ["js/engine/util.js", "js/engine/data.js", "js/engine/common.js", "js/engine/device.js",
   "js/engine/profile.js", "js/engine/layout.js", "js/engine/layout_v4.js", "js/engine/layout_v41.js",
   "js/engine/layout_glm.js", "js/engine/analysis.js", "js/engine/evaluate.js",
-  "js/models.js"].forEach(load);
+  "js/models.js", "js/visualizer_catalog.js"].forEach(load);
 const KVC = globalThis.KVC;
 
 let passed = 0, failed = 0;
@@ -57,8 +57,8 @@ console.log("DP>1 并发扩总:");
   eq(one.sweep[0].effective_concurrency, 10, "DP1 不变");
 }
 
-// ---------- V4.1-Flash-1017：DP8 / TP1 / EP8 / util 0.6 ----------
-console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 实测锚点:");
+// ---------- V4.1-Flash-1017：DP8 / TP1 / EP8 / util 0.6（无实测锚点，纯结构口径） ----------
+console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:");
 {
   const v41 = KVC.MODELS.families.find((f) => f.name === "DeepSeek")
     .models.find((x) => x.name === "DeepSeek-V4.1-Flash-1017");
@@ -70,18 +70,18 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 实测锚点:"
     model_config: v41.model_config,
   };
   const c = KVC.evaluate.evaluateFromConfig(input, {}).combinations[0];
-  eq(c.weight_per_npu_gb, 46.97, "V4.1 权重锚点 46.97 GiB");
-  eq(c.available_kv_gb, 2.84, "V4.1 KV memory 2.84 GiB");
+  eq(c.weight_per_npu_gb, 44.904, "V4.1 权重 = 结构值 44.904 GiB（不用实测锚点）");
+  eq(c.available_kv_gb, 7.156, "V4.1 KV memory 7.156 GiB（结构口径）");
   eq(c.steady_blocks_per_request, 137, "V4.1 steady = 137");
   eq(c.transient_blocks_per_request, 129, "V4.1 transient = 129");
   eq(c.admission_required_blocks, 856, "V4.1 admission required = 856（129+1+11×66）");
-  eq(c.num_blocks, 5816, "V4.1 num_blocks = floor(2.84 GiB / 524,288)");
-  eq(c.effective_concurrency.sweep[0].effective_concurrency, 304,
-    "V4.1 DP8 总并发 = 8 × 38 = 304");
+  eq(c.num_blocks, 14655, "V4.1 num_blocks = floor(7.156 GiB / 524,288)");
+  eq(c.effective_concurrency.sweep[0].effective_concurrency, 640,
+    "V4.1 DP8 总并发 = 640（max_num_seqs 封顶）");
   eq(c.effective_concurrency.max_num_seqs, 640,
     "V4.1 DP8 max_num_seqs 总数 = 80 × 8 = 640");
-  eq(c.max_concurrency_memory, 304, "V4.1 max_concurrency_memory 也含 DP8");
-  eq(c.weight_rows.rows.length, 25, "V4.1 逐模块权重 25 行（attention 按 wq_a/wkv/wq_b/wo_a/wo_b 拆开，DSpark attention 拆 2）");
+  eq(c.max_concurrency_memory, 640, "V4.1 max_concurrency_memory 也含 DP8");
+  eq(c.weight_rows.rows.length, 29, "V4.1 逐模块权重 29 行（attention、DSpark attention 都按 wq_a/wkv/q_norm/wq_b/wo_a/wo_b 拆开）");
   eq(c.weight_rows.total_per_bytes, 48215330120, "V4.1 结构合计 48,215,330,120 B");
 }
 
@@ -225,11 +225,11 @@ console.log("DSA CP 对 wq_b 分片:");
       num_speculative_tokens: 0 },
     model_config: flash.model_config,
   }, extra || {});
-  const wqbRow = (c) => (c.weight_rows.rows || []).find((r) => r.module === "wq_b");
+  const wqbRow = (c) => (c.weight_rows.rows || []).find((r) => r.module.indexOf("wq_b") === 0);
   const on = KVC.evaluate.evaluateFromConfig(mk(), {}).combinations[0];
   const off = KVC.evaluate.evaluateFromConfig(mk({ enable_dsa_cp: false }), {}).combinations[0];
   eq(wqbRow(on).shard, "全量", "DSA CP 开(默认) → wq_b 全量(复制)");
-  eq(wqbRow(off).shard, "÷tensor_parallel_size(4)", "DSA CP 关 → wq_b ÷TP4");
+  eq(wqbRow(off).shard, "÷TP(4)", "DSA CP 关 → wq_b ÷TP4");
   eq(wqbRow(off).per_bytes, Math.round(wqbRow(on).full_bytes / 4), "DSA CP 关 → 每卡 = 全量 / 4");
   eq(off.weight_per_npu_gb < on.weight_per_npu_gb, true,
     `DSA CP 关 → 每卡权重下降（${on.weight_per_npu_gb} → ${off.weight_per_npu_gb}）`);
@@ -255,9 +255,9 @@ console.log("V4.1(1017) attention 分片:");
     const row = (c, name) => (c.weight_rows.rows || []).find((r) => r.module.indexOf(name) === 0);
     eq(row(at4, "wq_a").shard, "全量", "V4.1 wq_a 复制（fused_wqa_wkv disable_tp）");
     eq(row(at4, "wkv").shard, "全量", "V4.1 wkv 复制");
-    eq(row(at4, "wq_b").shard, "÷tensor_parallel_size(4)", "V4.1 wq_b ÷TP4");
-    eq(row(at4, "wo_a").shard, "÷tensor_parallel_size(4)", "V4.1 wo_a ÷TP4");
-    eq(row(at4, "wo_b").shard, "÷tensor_parallel_size(4)", "V4.1 wo_b ÷TP4");
+    eq(row(at4, "wq_b").shard, "÷TP(4)", "V4.1 wq_b ÷TP4");
+    eq(row(at4, "wo_a").shard, "÷TP(4)", "V4.1 wo_a ÷TP4");
+    eq(row(at4, "wo_b").shard, "÷TP(4)", "V4.1 wo_b ÷TP4");
     eq(row(at4, "wq_b").per_bytes, Math.round(row(at4, "wq_b").full_bytes / 4), "V4.1 wq_b 每卡 = 全量/4");
     eq(at4.weight_rows.total_full_bytes, at1.weight_rows.total_full_bytes,
       "V4.1 TP 只改每卡，不改全模型合计");
@@ -375,6 +375,44 @@ console.log("量化格式 fp4 / fp4+fp8 + 设备门禁:");
     quantization: "fp4", device_type: "950PR", num_npus: 8, serving: { tp: 8 },
   }), {}).combinations[0];
   eq(ok.num_blocks > 0, true, "950PR + fp4 可计算");
+}
+
+// ---------- visualizer 目录:60 模型/96 权重 + 目录权重总量覆盖 ----------
+console.log("visualizer 目录模型:");
+{
+  const cat = KVC.VISUALIZER_CATALOG;
+  eq(cat && cat.vendors.length, 10, "目录厂商 10 个");
+  const nModels = cat.vendors.reduce((a, v) => a + v.models.length, 0);
+  eq(nModels, 60, "目录模型 60 个");
+  const nVar = cat.vendors.reduce((a, v) => a + v.models.reduce((b, m) => b + m.variants.length, 0), 0);
+  eq(nVar, 96, "目录权重变体 96 个");
+
+  let v0731 = null;
+  for (const v of cat.vendors) for (const m of v.models) {
+    if (m.name === "DeepSeek-V4-Flash-0731") v0731 = m.variants[0];
+  }
+  const c0731 = KVC.evaluate.evaluateFromConfig({
+    model: "DeepSeek-V4-Flash-0731", quantization: "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    weight_full_gb: v0731.weightBytes / Math.pow(2, 30),
+    serving: { tp: 8, ep: 8, max_model_len: 1048576, num_speculative_tokens: 7 },
+    model_config: v0731.config,
+  }, {}).combinations[0];
+  eq(c0731.weight_per_npu_gb, 39.1524, "已校准结构权重不被目录总量覆盖(39.1524)");
+
+  let hy3 = null;
+  for (const v of cat.vendors) for (const m of v.models) if (m.name === "Hy3") hy3 = m.variants[0];
+  const mkHy = (w) => KVC.evaluate.evaluateFromConfig({
+    model: "Hy3", quantization: hy3.quant || "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    weight_full_gb: w ? hy3.weightBytes / Math.pow(2, 30) : null,
+    serving: { tp: 8, ep: 8, max_model_len: 163840, num_speculative_tokens: 0 },
+    model_config: hy3.config,
+  }, {}).combinations[0];
+  const hyNo = mkHy(false), hyYes = mkHy(true);
+  eq(hyNo.weight_per_npu_gb > 0, true, "Hy3 目录条目可计算(权重>0)");
+  eq(hyYes.weight_per_npu_gb !== hyNo.weight_per_npu_gb, true, "目录权重总量对未校准口径生效");
+  eq(hyYes.num_blocks > 0, true, "Hy3 num_blocks > 0");
 }
 
 console.log(`\nv4_formula: ${passed} passed, ${failed} failed`);

@@ -199,6 +199,46 @@
       weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
     }
 
+    // 模型目录(visualizer)权重仓库实测总量 → 每卡权重:
+    // 用引擎自身在 TP1/EP1 的"全模型权重"求分片比例,再乘目录总量(weight_full_gb,GIB)。
+    {
+      const wFull = parseFloat(dget(opts, "weightFullGb", null));
+      // 只有"未定标"的权重口径才用目录总量缩放;v4/v41 的结构推导与日志锚点已校准,跳过
+      const calibrated = /^(v4_ckpt_analytic|v41_ckpt_analytic|log_anchor)/.test(String(weightSrc || ""))
+        || String(weightPerNpuSource || "").startsWith("cli_override");
+      if (Number.isFinite(wFull) && wFull > 0 && !calibrated) {
+        let fullEst = 0;
+        try {
+          if (v4Layout) {
+            const swFull = v4WeightPerRankStructural(profile, 1, 1,
+              String(quantization || ""), true, true,
+              { expertDtype: opts.expertDtype, dsaCp: opts.enableDsaCp });
+            fullEst = swFull ? swFull[0] : 0;
+          } else if (v41Layout) {
+            const swFull = v41WeightPerRank(profile, 1, 1);
+            fullEst = swFull ? swFull[0] : 0;
+          } else {
+            const swFull = epAwareWeightPerNpu(profile, { tp: 1, ep: 1 });
+            fullEst = swFull ? swFull[0] : 0;
+          }
+        } catch (e) { fullEst = 0; }
+        if (fullEst > 0) {
+          const scaleK = wFull / fullEst;
+          weightPerNpu *= scaleK;
+          weightSrc += `+catalog_total(×${roundN(scaleK, 3)})`;
+          const split = opts.weightSplit;
+          if (split && typeof split === "object") {
+            for (const key of Object.keys(split)) {
+              const it = split[key];
+              if (!Array.isArray(it)) continue;
+              if (typeof it[0] === "number") it[0] = roundN(it[0] * scaleK, 4);
+              if (typeof it[2] === "number") it[2] = roundN(it[2] * scaleK, 4);
+            }
+          }
+        }
+      }
+    }
+
     const freeHbm = hbm - osRes;
     const vllmBudget = freeHbm * util;
     let budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
@@ -771,6 +811,8 @@
     const inputLen = Math.trunc(dget(parallel, "input_len", null) || 0);
     // 手动指定的 KV Cache Memory(每卡/rank,GiB);空 = 走预算链
     const kvCacheMemoryGb = dget(parallel, "kv_cache_memory_gb", null);
+    // 模型目录的权重仓库总量(GiB,全模型);空=不覆盖
+    const weightFullGb = dget(parallel, "weight_full_gb", null);
     // KV 缓存精度:auto / fp8 / bf16。V4 用它选 DSV4 页表(A5 压缩表 vs A5_BF16 表);
     // 非 V4 分支只作为展示,不影响页大小。
     const kvCacheDtype = dget(parallel, "kv_cache_dtype", null)
@@ -928,6 +970,7 @@
             weightPerNpuOverride: sEpWeight,
             weightPerNpuSource: sEpSrc,
             weightSplit: sEpSplit,
+            weightFullGb: weightFullGb,
             numKeyValueHeads: dget(view, "num_key_value_heads", null),
             profile: view,
             runtimeSpecTokens: runtimeSpec,
@@ -1039,6 +1082,7 @@
         weightPerNpuOverride: epWeight,
         weightPerNpuSource: epSrc,
         weightSplit: epSplit,
+        weightFullGb: weightFullGb,
         numKeyValueHeads: dget(profile, "num_key_value_heads", null),
         profile: profile,
         runtimeSpecTokens: runtimeSpec,
@@ -1286,6 +1330,8 @@
       // experts 量化:auto / fp4 / fp8 / w8a8 / w4a8(默认取 model_config.expert_dtype)
       expert_dtype: dget(input, "expert_dtype", null),
       launch_block_size: dget(serving, "block_size", null),
+      // 模型目录(visualizer)权重仓库的实测总量(GiB,全模型);引擎按自身分片比例缩放到每卡
+      weight_full_gb: dget(input, "weight_full_gb", null),
       // DSA CP(默认开):关掉后 wq_b 从复制变成 ÷TP
       enable_dsa_cp: ("enable_dsa_cp" in input) ? input.enable_dsa_cp : null,
       profile: profile,

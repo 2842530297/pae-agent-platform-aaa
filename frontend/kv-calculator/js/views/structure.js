@@ -1,212 +1,224 @@
-/* structure.js — C4 结构分解:按分支渲染(V4 六组页 / GLM 双页型 / legacy 布局)+ 权重拆解表。 */
+/* structure.js — 权重分片表(逐模块:模块/计算式/全模型 B/分片/每卡 B)。
+   V4/V4.1 用引擎 weight_rows(结构推导);其余模型从 ModelScope 读取 checkpoint 的
+   safetensors header,按模块汇总真实字节(see js/checkpoint.js),读取完成前先显示
+   引擎分片的同构模块表。Per Token Size / KV Cache Size 的逐步过程已按需求隐藏。 */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
   const F = KVC.format;
   const { dget } = KVC.util;
 
+  const GIB = 1024 * 1024 * 1024;
+  let renderSeq = 0;
+
   function esc(s) { return F.escapeHtml(String(s)); }
+  function byteStr(v) {
+    if (v === null || v === undefined) return "—";
+    return Math.trunc(Number(v || 0)).toLocaleString("en-US");
+  }
+  function gibStr(v, digits) {
+    if (v === null || v === undefined) return "—";
+    return F.fmtGiB(Number(v) / GIB, digits === undefined ? 3 : digits);
+  }
 
-  function render(kv) {
-    const c = kv.combinations[0];
-    const G = (x) => F.fmtBytes(x);
-    // row(项, 公式, 计算, 值):公式列 muted 小字说明"如何算";计算列为实际数字算式
-    const row = (name, formula, calc, val, strong) =>
-      `<tr${strong ? ' class="total-row"' : ""}><td style="text-align:left">${name}</td>` +
-      `<td class="f-sym">${formula}</td>` +
-      `<td style="text-align:left">${calc}</td><td>${strong ? `<b>${val}</b>` : val}</td></tr>`;
-    const blockHtml = (rows) => `
-      <table class="data"><thead><tr><th style="text-align:left">项</th><th style="text-align:left">公式</th>` +
-      `<th style="text-align:left">计算</th><th>值</th></tr></thead>
-      <tbody>${rows.join("")}</tbody></table>`;
-    let html = "";
-
-    // ---------- Per Token Size 预估 ----------
-    const bpt = kv.kv_bytes_per_token;
-    if (kv.v4_structural) {
-      const v = kv.v4_structural;
-      const blk = v.block_size_resolved || 32;
-      // 页大小直接取引擎解析后的 pad1/pad2(A5 fp8 压缩页 ≠ bf16 main 页,不能用
-      // block×head_dim×2 反推,否则 A5 的 indexer 页会被算成 0)。
-      const mainPage = v.page_t2_bytes || (blk * (kv.num_key_value_heads || 1) * (kv.head_dim || 0) * 2);
-      const idxPage = (v.page_t1_bytes !== undefined && v.page_t1_bytes !== null)
-        ? v.page_t1_bytes : Math.max(0, (v.layer_tuple_page_bytes || 0) - mainPage);
-      const kvDt = v.kv_cache_dtype || "bf16";
-      html += blockHtml([
-        row("主/状态页 (pad2)", `芯片页表 · ${kvDt}`,
-          `page_t2`, G(mainPage)),
-        row("Indexer 页 (pad1)", "indexer K + scale",
-          `page_t1`, G(idxPage)),
-        row("层元组页", "pad2 + pad1",
-          `${G(mainPage)} + ${G(idxPage)}`, G(v.layer_tuple_page_bytes)),
-        row("pool_bpb", "层元组页 × 层数元组",
-          `${G(v.layer_tuple_page_bytes)} × ${v.num_layer_tuples}`, G(v.pool_bytes_per_block)),
-        row("Per Token Size", "pool_bpb ÷ block",
-          `${G(v.pool_bytes_per_block)} ÷ ${blk}`, G(bpt), true),
-      ]);
-    } else if (kv.glm_dsa_structural) {
-      const g = kv.glm_dsa_structural;
-      const ic = g.indexer_counts || {};
-      const blk = g.block_size_resolved || 128;
-      const idxTok = g.indexer_k_per_token_bytes + g.indexer_scale_per_token_bytes;
-      const lora = dget(kv, "kv_lora_rank", null), rope = dget(kv, "qk_rope_head_dim", null);
-      const mainCalc = (lora && rope) ? `(${lora} + ${rope}) × 2 B` : `${g.main_per_token_bytes / 2} × 2 B`;
-      const mtpN = g.mtp_layers || 0;
-      html += blockHtml([
-        row("MLA 主页", "(kv_lora_rank + qk_rope) × dtype", mainCalc,
-          `${g.main_per_token_bytes} B`),
-        row("indexer", "index_head_dim × int8 + scale × fp16",
-          `${g.indexer_k_per_token_bytes} × 1 B + ${g.indexer_scale_per_token_bytes} B`, `${idxTok} B`),
-        row(`full 层 × ${ic.full}`, "block × (主页 + indexer)",
-          `${blk} × (${g.main_per_token_bytes} + ${idxTok})`, G(g.full_page_bytes)),
-        row(`shared 层 × ${ic.shared}`, "block × 主页(共享 KV,无 indexer)",
-          `${blk} × ${g.main_per_token_bytes}`, G(g.shared_page_bytes)),
-        ...(mtpN ? [row(`MTP 层 × ${mtpN}`, "block × 主页",
-          `${blk} × ${g.main_per_token_bytes}`, G(mtpN * g.shared_page_bytes))] : []),
-        row("Σ页/块", "full数 × full页 + (shared+MTP)数 × shared页",
-          `${ic.full} × ${G(g.full_page_bytes)} + ${ic.shared + mtpN} × ${G(g.shared_page_bytes)}`,
-          G(g.sum_page_bytes_per_block), true),
-        row("Per Token Size", "Σ页/块 ÷ block",
-          `${G(g.sum_page_bytes_per_block)} ÷ ${blk}`, G(g.sum_page_bytes_per_block / blk), true),
-      ]);
-    } else {
-      const denom = 2 * (kv.num_key_value_heads || 0) * (kv.head_dim || 0) * 2;
-      const layersEq = denom ? bpt / denom : 0;
-      const rows = [
-        row("Per Token Size", "2(K+V) × KV层数 × kv_heads × head_dim × dtype",
-          `2 × ${F.fmtNum(layersEq, 0)} × ${kv.num_key_value_heads} × ${kv.head_dim} × 2 B`, G(bpt), true),
-      ];
-      if (kv.kv_page_alignment_factor && kv.kv_page_alignment_factor !== 1) {
-        rows.push(row("页对齐", "Per Token × 页对齐因子",
-          `${G(bpt)} × ${F.fmtNum(kv.kv_page_alignment_factor, 5)}`, "—"));
-      }
-      html += blockHtml(rows);
+  function innerConfig() {
+    const st = KVC.app && KVC.app.state;
+    if (!st) return null;
+    let raw = (st.currentModel && st.currentModel.model_config) || null;
+    if (!raw && st.currentVariant) raw = st.currentVariant.config;
+    if (!raw) return null;
+    let inner = KVC.profile.unwrapModelConfig(raw);
+    for (const nest of ["text_config", "llm_config", "language_config"]) {
+      if (inner && typeof inner[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
     }
-
-    document.getElementById("structure").innerHTML = html;
+    return (inner && typeof inner === "object") ? inner : null;
   }
 
-  /** KV Cache Size 预估(独立面板 #kv-size):num_gpu_blocks → 准入块数 → 准入并发 → KV Cache Size。 */
-  function renderKvSize(kv) {
-    const host = document.getElementById("kv-size");
-    if (!host) return;
-    const c = kv.combinations[0];
-    const G = (x) => F.fmtBytes(x);
-    const row = (name, formula, calc, val, strong) =>
-      `<tr${strong ? ' class="total-row"' : ""}><td style="text-align:left">${name}</td>` +
-      `<td class="f-sym">${formula}</td>` +
-      `<td style="text-align:left">${calc}</td><td>${strong ? `<b>${val}</b>` : val}</td></tr>`;
-    const nb = dget(c, "num_blocks", null);
-    const mc = dget(c, "max_concurrency_vllm", null);
-    const kvs = dget(c, "kv_cache_size", null);
-    const mml = dget(kv, "max_model_len", null);
-    if (!(nb && mc && kvs && mml)) { host.innerHTML = ""; return; }
-    const v4 = dget(c, "v4_layout", null);
-    const v41 = dget(c, "v41_layout", null);
-    // V4.1 直接用引擎算出的准入块数(required),其余分支按 num_blocks ÷ 准入并发反算
-    const nbpr = (v41 && dget(c, "num_blocks_per_request", null))
-      ? Math.trunc(c.num_blocks_per_request)
-      : Math.round(nb / mc);
-    const perBlock = v4 ? v4.pool_bytes_per_block
-      : (v41 ? v41.pool_bytes_per_block : c.block_size * (kv.kv_bytes_per_token || 0));
-    host.innerHTML = `
-      <table class="data"><thead><tr><th style="text-align:left">项</th><th style="text-align:left">公式</th>` +
-      `<th style="text-align:left">计算</th><th>值</th></tr></thead><tbody>${[
-        row("num_gpu_blocks", "⌊可用 KV ÷ 每 block 字节⌋",
-          `${F.fmtGiB(c.available_kv_gb)} ÷ ${G(perBlock)}`, String(nb)),
-        row("每请求准入块数", "Σ_组 ⌈满长度请求字节 ÷ 组页字节⌉",
-          v4 ? "6 组求和（window 组取 window−1+in_flight）"
-            : (v41 ? "cdiv(prompt, block) + 1 + 11 × swa 窗口组" : "num_blocks ÷ 准入并发（反算）"),
-          String(nbpr)),
-        row("准入并发", "num_gpu_blocks ÷ 每请求准入块数",
-          `${nb} ÷ ${nbpr}`, F.fmtNum(mc, 3)),
-        row("KV Cache Size", "准入并发 × max_model_len",
-          `${F.fmtNum(mc, 3)} × ${F.fmtTokens(mml)}`, F.fmtTokens(kvs), true),
-      ].join("")}</tbody></table>`;
+  // ---------- 渲染 ----------
+  const HEAD =
+    `<table class="data"><colgroup><col style="width:22%"><col style="width:32%">` +
+    `<col style="width:15%"><col style="width:15%"><col style="width:16%"></colgroup>` +
+    `<thead><tr><th style="text-align:left">模块</th>` +
+    `<th style="text-align:left">计算公式</th><th>模块权重</th>` +
+    `<th style="text-align:left">分片</th><th>每卡权重</th></tr></thead><tbody>`;
+
+  function tableHtml(rows, totalFullBytes, totalPerBytes) {
+    const body = rows.map((r) =>
+      `<tr><td style="text-align:left">${esc(r.module)}</td>` +
+      `<td style="text-align:left"><code>${esc(r.formula || "")}</code></td>` +
+      `<td>${byteStr(r.full_bytes)}</td>` +
+      `<td style="text-align:left">${esc(String(r.shard || "").replace(/复制/g, "全量"))}</td>` +
+      `<td>${byteStr(r.per_bytes)}</td></tr>`).join("");
+    const totalW = `<tr class="total-row"><td style="text-align:left">合计</td><td></td>` +
+      `<td>${byteStr(totalFullBytes)}（${gibStr(totalFullBytes, 3)}）</td>` +
+      `<td></td><td>${byteStr(totalPerBytes)}（${gibStr(totalPerBytes, 4)}）</td></tr>`;
+    return HEAD + body + totalW + `</tbody></table>`;
   }
 
-  /** 权重分片表(独立面板 #weight-split)。列:组件 / 全量权重 / 分片规则 / 每卡权重。 */
+  /** 引擎分片(粗粒度)转成同构模块表,作为 checkpoint 读取前的占位。 */
+  function fallbackRows(kv, c) {
+    const split = dget(c, "weight_per_rank_split", null);
+    if (!split || !Object.keys(split).length) return null;
+    const bd = dget(kv, "weight_breakdown", null) || {};
+    const ruleMult = (rule) => {
+      let m = rule.match(/÷EP(\d+)/);
+      if (m) return parseInt(m[1], 10);
+      m = rule.match(/÷TP(\d+)/);
+      if (m) return parseInt(m[1], 10);
+      if (rule === "复制") return 1;
+      return null;
+    };
+    const rows = [];
+    let totalFull = 0;
+    for (const key of Object.keys(split)) {
+      const item = split[key];
+      const perGb = Number(item[0]) || 0;
+      const rule = String(item[1] || "");
+      const mult = ruleMult(rule);
+      const fullBytes = mult === null ? null : perGb * mult * GIB;
+      if (fullBytes !== null) totalFull += fullBytes;
+      rows.push({
+        module: key,
+        formula: splitFormula(key, bd),
+        full_bytes: fullBytes,
+        shard: rule,
+        per_bytes: perGb * GIB,
+      });
+    }
+    return { rows: rows, totalFullBytes: totalFull };
+  }
+
+  function splitFormula(key, bd) {
+    const num = (v) => (v === null || v === undefined ? "?" : Number(v));
+    const q = bd.quant_llm_gb, rf = bd.routed_fraction;
+    if (key === "routed experts" || key === "MTP routed") {
+      if (q !== undefined && rf !== undefined) {
+        return (key === "MTP routed" ? `mtp_gb(${num(bd.mtp_gb)})` : `quant_llm_gb(${num(q)})`)
+          + ` × routed_fraction(${num(rf)})`;
+      }
+      if (bd.routed_experts_params_b !== undefined) {
+        return `routed_experts_params_b(${num(bd.routed_experts_params_b)}) × quant_bytes(${num(bd.quant_bytes)})`;
+      }
+    }
+    if (key === "rest（attn/linear/shared）" || key === "MTP rest") {
+      if (q !== undefined && rf !== undefined) {
+        return (key === "MTP rest" ? `mtp_gb(${num(bd.mtp_gb)})` : `quant_llm_gb(${num(q)})`)
+          + ` × (1 − routed_fraction(${num(rf)}))`;
+      }
+    }
+    if (key === "embedding + lm_head") return `embedding_lm_head_gb(${num(bd.embedding_lm_head_gb)})`;
+    if (key === "MTP 头") return `mtp_gb(${num(bd.mtp_gb)})`;
+    if (key === "vision tower") return `vision_gb(${num(bd.vision_gb)})`;
+    if (key === "w4a8 scale/offset") return `w4a8_scale_offset_gb(${num(bd.w4a8_scale_offset_gb)})`;
+    if (key === "routed experts + scale") {
+      return `routed_experts_params_b(${num(bd.routed_experts_params_b)}) × quant_bytes(${num(bd.quant_bytes)}) + scale`;
+    }
+    if (key === "shared/dense_mlp + attn + linear + gate") {
+      return `shared(${num(bd.shared_expert_params_b)}) + dense_mlp(${num(bd.dense_mlp_params_b)})`
+        + ` + attn(${num(bd.full_attn_params_b)}) + linear + gate(${num(bd.router_gate_params_b)})`;
+    }
+    return "";
+  }
+
+  function renderFallback(host, kv, c) {
+    const fb = fallbackRows(kv, c);
+    if (!fb) { host.innerHTML = ""; return false; }
+    const target = (Number(c.weight_per_npu_gb) || 0) * GIB;
+    // 每卡合计与引擎保持一致:粗粒度行的每卡值按比例归一到 weight_per_npu_gb
+    const perSum = fb.rows.reduce((a, r) => a + r.per_bytes, 0);
+    const k = perSum > 0 && target > 0 ? target / perSum : 1;
+    if (Math.abs(k - 1) > 1e-9) for (const r of fb.rows) r.per_bytes *= k;
+    host.innerHTML = tableHtml(fb.rows, fb.totalFullBytes, target);
+    return true;
+  }
+
+  // ---------- checkpoint 读取 ----------
+  function isMoeFromConfig(cfg, kv) {
+    const bd = dget(kv, "weight_breakdown", null) || {};
+    if (Number(bd.routed_experts_params_b) > 0) return true;
+    return Boolean(cfg && (cfg.n_routed_experts || cfg.num_experts || cfg.num_local_experts
+      || cfg.moe_intermediate_size));
+  }
+
+  function checkpointOptions(kv, c) {
+    const cfg = innerConfig() || {};
+    return {
+      tp: Number(c.tp) || 1,
+      ep: Number(c.ep) || Number(c.tp) || 1,
+      isMoe: isMoeFromConfig(cfg, kv),
+      mainLayers: Math.trunc(Number(cfg.num_hidden_layers) || 0),
+      enableMtp: Number(kv.num_speculative_tokens) > 0,
+    };
+  }
+
+  function totalPer(rows) {
+    return rows.reduce((a, r) => a + (Number(r.per_bytes) || 0), 0);
+  }
+
+  function loadCheckpoint(kv, c, host, opts, owner, repo) {
+    const seq = ++renderSeq;
+    host.innerHTML = "";
+    const app = KVC.app || {};
+    if (app.beginWeightLoad) app.beginWeightLoad(owner, repo);
+    let lastPaint = 0;
+    KVC.checkpoint.moduleRowsFor(owner, repo, opts, (p) => {
+      const now = Date.now();
+      if (now < lastPaint + 120 && p.done < p.total) return;
+      lastPaint = now;
+      if (seq === renderSeq && app.weightLoadProgress) app.weightLoadProgress(p.done, p.total);
+    }).then((res) => {
+      if (seq !== renderSeq) return;
+      if (!res || !res.rows.length) {
+        if (app.endWeightLoad) app.endWeightLoad({ error: true });
+        return;
+      }
+      host.innerHTML = tableHtml(res.rows, res.totalFullBytes, totalPer(res.rows));
+      // 权重文件里真实存在的 MTP 张量 → 回填 spec 方式选项
+      if (res.caps && app.onWeightCaps) app.onWeightCaps(res.caps);
+      if (app.endWeightLoad) {
+        app.endWeightLoad({ owner: owner, repo: repo, fullBytes: res.totalFullBytes,
+          perBytes: totalPer(res.rows) });
+      }
+    }).catch(() => {
+      if (seq !== renderSeq) return;
+      // 读不到 checkpoint 时退回引擎分片(同构模块表),保证仍有数字可看
+      renderFallback(host, kv, c);
+      if (app.endWeightLoad) app.endWeightLoad({ error: true });
+    });
+  }
+
+  // ---------- 入口 ----------
   function renderWeightSplit(kv) {
     const host = document.getElementById("weight-split");
     if (!host) return;
     const c = kv.combinations[0];
-    // 文档风格逐模块表:模块 / 计算式 / 全模型 B / 分片 / 每卡 B
-    const wr = dget(c, "weight_rows", null);
-    if (wr && Array.isArray(wr.rows) && wr.rows.length) {
-      const byte = (v) => Math.trunc(Number(v || 0)).toLocaleString("en-US");
-      // 固定列宽(见 style.css #weight-split):窄窗口下公式列换行,表格不撑破面板
-      const headW =
-        `<table class="data"><colgroup><col style="width:22%"><col style="width:32%">` +
-        `<col style="width:15%"><col style="width:15%"><col style="width:16%"></colgroup>` +
-        `<thead><tr><th style="text-align:left">模块</th>` +
-        `<th style="text-align:left">计算式</th><th>全模型 B</th>` +
-        `<th style="text-align:left">分片</th><th>每卡 B</th></tr></thead><tbody>`;
-      const body = wr.rows.map((r) =>
-        `<tr><td style="text-align:left">${esc(r.module)}</td>` +
-        `<td style="text-align:left"><code>${esc(r.formula)}</code></td>` +
-        `<td>${byte(r.full_bytes)}</td>` +
-        `<td style="text-align:left">${esc(r.shard)}</td>` +
-        `<td>${byte(r.per_bytes)}</td></tr>`).join("");
-      const totalW = `<tr class="total-row"><td style="text-align:left">合计</td><td></td>` +
-        `<td>${byte(wr.total_full_bytes)}（${F.fmtGiB(wr.total_full_bytes / 1073741824, 3)}）</td>` +
-        `<td></td><td>${byte(wr.total_per_bytes)}（${F.fmtGiB(wr.total_per_bytes / 1073741824, 4)}）</td></tr>`;
-      const noteW = `<p class="hint">结构合计 ${F.fmtGiB(wr.total_per_bytes / 1073741824, 4)}；` +
-        `当前每卡权重 ${F.fmtGiB(c.weight_per_npu_gb, 2)}（若来自日志锚点，差额为加载对齐/运行时缓冲）。</p>`;
-      host.innerHTML = headW + body + totalW + `</tbody></table>` + noteW;
+    if (!c) { host.innerHTML = ""; return; }
+    renderSeq += 1;   // 取消上一次的异步渲染
+    // 所有模型统一走 checkpoint 实读(engram 记 host、不计显存);没有仓库才用引擎兜底表
+    const st = KVC.app && KVC.app.state;
+    const variant = st && st.currentVariant;
+    const owner = (variant && variant.owner) || "Eco-Tech";
+    const repo = variant && variant.repo;
+    if (!repo || !KVC.checkpoint) {
+      // 无目录仓库(自定义 config):直接用引擎分片的同构表
+      renderFallback(host, kv, c);
+      if (KVC.app && KVC.app.endWeightLoad) KVC.app.endWeightLoad({ error: true });
       return;
     }
-    const split = dget(c, "weight_per_rank_split", null);
-    const head =
-      `<table class="data"><colgroup><col style="width:24%"><col style="width:16%">` +
-      `<col style="width:40%"><col style="width:20%"></colgroup>` +
-      `<thead><tr><th style="text-align:left">组件</th>` +
-      `<th>全量权重</th><th style="text-align:left">分片规则</th><th>每卡权重</th></tr></thead><tbody>`;
-    if (split && Object.keys(split).length) {
-      const wb = dget(kv, "weight_breakdown", null);
-      const sb = (wb && dget(wb, "w4a8_scale_offset_breakdown", null)) || null;
-      // 全量推导:引擎 3 元组直接用;2 元组按规则反推(÷EP×N / ÷TP×N / 复制×1);
-      // ep-split/随组件 的混合分片从 weight_breakdown 补,取不到则 "—"。
-      const fullOf = (key, item) => {
-        if (item.length > 2 && item[2] !== null && item[2] !== undefined) return item[2];
-        const per = item[0], rule = String(item[1] || "");
-        if (rule.includes("随组件")) {
-          return wb ? (dget(wb, "w4a8_scale_offset_gb", null) ?? null) : null;
-        }
-        if (rule.includes("ep-split")) {   // "MTP 头":mtp + w4a8 scale 的 mtp 份
-          if (!wb) return null;
-          return (dget(wb, "mtp_gb", null) || 0)
-            + ((sb ? dget(sb, "mtp_gb", null) : null) || 0);
-        }
-        let m = rule.match(/÷EP(\d+)/);
-        if (m) return per * parseInt(m[1], 10);
-        m = rule.match(/÷TP(\d+)/);
-        if (m) return per * parseInt(m[1], 10);
-        if (rule === "复制") return per;
-        return null;
-      };
-      const rows = Object.keys(split).map((k) => {
-        const item = split[k];
-        const per = item[0], rule = item[1];
-        const full = fullOf(k, item);
-        return { full, html: `<tr><td style="text-align:left">${esc(k)}</td>` +
-          `<td>${full === null || full === undefined ? "—" : F.fmtGiB(full, 2)}</td>` +
-          `<td style="text-align:left">${esc(rule)}</td>` +
-          `<td>${F.fmtGiB(per, 3)}</td></tr>` };
-      });
-      // 合计行:全量 = 可推导行的全量之和(有 "—" 行时加 ≈);每卡 = weight_per_npu_gb
-      const fulls = rows.map((r) => r.full).filter((v) => v !== null && v !== undefined);
-      const hasMissing = fulls.length < rows.length;
-      const totalFull = fulls.reduce((a, b) => a + b, 0);
-      const totalRow = `<tr class="total-row"><td style="text-align:left">合计</td>` +
-        `<td>${hasMissing ? "≈ " : ""}${F.fmtGiB(totalFull, 2)}</td>` +
-        `<td></td>` +
-        `<td>${F.fmtGiB(c.weight_per_npu_gb)}</td></tr>`;
-      host.innerHTML = head + rows.map((r) => r.html).join("") + totalRow +
-        `</tbody></table>`;
-    } else {
-      host.innerHTML = `<p class="hint">无组件分片数据,朴素口径 weight_gb/TP = ${F.fmtGiB(c.weight_per_npu_gb)}。</p>`;
+    const opts = checkpointOptions(kv, c);
+    const cached = KVC.checkpoint.rowsFromCache(owner, repo, opts);
+    if (cached && cached.rows.length) {
+      // 已拉过该仓库:同步渲染,参数(TP/EP/spec)变化时不闪烁
+      host.innerHTML = tableHtml(cached.rows, cached.totalFullBytes, totalPer(cached.rows));
+      if (cached.caps && KVC.app && KVC.app.onWeightCaps) KVC.app.onWeightCaps(cached.caps);
+      if (KVC.app && KVC.app.endWeightLoad) {
+        KVC.app.endWeightLoad({ owner: owner, repo: repo,
+          fullBytes: cached.totalFullBytes, perBytes: totalPer(cached.rows) });
+      }
+      return;
     }
+    loadCheckpoint(kv, c, host, opts, owner, repo);
   }
 
-  KVC.structure = { render, renderWeightSplit, renderKvSize };
+  KVC.structure = { renderWeightSplit };
 })(globalThis);

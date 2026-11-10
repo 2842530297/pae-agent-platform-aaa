@@ -8,29 +8,23 @@
 
   const QUANT_OPTIONS = ["bf16", "w8a8", "w4a8", "fp8", "fp4"];
 
-  /** FP8 / FP4(含混合)只支持 950PR / 950DT(A5);A2/A3 禁用并在必要时回退 w8a8。 */
-  function updateQuantAvailability() {
-    const sel = el("f-quantization");
-    if (!sel || !sel.options) return;
-    const devSel = el("f-device_type");
-    if (!devSel) return;
-    const isA5 = KVC.device.normalizeDeviceFamily(devSel.value) === "A5";
-    for (const opt of sel.options) {
-      const needsFp = opt.value === "fp8" || opt.value.indexOf("fp4") === 0;
-      opt.disabled = needsFp && !isA5;
-      opt.title = opt.disabled ? "FP8 / FP4 仅 950PR / 950DT 支持" : "";
-    }
-    const cur = sel.options[sel.selectedIndex];
-    if (cur && cur.disabled) sel.value = "w8a8";
-  }
-
   // 本模块面向 DeepSeek-V4：默认只展示这几个模型。models.js 里的其它模型仍在，
   // 想放开只需从这里删掉白名单条目（或把族名加进来）。
   const MODEL_WHITELIST = { DeepSeek: [
     "DeepSeek-V4-Flash", "DeepSeek-V4-Flash-0731",
     "DeepSeek-V4-Pro", "DeepSeek-V4-Pro-0813",
-    "DeepSeek-V4.1-Flash-1017",
+    "DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017",
   ] };
+
+  // visualizer 目录外的内置模型(DSV4.1 系列):原始权重 owner + Eco-Tech 量化仓库
+  const EXTRA_RAW_OWNER = {
+    "DeepSeek-V4.1-Flash": "deepseek-ai",
+    "DeepSeek-V4.1-Flash-1017": "deepseek-ai",
+  };
+  const EXTRA_CATALOG_VARIANTS = {
+    "DeepSeek-V4.1-Flash": [{ repo: "DeepSeek-V4.1-Flash-w8a8", quant: "w8a8" }],
+    "DeepSeek-V4.1-Flash-1017": [{ repo: "DeepSeek-V4.1-Flash-1017-w8a8", quant: "w8a8" }],
+  };
 
   // 官方 checkpoint 变体（0731 / 0813）：架构与 Flash/Pro 相同，差别在
   // ① 官方权重为 MXFP8 + MXFP4 混合（fp4+fp8）→ 仅 950PR/950DT 支持；
@@ -62,8 +56,8 @@
         dspark_noise_token_id: 128799,
         expert_dtype: "fp4",
       },
-      // 引擎 defaults 的部分覆盖（仅该变体生效）：DSpark + FULL_DECODE_ONLY 实测峰值激活
-      engineDefaults: { peak_activation_gb_v4: 1.45 },
+      // 不使用实测覆盖:峰值激活/非 torch 走引擎默认公式口径
+      engineDefaults: null,
     },
     {
       base: "DeepSeek-V4-Pro",
@@ -115,45 +109,129 @@
   }
 
   /** models.js 是生成物,个别字段在运行时补齐:
-   *  DeepSeek-V4.1-Flash-1017 的投机解码是 DSpark(models.js 未带 spec_method),
-   *  部署脚本用 --block-size 128。 */
+   *  DSV4.1 系列(DeepSeek-V4.1-Flash / -1017)的投机解码是 DSpark(models.js 未带
+   *  spec_method),部署脚本用 --block-size 128。 */
   function patchGeneratedModels() {
     const fam = KVC.MODELS.families.find((f) => f.name === "DeepSeek");
     if (!fam) return;
-    const m = fam.models.find((x) => String(x.name).indexOf("V4.1-Flash-1017") >= 0);
-    if (!m) return;
-    if (!m.spec_method) m.spec_method = "dspark";
-    m.defaults.serving = Object.assign({ block_size: 128 }, m.defaults.serving || {});
-    // 旧的「固定实测 KV Cache Size」锚点会让 KPI 不随参数变化,退役
-    if (m.defaults.engine_defaults) delete m.defaults.engine_defaults.v41_kv_cache_size_tokens;
+    for (const m of fam.models) {
+      if (String(m.name).indexOf("V4.1-Flash") < 0) continue;
+      if (!m.spec_method) m.spec_method = "dspark";
+      m.defaults.serving = Object.assign({ block_size: 128 }, m.defaults.serving || {});
+      // 旧的「固定实测 KV Cache Size」锚点会让 KPI 不随参数变化,退役
+      if (m.defaults.engine_defaults) delete m.defaults.engine_defaults.v41_kv_cache_size_tokens;
+    }
+  }
+
+  // ---------- 模型目录(infer-memory-visualizer 的 vendor → model → 权重) ----------
+  /** 目录里没有内置 config 的模型:用目录(ModelScope)config 生成合成条目。 */
+  function synthCatalogEntry(name, brand, model) {
+    const variants = model.variants || [];
+    const v0 = variants[0] || null;
+    const cfg = (v0 && v0.config) || {};
+    const q = (v0 && v0.quant) || "w8a8";
+    const isFp = q === "fp8" || q.indexOf("fp4") === 0;
+    return {
+      name: name, family: brand, compute_name: name,
+      note: "visualizer 目录",
+      synthetic: true,
+      model_config: cfg,
+      quantization_default: q,
+      catalogVariants: variants,
+      defaults: {
+        device_type: isFp ? "a5" : "a2",
+        num_npus: 8, input_len: 16384, output_len: 1024,
+        serving: {
+          tp: 8, ep: 8,
+          max_model_len: Math.trunc(cfg.max_position_embeddings || 131072),
+          max_num_seqs: 64, max_num_batched_tokens: 8192,
+          gpu_memory_utilization: 0.9, num_speculative_tokens: 0,
+        },
+        enable_prefix_caching: null,
+      },
+    };
+  }
+
+  /** 模型列表:有 visualizer 目录 → 按目录的 10 个厂商/60 个模型展示;
+   *  同名模型优先用内置(结构/实测校准)条目,只借用目录的权重变体;
+   *  目录里没有的内置模型(DSV4.1 系列)按厂商追加回列表。 */
+  function brandOfFamily(name) {
+    const cat = KVC.VISUALIZER_CATALOG;
+    if (cat && cat.vendors.some((v) => v.brand === name)) return name;
+    if (String(name).indexOf("Qwen") === 0) return "Qwen";
+    return name;
   }
 
   function visibleFamilies() {
+    const cat = KVC.VISUALIZER_CATALOG;
+    if (cat && Array.isArray(cat.vendors) && cat.vendors.length) {
+      const ours = new Map();
+      for (const f of KVC.MODELS.families) for (const m of f.models) ours.set(m.name, m);
+      const seen = new Set();
+      const out = cat.vendors.map((v) => ({
+        name: v.brand,
+        models: v.models.map((mm) => {
+          const lib = ours.get(mm.name);
+          const e = lib ? Object.assign({}, lib) : synthCatalogEntry(mm.name, v.brand, mm);
+          e.catalogVariants = mm.variants || [];
+          e.vendorOwner = v.owner || null;   // 原始权重仓库 owner/<model.name>
+          seen.add(mm.name);
+          return e;
+        }),
+      })).filter((f) => f.models.length > 0);
+      // 目录外的白名单内置模型(DeepSeek-V4.1-Flash / -1017)追加到对应厂商
+      for (const f of KVC.MODELS.families) {
+        const wl = MODEL_WHITELIST[f.name];
+        if (!wl) continue;
+        const extra = f.models.filter((m) => wl.indexOf(m.name) >= 0 && !seen.has(m.name));
+        if (!extra.length) continue;
+        const brand = brandOfFamily(f.name);
+        let target = out.find((v) => v.name === brand);
+        if (!target) { target = { name: brand, models: [] }; out.push(target); }
+        for (const m of extra) {
+          const e = Object.assign({}, m);
+          e.catalogVariants = EXTRA_CATALOG_VARIANTS[m.name] || [];
+          e.vendorOwner = EXTRA_RAW_OWNER[m.name] || null;
+          target.models.push(e);
+          seen.add(m.name);
+        }
+      }
+      return out;
+    }
     return KVC.MODELS.families
       .filter((f) => MODEL_WHITELIST[f.name])
       .map((f) => Object.assign({}, f, {
-        // 按白名单顺序重排(Flash 在前),而不是沿用 models.js 的字母序
         models: MODEL_WHITELIST[f.name]
           .map((name) => f.models.find((m) => m.name === name))
-          .filter(Boolean),
+          .filter(Boolean)
+          .map((m) => Object.assign({}, m, {
+            catalogVariants: EXTRA_CATALOG_VARIANTS[m.name] || [],
+            vendorOwner: EXTRA_RAW_OWNER[m.name] || null,
+          })),
       }))
       .filter((f) => f.models.length > 0);
   }
 
   const state = {
     currentModel: null,   // KVC.MODELS.families[].models[] 条目
-    customConfig: null,   // 用户粘贴/上传的 model_config(替换所选模型的)
     result: null,
     error: null,
     profiling: null,      // Profiling 并行摘要(不含日志锚点)
     prefillSource: null,  // 最近一次预填来源: "servicelog" | "profiling" | null(仅提示用)
+    currentVariant: null, // 权重仓库({ owner, repo, kind, quant, weightBytes, config })
+    variantOptions: [],   // 当前模型的权重仓库候选(原始 + Eco-Tech 量化)
+    quantInfo: null,      // 由仓库推导的 { quant, expertDtype }
+    quantOverride: null,  // 外部预填(服务化日志/agent)显式指定的 { quant, expertDtype }
+    repoConfig: null,     // ModelScope 仓库的 config.json(目录模型用它替代拍平 config)
+    deviceBeforeA5: null, // 选 FP8/FP4 仓库时临时切 950PR,换回时恢复
+    epAuto: true,         // EP 未被手动修改时,跟随「总卡数」= DP×TP×PP(PP>1 时按 EP 组 DP×TP)
+    specCaps: { mtp: false, dspark: false }, // 当前权重里有没有 MTP / DSpark 张量
     promptTokens: null,   // 实际送进引擎的 prompt 长度(= 输入长度 + 模板增量)
     kvMemOverride: null,  // 手动指定的 KV Cache Memory(GiB/卡);null=按预算链
   };
 
   // ---------- 表单字段定义 ----------
   const BASIC_FIELDS = [
-    { key: "quantization", label: "量化格式", type: "select", options: QUANT_OPTIONS },
     { key: "kv_cache_dtype", label: "KV 缓存精度", type: "select",
       options: [
         { value: "auto", label: "auto" },
@@ -161,21 +239,11 @@
         { value: "bf16", label: "bf16" },
       ],
       title: "auto:A5 用 fp8 压缩页表,A2/A3 用 bf16;显式 bf16 时 A5 切 A5_BF16 页表" },
-    { key: "expert_dtype", label: "专家量化", type: "select",
-      options: [
-        { value: "", label: "跟随量化格式" },
-        { value: "fp4", label: "fp4" },
-        { value: "fp8", label: "fp8" },
-        { value: "w8a8", label: "w8a8" },
-      ],
-      title: "不设置 = 与量化格式相同；0731 官方 checkpoint 需显式选 fp4" },
     { key: "device_type", label: "设备类型", type: "select", options: ["A2", "A3", "950PR", "950DT"] },
-    { key: "num_npus", label: "NPU 卡数", type: "number", min: 1, step: 1 },
     { key: "input_len", label: "输入长度 (tokens)", type: "number", min: 1, step: 1 },
     { key: "output_len", label: "输出长度 (tokens)", type: "number", min: 0, step: 1 },
     { key: "kv_cache_memory_gb", label: "KV Cache Memory(GiB)", type: "number", min: 0, step: 0.1,
-      placeholder: "留空=自动",
-      title: "KV Cache Memory(GiB/卡);留空=按预算链推导" },
+      },
     { key: "chat_mode", label: "请求方式", type: "select", options: [
       { value: "chat", label: "chat" },
       { value: "none", label: "非 chat" },
@@ -201,7 +269,6 @@
     ] },
     { key: "num_speculative_tokens", label: "spec tokens", type: "number", min: 0, step: 1 },
     { key: "block_size", label: "block_size", type: "number", step: 1 },
-    { key: "pp_layer_partition", label: "PP layer partition", type: "text" },
     // DSA CP:开(默认)= wq_b 复制;关 = wq_b 走 ColumnParallel,按 TP 切分
     { key: "enable_dsa_cp", label: "DSA CP", type: "select", options: [
       { value: "on", label: "开" },
@@ -211,6 +278,19 @@
     { key: "enable_sparse_sfa_c8", label: "DSA sfa_c8", type: "check" },
     { key: "enable_sparse_li_c8", label: "DSA li_c8", type: "check" },
   ];
+
+  // 表单分组(visualizer 风格:模型配置 / 负载参数 / 并行策略 / 运行时)
+  const byKey = (arr, keys) => keys.map((k) => arr.find((f) => f.key === k)).filter(Boolean);
+  const MODEL_FIELDS = byKey(BASIC_FIELDS, []);
+  const LOAD_FIELDS = byKey(BASIC_FIELDS, ["device_type", "input_len", "output_len",
+    "kv_cache_memory_gb", "chat_mode", "thinking_mode"]);
+  const PARALLEL_FIELDS = byKey(SERVING_FIELDS, ["tp", "ep", "dp", "pipeline_parallel_size"]);
+  // KV 缓存精度放在「运行时」里原来 PP layer partition 的位置(block_size 之后)
+  const KV_DTYPE_FIELD = byKey(BASIC_FIELDS, ["kv_cache_dtype"]);
+  const RUNTIME_FIELDS = byKey(SERVING_FIELDS, ["max_model_len", "max_num_seqs",
+    "max_num_batched_tokens", "gpu_memory_utilization", "spec_type", "num_speculative_tokens",
+    "block_size"]).concat(KV_DTYPE_FIELD).concat(byKey(SERVING_FIELDS,
+    ["enable_dsa_cp", "async_scheduling", "enable_sparse_sfa_c8", "enable_sparse_li_c8"]));
 
   // ---------- DOM helpers ----------
   function el(id) { return document.getElementById(id); }
@@ -243,9 +323,17 @@
   }
 
   function buildForm() {
-    el("form-basic").innerHTML = BASIC_FIELDS.map(fieldHtml).join("");
-    el("form-serving").innerHTML = SERVING_FIELDS.map(fieldHtml).join("");
+    el("form-model").innerHTML = MODEL_FIELDS.map(fieldHtml).join("");
+    el("form-load").innerHTML = LOAD_FIELDS.map(fieldHtml).join("");
+    el("form-parallel").innerHTML = PARALLEL_FIELDS.map(fieldHtml).join("");
+    el("form-runtime").innerHTML = RUNTIME_FIELDS.map(fieldHtml).join("");
     const handler = () => scheduleRecompute();
+    const epNode = el("f-ep");
+    if (epNode) {
+      const markManual = () => { state.epAuto = false; };
+      epNode.addEventListener("input", markManual);
+      epNode.addEventListener("change", markManual);
+    }
     for (const f of [...BASIC_FIELDS, ...SERVING_FIELDS]) {
       const node = el("f-" + f.key);
       node.addEventListener("change", handler);
@@ -257,16 +345,138 @@
   }
 
   // ---------- 模型家族 → 模型 级联 ----------
+  let FAMILIES = [];
   function buildModelSelects() {
-    const fams = visibleFamilies();
+    FAMILIES = visibleFamilies();
+    const fams = FAMILIES;
     el("family-select").innerHTML = fams.map((f) =>
       `<option value="${F.escapeAttr(f.name)}">${F.escapeHtml(f.name)}</option>`).join("");
     el("family-select").addEventListener("change", onFamilyChange);
     el("model-select").addEventListener("change", onModelChange);
+    el("weight-select").addEventListener("change", onVariantChange);
     if (fams.length) {
-      el("family-select").value = fams[0].name;
-      fillModelOptions(fams[0]);
+      // 默认优先 DeepSeek-V4-Flash-0731(目录顺序里在 DeepSeek 末尾),否则第一个模型
+      const prefer = ["DeepSeek-V4-Flash-0731", "DeepSeek-V4-Flash", "DeepSeek-V4-Pro"];
+      let pickFam = fams[0], pickModel = null;
+      for (const want of prefer) {
+        for (const f of fams) {
+          const m = f.models.find((x) => x.name === want);
+          if (m) { pickFam = f; pickModel = m; break; }
+        }
+        if (pickModel) break;
+      }
+      el("family-select").value = pickFam.name;
+      fillModelOptions(pickFam);
+      if (pickModel) {
+        el("model-select").value = pickModel.name;
+        onModelChange();
+      }
     }
+  }
+
+  /** 权重仓库选项:原始仓库(厂商 owner/model)+ Eco-Tech 量化仓库,
+   *  与 infer-memory-visualizer 的 owner/name 列表一致。 */
+  function variantOptions(m) {
+    if (!m) return [];
+    const out = [];
+    if (m.vendorOwner) {
+      out.push({ owner: m.vendorOwner, repo: m.name, kind: "raw", quant: null });
+    }
+    for (const v of (m.catalogVariants || [])) {
+      out.push({
+        owner: v.owner || "Eco-Tech", repo: v.repo, kind: "quantized",
+        quant: v.quant || null, weightBytes: v.weightBytes || null, config: v.config || null,
+      });
+    }
+    return out;
+  }
+
+  function variantKey(v) { return v ? `${v.owner}/${v.repo}` : ""; }
+
+  /** 仓库变化 → 解析 quantization / expert_dtype(config.json 优先,失败用仓库名)。 */
+  function applyVariantInfo(v, autoDevice) {
+    if (!v) { state.quantInfo = null; return; }
+    state.repoConfig = null;
+    state.quantInfo = {
+      owner: v.owner, repo: v.repo,
+      quant: KVC.repo ? KVC.repo.normalizeQuant(v.quant) : (v.quant || null),
+      expertDtype: v.expertDtype || null,
+    };
+    if (!KVC.repo) return;
+    const key = variantKey(v);
+    KVC.repo.describe(v.owner, v.repo, v.quant).then((info) => {
+      const cur = state.currentVariant;
+      if (!cur || key !== variantKey(cur) || state.quantOverride) return;
+      const prev = state.quantInfo || {};
+      const changed = prev.quant !== info.quant
+        || (prev.expertDtype || null) !== (info.expertDtype || null);
+      state.quantInfo = Object.assign({}, prev, {
+        quant: info.quant, expertDtype: info.expertDtype,
+      });
+      if (info.caps) applySpecCaps(info.caps, false);
+      if (info.config) {
+        // config.json 直接读 ModelScope 仓库:目录模型用它替换拍平后的 config
+        const hadNone = !state.repoConfig;
+        state.repoConfig = info.config;
+        if (hadNone) scheduleRecompute();
+      }
+      let deviceChanged = false;
+      // FP8/FP4 权重是 950PR/950DT 的产物:显式换仓库时临时切到 950PR,
+      // 换回非 FP 仓库时恢复原设备(不长期改写用户选择)
+      if (autoDevice) {
+        const needA5 = info.quant === "fp8" || info.quant === "fp4";
+        const isA5 = KVC.device.normalizeDeviceFamily(el("f-device_type").value) === "A5";
+        if (needA5 && !isA5) {
+          state.deviceBeforeA5 = el("f-device_type").value;
+          el("f-device_type").value = "950PR";
+          deviceChanged = true;
+        } else if (!needA5 && isA5 && state.deviceBeforeA5) {
+          el("f-device_type").value = state.deviceBeforeA5;
+          state.deviceBeforeA5 = null;
+          deviceChanged = true;
+        }
+      }
+      if (changed || deviceChanged) scheduleRecompute();
+    }).catch(() => {});
+  }
+
+  /** 权重下拉:原始权重 + Eco-Tech 量化权重(默认取第一个量化仓库)。 */
+  function fillVariantOptions(m) {
+    const sel = el("weight-select");
+    state.variantOptions = variantOptions(m);
+    const vs = state.variantOptions;
+    if (!vs.length) {
+      sel.innerHTML = `<option value="">跟随模型</option>`;
+      sel.disabled = true;
+      state.currentVariant = null;
+      applyVariantInfo(null);
+      return;
+    }
+    sel.disabled = false;
+    sel.innerHTML = vs.map((v) =>
+      `<option value="${F.escapeAttr(variantKey(v))}">${F.escapeHtml(variantKey(v))}</option>`).join("");
+    // 默认选与模型参考量化一致的仓库(0731→w8a8 量化仓库;V4.1→官方 fp8 原始权重),
+    // 没有匹配再退回第一个量化仓库 / 原始仓库
+    const wantQuant = KVC.repo ? KVC.repo.normalizeQuant(m.quantization_default) : null;
+    const pick = (wantQuant
+        ? (vs.find((v) => KVC.repo.normalizeQuant(v.quant) === wantQuant)
+          || vs.find((v) => v.kind === "raw" && wantQuant !== "bf16"))
+        : null)
+      || vs.find((v) => v.kind === "quantized") || vs[0];
+    sel.value = variantKey(pick);
+    state.currentVariant = pick;
+    applyVariantInfo(pick);
+  }
+
+  function onVariantChange() {
+    const m = state.currentModel;
+    if (!m) return;
+    const key = el("weight-select").value;
+    const v = (state.variantOptions || []).find((x) => variantKey(x) === key) || null;
+    state.currentVariant = v;
+    state.quantOverride = null;   // 手动换仓库即放弃外部预填的量化覆盖
+    applyVariantInfo(v, true);
+    scheduleRecompute();
   }
 
   function fillModelOptions(fam) {
@@ -277,7 +487,8 @@
 
   function currentFamily() {
     const name = el("family-select").value;
-    return KVC.MODELS.families.find((f) => f.name === name) || null;
+    const fams = FAMILIES.length ? FAMILIES : visibleFamilies();
+    return fams.find((f) => f.name === name) || null;
   }
 
   function onFamilyChange() {
@@ -290,9 +501,9 @@
     const fam = currentFamily();
     const name = el("model-select").value;
     state.currentModel = (fam && fam.models.find((m) => m.name === name)) || null;
-    state.customConfig = null;
     state.prefillMiss = null;   // 手动选择即解决未命中
-    el("custom-config").value = "";
+    state.quantOverride = null; // 换模型 = 量化重新跟仓库走
+    fillVariantOptions(state.currentModel);
     fillFormFromModel();
     scheduleRecompute();
   }
@@ -304,19 +515,70 @@
     return { "a2": "A2", "a3": "A3", "a5": "950PR", "a5-dt": "950DT" }[key] || "A2";
   }
 
+  /** 模型 config(拍平 text_config 等嵌套)。 */
+  function modelInnerConfig(m) {
+    let raw = (m && m.model_config) || null;
+    if (!raw) return {};
+    let inner = KVC.profile.unwrapModelConfig ? KVC.profile.unwrapModelConfig(raw) : raw;
+    for (const nest of ["text_config", "llm_config", "language_config"]) {
+      if (inner && typeof inner[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
+    }
+    return (inner && typeof inner === "object") ? inner : {};
+  }
+
+  /** 模型条目自带的 MTP / DSpark 能力(参考部署的 spec 方式也算)。 */
+  function capsFromModel(m) {
+    const inner = modelInnerConfig(m);
+    const mtpLayers = Number(inner.num_nextn_predict_layers
+      || inner.mtp_num_hidden_layers || inner.num_mtp_layers || 0);
+    const dspark = Boolean(
+      (Array.isArray(inner.dspark_target_layer_ids) && inner.dspark_target_layer_ids.length)
+      || inner.dspark_block_size || inner.dspark_markov_rank);
+    return {
+      mtp: mtpLayers > 0 || Boolean(m && m.spec_method === "mtp"),
+      dspark: dspark || Boolean(m && m.spec_method === "dspark"),
+    };
+  }
+
+  /** 合并能力并重建「spec 方式」选项:没有 MTP/DSpark 权重时只能选不开 spec。 */
+  function applySpecCaps(caps, replace) {
+    const cur = state.specCaps || { mtp: false, dspark: false };
+    state.specCaps = replace
+      ? { mtp: Boolean(caps && caps.mtp), dspark: Boolean(caps && caps.dspark) }
+      : { mtp: Boolean(cur.mtp || (caps && caps.mtp)),
+          dspark: Boolean(cur.dspark || (caps && caps.dspark)) };
+    rebuildSpecOptions();
+  }
+
+  function rebuildSpecOptions() {
+    const sel = el("f-spec_type");
+    if (!sel) return;
+    const prev = sel.value;
+    const opts = [{ value: "none", label: "不开 spec" }];
+    // 只保留 MTP(DSpark 选项已下线);有 draft 权重就能选 MTP
+    if (state.specCaps.mtp || state.specCaps.dspark) opts.push({ value: "mtp", label: "MTP" });
+    sel.innerHTML = opts.map((o) =>
+      `<option value="${F.escapeAttr(o.value)}">${F.escapeHtml(o.label)}</option>`).join("");
+    sel.value = opts.some((o) => o.value === prev) ? prev : "none";
+    updateSpecAvailability();
+    if (sel.value !== prev) scheduleRecompute();
+  }
+
+  /** checkpoint 表读完后回填能力(权重里真实存在 MTP/DSpark 张量)。 */
+  function onWeightCaps(caps) {
+    if (!caps) return;
+    if (!caps.mtp && !caps.dspark) return;
+    applySpecCaps(caps, false);
+  }
+
   function fillFormFromModel() {
     const m = state.currentModel;
     if (!m) return;
     const d = m.defaults || {};
     const serving = d.serving || {};
-    // 引擎查表名(compute_name)随选择走,不再暴露可编辑的模型名称字段
-    el("f-quantization").value = QUANT_OPTIONS.includes(m.quantization_default)
-      ? m.quantization_default : QUANT_OPTIONS[0];
-    // KV 精度默认 auto;专家量化默认不设置(= 跟随量化格式,模型条目可显式覆盖)
+    // 量化格式 / 专家量化跟着权重仓库走(见 applyVariantInfo),不再有输入框
     el("f-kv_cache_dtype").value = "auto";
-    el("f-expert_dtype").value = (d.expert_dtype || "");
     el("f-device_type").value = deviceDisplay(d.device_type);
-    el("f-num_npus").value = d.num_npus !== undefined && d.num_npus !== null ? d.num_npus : "";
     el("f-input_len").value = d.input_len !== undefined && d.input_len !== null ? d.input_len : "";
     el("f-output_len").value = d.output_len !== undefined && d.output_len !== null ? d.output_len : "";
     // chat 模板默认按 chat + thinking（DSV4 服务端 /v1/chat/completions 的默认行为）
@@ -343,13 +605,43 @@
       const maxPos = modelMaxPositionEmbeddings(m.model_config);
       el("f-max_model_len").value = maxPos !== null ? maxPos : "";
     }
-    // spec 方式：官方 0731/0813 默认 DSpark；有 MTP 层且 spec tokens>0 默认 MTP；否则不开
+    // spec 方式：先按模型/权重能力建选项(没有 MTP/DSpark 权重就只能「不开 spec」),
+    // 官方 0731/0813 默认 DSpark；有 MTP 层且 spec tokens>0 默认 MTP；否则不开
     // （必须放在 SERVING_FIELDS 回填之后，否则 spec_type 会被清空）
-    el("f-spec_type").value = m.spec_method
-      || ((Number(serving.num_speculative_tokens) || 0) > 0 ? "mtp" : "none");
+    applySpecCaps(capsFromModel(m), true);
+    {
+      const want = (m.spec_method === "dspark" ? "mtp" : m.spec_method)
+        || ((Number(serving.num_speculative_tokens) || 0) > 0 ? "mtp" : "none");
+      const optList = el("f-spec_type").options;
+      const has = optList ? Array.from(optList).some((o) => o.value === want) : true;
+      el("f-spec_type").value = has ? want : "none";
+    }
     updateSpecAvailability();
-    // 并行字段只填模型参考默认(models.js 的 serving 不含 dp/ep/pp);三者留空 =
-    // 引擎缺省(DP=world÷TP÷PP、EP=TP×DP、PP=1),不预填派生值
+    // 并行字段:TP/PP 取模型参考默认;DP 缺失时由参考卡数反推
+    // (NPU 卡数不再输入,world = DP×TP×PP,卡数 = world ÷ 每卡 die 数)
+    if (serving.dp === undefined || serving.dp === null) {
+      const dies = KVC.device.diesPerCard(
+        KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
+      const tpNow = Math.trunc(Number(serving.tp) || 1);
+      const ppNow = Math.trunc(Number(serving.pipeline_parallel_size) || 1);
+      const cards = Math.trunc(Number(d.num_npus) || 0);
+      if (cards > 0) {
+        const dpFromCards = (cards * dies) / (tpNow * ppNow);
+        if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
+      }
+    }
+    // EP 默认 = 总卡数,且未手改时随 TP/DP/PP 变化自动跟随
+    state.epAuto = true;
+    {
+      const cards = Math.trunc(Number(d.num_npus) || 0);
+      const ppNow = Math.trunc(Number(serving.pipeline_parallel_size) || 1);
+      const tpNow = Math.trunc(Number(serving.tp) || 1);
+      const dpRaw = Math.trunc(Number(serving.dp) || 0);
+      const dpNow = dpRaw > 0 ? dpRaw
+        : (cards > 0 ? Math.max(1, Math.trunc(cards / (tpNow * ppNow))) : 1);
+      const epDef = ppNow > 1 ? dpNow * tpNow : (cards > 0 ? cards : dpNow * tpNow);
+      if (!el("f-ep").value) el("f-ep").value = String(Math.max(1, epDef));
+    }
     // KV Cache Memory 默认留空 = 按预算链推导
     el("f-kv_cache_memory_gb").value = "";
   }
@@ -400,25 +692,18 @@
     const spec = numFromForm("num_speculative_tokens");
     serving.num_speculative_tokens = specType === "none"
       ? 0 : (spec !== null ? Math.trunc(spec) : 0);
-    // PP layer partition:文本 "20,20,20,18" → 数组;空 = 均衡切分
-    {
-      const raw = el("f-pp_layer_partition").value.trim();
-      if (raw) {
-        const parts = raw.split(",").map((x) => Math.trunc(Number(x.trim()))).filter((v) => v > 0);
-        if (parts.length) serving.pp_layer_partition = parts;
-        else delete serving.pp_layer_partition;
-      } else {
-        delete serving.pp_layer_partition;
-      }
-    }
+    // PP 层切分不再由表单输入:恒按 vLLM 均衡切分
+    delete serving.pp_layer_partition;
     // EP 独立输入:空=TP×DP(不发 ep 键,走引擎缺省口径,专家跨 TP×DP 组并行);
     // 0=无专家并行(专家按 TP 切分,权重口径同为 routed÷TP,发 ep=TP);
     // 显式值原样(引擎校验整除 DP×TP)
     const epVal = numFromForm("ep");
     serving.enable_expert_parallel = true;
     if (epVal === 0) {
-      serving.enable_expert_parallel = false;   // Deploy Config 不发 --enable-expert-parallel
-      serving.ep = Math.trunc(serving.tp || 1);
+      // EP=0 = 不开专家并行:专家不做 EP 切分(权重分片里 ÷EP 的行变全量);
+      // Deploy Config 不发 --enable-expert-parallel
+      serving.enable_expert_parallel = false;
+      serving.ep = 1;
     } else if (epVal !== null && epVal > 0) {
       serving.ep = Math.trunc(epVal);
     }
@@ -428,12 +713,55 @@
     if (asyncSel === "1") serving.async_scheduling = true;
     else if (asyncSel === "2") serving.async_scheduling = false;
 
+    // 量化格式/专家量化:外部显式覆盖 > 所选权重仓库(config.json 优先,仓库名兜底) > 模型条目默认
+    const qi = state.quantInfo || null;
+    const quantFromRepo = qi && QUANT_OPTIONS.includes(qi.quant) ? qi.quant : null;
+    const quantization = (state.quantOverride && state.quantOverride.quant)
+      || quantFromRepo
+      || (QUANT_OPTIONS.includes(m && m.quantization_default) ? m.quantization_default : "bf16");
+    // 选了仓库就以仓库为准(expert_dtype 允许为空 = 跟随量化格式);
+    // 没有仓库(自定义 config)才用模型条目里的默认值
+    const expertDtype = (state.quantOverride && state.quantOverride.expertDtype)
+      || (state.currentVariant
+        ? ((qi && qi.expertDtype) || null)
+        : ((baseServing && baseServing.expert_dtype) || base.expert_dtype || null));
+    // NPU 卡数 = DP×TP×PP ÷ 每卡 die 数(卡数不再手填)
+    const diesPerCard = KVC.device.diesPerCard(
+      KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
+    const world = Math.trunc(serving.dp || 1) * Math.trunc(serving.tp || 1)
+      * Math.trunc(serving.pipeline_parallel_size || 1);
+    // 激活 / 非 torch 用 infer-memory-visualizer 的公式(不用引擎里的标定常数):
+    //   激活 = 2×2B×hidden×mnbts + MoE 路由项
+    //   非 torch = HCCL buffer + ACLGraph + CANN(+PTA/算子)
+    const inner = modelInnerConfig(m);
+    const memC = KVC.memModel ? KVC.memModel.compute({
+      hidden: inner.hidden_size,
+      topk: inner.num_experts_per_tok || inner.moe_topk || 0,
+      nExp: inner.n_routed_experts || inner.num_experts || inner.num_local_experts || 0,
+      dp: serving.dp || 1, tp: serving.tp || 1, ep: serving.ep || (serving.dp || 1) * (serving.tp || 1),
+      mnbts: serving.max_num_batched_tokens || 8192,
+      maxBS: serving.max_num_seqs || 64,
+    }) : null;
+    state.memComponents = memC;   // 供 KV Cache Memory 预算链展开 non-torch 等分量
+    const engineDefaults = Object.assign({}, (m && m.defaults && m.defaults.engine_defaults) || {});
+    if (memC) {
+      engineDefaults.peak_activation_gb_v4 = memC.activation;
+      engineDefaults.peak_activation_gb = memC.activation;
+      engineDefaults.peak_activation_by_family = {};
+      engineDefaults.v4_peak_activation_gb_by_device = {};
+      engineDefaults.non_torch_gb = memC.nonTorch;
+      engineDefaults.v4_non_torch_gb = memC.nonTorch;
+      engineDefaults.v4_non_torch_gb_by_device = {};
+      engineDefaults.non_torch_gb_by_device = {};
+      // OS 预留与显存构成里的 Device OS 一致(同一口径,4.25 GiB)
+      engineDefaults.os_reserved_gb = memC.os;
+    }
     return {
       // 模型名来自所选模型的 compute_name(R1→V3 等架构相同者映射到命中参数表/override 的名字)
       model: (m && (m.compute_name || m.name)) || "",
-      quantization: el("f-quantization").value,
+      quantization: quantization,
       device_type: el("f-device_type").value,
-      num_npus: numFromForm("num_npus"),
+      num_npus: Math.ceil(world / diesPerCard),
       input_len: state.promptTokens,
       output_len: numFromForm("output_len"),
       // chat 模板已折算进 input_len(引擎只认长度),这里不再传模板模式
@@ -442,20 +770,124 @@
       // experts 不设置 = 跟随量化格式(不发键)。
       kv_cache_dtype: el("f-kv_cache_dtype").value === "auto"
         ? null : el("f-kv_cache_dtype").value,
-      expert_dtype: el("f-expert_dtype").value || null,
+      expert_dtype: expertDtype,
       // 投机解码方式来自 spec 下拉:mtp / dspark / none(不开)
       spec_method: specType === "none" ? null : specType,
       // DSA CP:关掉时 wq_b 从复制变成 ÷TP(见 layout_v4 权重推导)
       enable_dsa_cp: el("f-enable_dsa_cp").value !== "off",
       // 模型条目携带的引擎 defaults 部分覆盖(如 0731/DSpark 的实测峰值激活 1.45 GiB)
-      defaults: (m && m.defaults && m.defaults.engine_defaults) || null,
+      defaults: Object.keys(engineDefaults).length ? engineDefaults : null,
       serving: serving,
       enable_prefix_caching: enablePrefix,
       enable_sparse_sfa_c8: el("f-enable_sparse_sfa_c8").checked,
       enable_sparse_li_c8: el("f-enable_sparse_li_c8").checked,
-      model_config: state.customConfig !== null ? state.customConfig
+      // config 统一来自 ModelScope 仓库(实读 config.json),取不到用目录拍平 config / 内置
+      model_config: (m && m.synthetic)
+        ? (state.repoConfig
+          || (state.currentVariant && state.currentVariant.config)
+          || m.model_config || null)
         : ((m && m.model_config) || null),
+      // 目录权重仓库的实测总量(GiB,全模型):引擎按自身分片比例缩放每卡权重
+      weight_full_gb: (state.currentVariant && state.currentVariant.weightBytes)
+        ? state.currentVariant.weightBytes / 1073741824 : null,
     };
+  }
+
+  // ---------- 权重清单加载状态(进度条 / ACTIVE MODEL / 隐藏结果) ----------
+  function setResultsLoading(on) {
+    const box = (typeof document.querySelector === "function")
+      ? document.querySelector(".results") : null;
+    if (box) box.classList.toggle("is-loading", Boolean(on));
+  }
+
+  function renderWeightProgress() {
+    const box = el("weight-progress");
+    const lbl = el("weight-progress-label");
+    const bar = el("weight-progress-bar");
+    if (!box) return;
+    const w = state.weightLoading;
+    if (!w) { box.hidden = true; return; }
+    box.hidden = false;
+    const track = box.querySelector(".wp-bar");
+    const indeterminate = !(w.total > 0);
+    if (track) track.classList.toggle("indeterminate", indeterminate);
+    if (bar) {
+      bar.style.width = indeterminate ? "" : Math.min(100, w.done / w.total * 100) + "%";
+    }
+    if (lbl) {
+      lbl.textContent = w.total > 0
+        ? `读取权重清单 ${w.done} / ${w.total}`
+        : "读取权重清单…";
+    }
+  }
+
+  function renderActiveModel() {
+    const box = el("active-model");
+    if (!box) return;
+    const v = state.activeRepo;
+    if (!v || state.weightLoading) { box.hidden = true; box.innerHTML = ""; return; }
+    const label = `${v.owner}/${v.repo}`;
+    box.hidden = false;
+    box.innerHTML = `ACTIVE MODEL <a href="https://modelscope.cn/models/${F.escapeAttr(v.owner)}/${F.escapeAttr(v.repo)}" target="_blank" rel="noopener">${F.escapeHtml(label)}</a>`;
+    renderModelMeta();
+  }
+
+  /** ACTIVE MODEL 下的模型结构信息(参考 infer-memory-visualizer)。 */
+  function renderModelMeta() {
+    const box = el("active-model-meta");
+    if (!box) return;
+    const kv = state.result;
+    if (!state.activeRepo || state.weightLoading || state.zeroMode || !kv) {
+      box.hidden = true; box.innerHTML = ""; return;
+    }
+    const cfg = modelInnerConfig(state.currentModel || {});
+    const c = kv.combinations[0] || {};
+    const experts = Number(cfg.n_routed_experts || cfg.num_experts || cfg.num_local_experts || 0);
+    const topk = Number(cfg.num_experts_per_tok || 0);
+    const epForm = Number(numFromForm("ep"));
+    const epNo = epForm === 0;                       // EP=0:不开专家并行
+    const ep = epNo ? 0 : Math.max(1, Math.trunc(c.ep || 1));
+    const items = [
+      ["Hidden size", cfg.hidden_size != null ? Number(cfg.hidden_size).toLocaleString("en-US") : "—"],
+      ["层数", cfg.num_hidden_layers != null ? String(cfg.num_hidden_layers) : "—"],
+      ["专家总数", experts ? String(experts) : "—"],
+      ["MoE", experts ? "是" : "否"],
+      ["TopK 专家", topk ? String(topk) : "—"],
+      ["EP size", String(epNo ? 0 : ep)],
+      ["本地专家数", experts ? String(epNo ? experts : Math.round(experts / ep)) : "—"],
+    ];
+    box.hidden = false;
+    // 标题在上、数字在下,8 列铺满整行
+    box.innerHTML = items.map((it) =>
+      `<div class="mi"><span>${F.escapeHtml(it[0])}</span><b>${F.escapeHtml(it[1])}</b></div>`).join("");
+  }
+
+  function beginWeightLoad(owner, repo) {
+    state.activeRepo = owner && repo ? { owner: owner, repo: repo } : null;
+    state.checkpointWeightBytes = null;
+    state.weightLoading = { done: 0, total: 0 };
+    setResultsLoading(true);
+    renderWeightProgress();
+    renderActiveModel();
+    renderResultViews(state.result);   // 加载中:所有结果显示为 0
+  }
+
+  function weightLoadProgress(done, total) {
+    if (!state.weightLoading) state.weightLoading = { done: 0, total: 0 };
+    state.weightLoading.done = done;
+    state.weightLoading.total = total;
+    renderWeightProgress();
+  }
+
+  /** 加载结束(成功带 full/per 字节;失败 error=true):恢复结果区并同步显存构成。 */
+  function endWeightLoad(res) {
+    state.weightLoading = null;
+    if (res && Number(res.perBytes) > 0) state.checkpointWeightBytes = Number(res.perBytes);
+    else if (res && res.error) state.checkpointWeightBytes = null;
+    setResultsLoading(false);
+    renderWeightProgress();
+    renderActiveModel();
+    renderResultViews(state.result);
   }
 
   // ---------- 重算 ----------
@@ -468,8 +900,7 @@
 
   /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:按 config 判定显隐。 */
   function isDsaConfig() {
-    const raw = state.customConfig !== null ? state.customConfig
-      : (state.currentModel && state.currentModel.model_config);
+    const raw = (state.currentModel && state.currentModel.model_config) || null;
     if (!raw) return false;
     let inner = KVC.profile.unwrapModelConfig(raw);
     for (const nest of ["text_config", "llm_config", "language_config"]) {
@@ -494,6 +925,32 @@
       }
       if (w) w.classList.toggle("is-disabled", !dsa);
     }
+  }
+
+  /** 选了 MTP / DSpark 但 spec tokens 还是 0/空时,补一个默认值,
+   *  否则引擎与权重分片都不会计入 draft 权重(看起来像"没变化")。 */
+  function ensureSpecTokens() {
+    const mode = el("f-spec_type").value;
+    const node = el("f-num_speculative_tokens");
+    if (!mode || mode === "none" || !node) return;
+    const v = Number(node.value);
+    if (v > 0) return;
+    const m = state.currentModel;
+    const ref = Number(m && m.defaults && m.defaults.serving
+      && m.defaults.serving.num_speculative_tokens) || 0;
+    node.value = String(ref > 0 ? Math.trunc(ref) : (mode === "dspark" ? 3 : 1));
+  }
+
+  /** EP 未被手动修改时:EP = 总卡数 = DP×TP×PP(PP>1 时按 vLLM 的 EP 组 = DP×TP)。 */
+  function syncEpAuto() {
+    if (!state.epAuto) return;
+    const node = el("f-ep");
+    if (!node) return;
+    const tp = Math.trunc(Number(numFromForm("tp")) || 1);
+    const dp = Math.trunc(Number(numFromForm("dp")) || 1);
+    const pp = Math.trunc(Number(numFromForm("pipeline_parallel_size")) || 1);
+    const ep = pp > 1 ? dp * tp : dp * tp * pp;
+    node.value = String(Math.max(1, ep));
   }
 
   /** spec tokens 只在开启 spec（MTP / DSpark）时可填；选「不开 spec」时置灰。 */
@@ -521,13 +978,13 @@
   }
 
   function recompute() {
-    updateQuantAvailability();
+    syncEpAuto();
+    ensureSpecTokens();
     updateSpecAvailability();
     updateThinkingAvailability();
     updateC8Availability();
     const input = buildEffInput();
     const overrides = {};
-    updatePrefillHint();
     let result = null, error = null;
     try {
       result = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)), overrides);
@@ -536,81 +993,35 @@
     }
     state.result = result;
     state.error = error;
-    updatePrefillHint();
     KVC.deployConfig.render(input);   // 错误时也展示(记录本次尝试的配置)
     if (error) {
       el("error-bar").hidden = false;
       el("error-bar").textContent = "计算失败:" + error;
       KVC.kpi.renderError();
-      for (const v of ["weight-split", "kv-memory", "sweep-chart", "structure", "kv-size"]) el(v).innerHTML = "";
+      for (const v of ["weight-split", "kv-memory", "host-memory", "concurrency"]) el(v).innerHTML = "";
     } else {
       el("error-bar").hidden = true;
-      KVC.kpi.render(result);
+      renderResultViews(result);
       KVC.structure.renderWeightSplit(result);
-      KVC.kvMemory.render(result);
-      KVC.sweepChart.render(result);
-      KVC.structure.render(result);
-      KVC.structure.renderKvSize(result);
     }
   }
 
-  /** 预填提示行:只说明"参数来自哪里",不参与任何计算口径。 */
-  function updatePrefillHint() {
-    const node = el("prefill-hint");
-    if (!node) return;
-    node.hidden = false;
-    node.classList.remove("warn");
-    if (state.prefillMiss) {
-      node.classList.add("warn");
-      node.innerHTML = "⚠ 预填模型「" + F.escapeHtml(String(state.prefillMiss)) + "」不在当前模型库," +
-        "模型/量化/设备保持当前选择;可手动选择模型,或在下方粘贴该模型 config.json";
-      return;
-    }
-    const chip = (cls, text) => `<span class="src-chip ${cls}">${F.escapeHtml(text)}</span>`;
-    if (!state.prefillSource) {
-      node.innerHTML = chip("def", "模型参考默认") +
-        `<span class="src-note">未挂载服务化日志 / Profiling,以下参数为所选模型的参考部署默认值</span>`;
-      return;
-    }
-    const label = state.prefillSource === "profiling" ? "Profiling" : "服务化日志";
-    node.innerHTML = chip(state.prefillSource === "profiling" ? "prof" : "log", label) +
-      `<span class="src-note">以下参数取自${label},仅作为默认值,可手动修改</span>`;
+  /** 渲染结果区(KPI / 显存构成 / KV 估算);权重清单加载中时全部显示为 0。 */
+  function renderResultViews(kv) {
+    state.zeroMode = Boolean(state.weightLoading);
+    if (!kv) return;
+    KVC.kpi.render(kv);
+    KVC.kvMemory.render(kv);
+    if (KVC.hostMemory) KVC.hostMemory.render(kv);
+    renderModelMeta();
   }
 
-  // ---------- 自定义模型 ----------
-  function initCustomConfig() {
-    el("custom-config").addEventListener("change", () => {
-      const text = el("custom-config").value.trim();
-      if (!text) { state.customConfig = null; scheduleRecompute(); return; }
-      try {
-        const parsed = JSON.parse(text);
-        state.customConfig = parsed;
-        el("custom-config").style.borderColor = "";
-      } catch (e) {
-        state.customConfig = null;
-        el("custom-config").style.borderColor = "var(--danger)";
-      }
-      scheduleRecompute();
-    });
-    el("custom-config-file").addEventListener("change", (ev) => {
-      const file = ev.target.files && ev.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => { el("custom-config").value = String(reader.result); el("custom-config").dispatchEvent(new Event("change")); };
-      reader.readAsText(file);
-    });
-    el("btn-custom-clear").addEventListener("click", () => {
-      el("custom-config").value = "";
-      el("custom-config-file").value = "";
-      el("custom-config").dispatchEvent(new Event("change"));
-    });
-  }
 
   // ---------- 主题 / 重置 / footer ----------
   function selectByName(name) {
     const want = String(name || "").trim();
     if (!want) return false;
-    const fams = visibleFamilies();   // 只在内置模型白名单里选,避免跳到 V3.2 等模型
+    const fams = FAMILIES.length ? FAMILIES : visibleFamilies();
     const pick = (fam, m) => {
       el("family-select").value = fam.name;
       fillModelOptions(fam);
@@ -741,17 +1152,29 @@
       el("f-pipeline_parallel_size").value = String(Math.trunc(Number(ppRaw)));
     }
     if (dp > 0 && tp > 0) {
-      // 外部 dp/tp/pp 三元组:卡数 = dp×tp×pp ÷ die(唯一改卡数的入口)
-      el("f-num_npus").value = String(Math.trunc(dp) * Math.trunc(tp) * ppSz / diesNow());
+      // 外部 dp/tp/pp 三元组:DP 回填,卡数由 DP×TP×PP 推导
       el("f-dp").value = String(Math.trunc(dp));
+      // 带 ep → 视为手动指定;未带 ep → 恢复自动(跟随总卡数)
+      if (Number(data.ep) > 0) { el("f-ep").value = String(Math.trunc(Number(data.ep))); state.epAuto = false; }
+      else { state.epAuto = true; el("f-ep").value = ""; }
     } else if (Number(data.num_npus) > 0) {
-      el("f-num_npus").value = String(Math.trunc(Number(data.num_npus)));
+      // 只给卡数时反推 DP = 卡数×die ÷ (TP×PP);TP/PP 用表单当前值
+      const tpNow = tp > 0 ? Math.trunc(tp) : Math.trunc(Number(el("f-tp").value) || 1);
+      const ppNow = (ppRaw != null && Number(ppRaw) >= 1)
+        ? ppSz : Math.trunc(Number(el("f-pipeline_parallel_size").value) || 1);
+      const dpFromCards = (Math.trunc(Number(data.num_npus)) * diesNow()) / (tpNow * ppNow);
+      if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
     }
+    // 服务化日志/agent 显式给的量化格式:作为覆盖(仓库信息读不到时才生效)
     if (data.quantization && QUANT_OPTIONS.includes(String(data.quantization))) {
-      el("f-quantization").value = String(data.quantization);
+      state.quantOverride = Object.assign({}, state.quantOverride || {},
+        { quant: String(data.quantization) });
+    }
+    if (data.expert_dtype) {
+      state.quantOverride = Object.assign({}, state.quantOverride || {},
+        { expertDtype: String(data.expert_dtype) });
     }
     if (data.kv_cache_dtype) el("f-kv_cache_dtype").value = String(data.kv_cache_dtype);
-    if (data.expert_dtype) el("f-expert_dtype").value = String(data.expert_dtype);
     if (data.device_type) el("f-device_type").value = deviceDisplay(String(data.device_type));
     if (Number(data.input_len) > 0) el("f-input_len").value = String(Math.trunc(Number(data.input_len)));
     if (data.output_len !== undefined && data.output_len !== null && Number(data.output_len) >= 0) {
@@ -772,9 +1195,6 @@
       el("f-num_speculative_tokens").value = String(n);
       // 导入的 spec tokens >0 且当前是「不开」→ 视为 MTP(dspark 保持用户选择)
       if (n > 0 && el("f-spec_type").value === "none") el("f-spec_type").value = "mtp";
-    }
-    if (Array.isArray(data.pp_layer_partition) && data.pp_layer_partition.length) {
-      el("f-pp_layer_partition").value = data.pp_layer_partition.join(",");
     }
     // EP 原样回填:携带 ep(含 0=无专家并行)即写入,不派生、不静默纠错;
     // 与 DP×TP 不自洽时由引擎报 "EP=x 必须整除 DP×TP" 提醒(与表单口径一致)
@@ -862,12 +1282,15 @@
     patchGeneratedModels();
     buildForm();
     buildModelSelects();
-    initCustomConfig();
     initMisc();
     onModelChange();
   }
 
-  KVC.app = { state, init, recompute, buildEffInput, selectModel: onModelChange,
+  KVC.app = {
+    beginWeightLoad: beginWeightLoad,
+    weightLoadProgress: weightLoadProgress,
+    endWeightLoad: endWeightLoad,
+    onWeightCaps: onWeightCaps, state, init, recompute, buildEffInput, selectModel: onModelChange,
     selectByName, applyProfiling, applyData, refreshPrefill, readServicelog };
 })(globalThis);
 

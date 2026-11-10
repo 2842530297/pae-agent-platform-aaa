@@ -19,16 +19,13 @@
 无需任何服务器、无需联网、无需安装任何东西。
 ```
 
-- **选择模型**:左栏「选择模型」先选 **模型家族** → 再选 **模型**,选完自动填入参考部署默认
-  - **当前只展示 DeepSeek-V4 五档**:`DeepSeek-V4-Flash`、`DeepSeek-V4-Flash-0731`、`DeepSeek-V4-Pro`、`DeepSeek-V4-Pro-0813`、`DeepSeek-V4.1-Flash-1017`(白名单在 `js/app.js` 的 `MODEL_WHITELIST`;两个 `-0731/-0813` 官方变体由 `installOfficialVariants()` 运行时从基础条目克隆派生)
-    - `DeepSeek-V4.1-Flash-1017` 使用独立 `layout_v41`：40 层、384 experts、hidden 5120、compress_ratios 0/1/2、kv_source `[2,8,14,20]`、4 个 layer tuple、A5 packed cache；默认部署为 950DT · DP8/TP1/EP8 · util 0.60 · mml 500,000 · mns 80 · spec 5。权重/KV/并发锚点来自 2026-11 实测（46.97 GiB、KV 2.85 GiB、steady 137、transient 129、admission 856、38/rank）。并发口径 `conc(p)=1+⌊(num_blocks−required(p)−shared(p))/avg(steady,transient)⌋`，命中率扫描按私有长度重算 required/steady/transient、共享前缀只占一份块（p=0 与单点口径一致）。
-    - `DeepSeek-V4-Flash-0731` 的默认值取**集群实测部署**(`run_dsv4flash_0731.sh`):w8a8 · A2 · TP8/EP8 · `max_num_seqs 64` · block 128 · **DSpark spec 7** · 前缀缓存统一按开启计算（实测脚本是 `--no-enable-prefix-caching`）(`max_model_len` 统一默认取 config 的 `max_position_embeddings` = 1,048,576,实测脚本的 755,200 需手动填);config 按真实 checkpoint 打了补丁——`compress_ratios` 44 → 46 条(43 主层 + **3 个 draft 层**,`dspark_target_layer_ids [40,41,42]`、`dspark_markov_rank 256`、`dspark_block_size 5`),峰值激活用实测 1.45 GiB
-    - `DeepSeek-V4-Pro-0813` 仍是官方 MXFP8/MXFP4 口径(fp4+fp8 · 950PR),**参数待核**
-    - `js/models.js` 里其余 41 个模型仍在,把族名/模型加进白名单即可放开
-
-  - config 均为官方 ModelScope 拉取并离线内置(`tools/model_configs/`);kvcache.ai 有但引擎不兼容的架构(Kimi-K3/GLM-5.3 KDA、MiniMax-M3 MSA、Gemma/Cohere-A/MiMo 混合 SWA 等)未收录
-- **量化格式**:bf16 / w8a8 / w4a8 / fp8 / **fp4**（官方 DSV4 混合权重用「量化格式 fp8 + 专家量化 fp4」表达），与模型解耦
-  - **专家量化**:默认「跟随量化格式」；可显式选 fp4 / fp8 / w8a8。不设置时不做任何隐式推断（不读 config 的 `expert_dtype`）
+- **选择模型**:左栏「模型」= 厂商 → 「模型选择」= 模型 → 「权重」= 量化仓库
+  - 模型目录完整移植自 [`Eco-Sphere/infer-memory-visualizer`](https://github.com/Eco-Sphere/infer-memory-visualizer)：**10 个厂商 / 60 个模型 / 96 个权重变体**（DeepSeek、GLM、Hy、InternVL、Kimi、Ling、MiniMax、Qwen、Ring、Step），数据由 `js/visualizer_catalog.js`（生成物）内置：config.json 来自 ModelScope `Eco-Tech/<repo>`，权重总量 = safetensors 文件大小之和
+  - 与内置模型库同名的模型优先用内置（结构推导 / 实测校准）条目，只借用目录的权重变体；其余模型用目录 config 动态生成条目
+  - 权重列显示 `owner/仓库名`：每个模型同时列出**原始权重**（`deepseek-ai/`、`Qwen/`、`moonshotai/` …）与 **Eco-Tech 量化权重**，与 infer-memory-visualizer 的权重列表一致；切换权重即切换后续所有计算所用的量化（FP8/FP4 仓库临时切到 950PR，换回时恢复原设备）
+  - 权重总量按引擎自身的分片比例缩放每卡权重（已校准的 v4/v41 结构口径与日志锚点不覆盖）
+  - `js/models.js` 里其余模型仍在；无目录时回退到原白名单（DeepSeek-V4 系列）
+- **量化格式 / 专家量化不再手填**：由所选权重仓库决定——原始仓库读 `config.json` 的 `quantization_config`（DeepSeek V3/V4 系列为 fp8 + `expert_dtype` fp4；多数开源模型无量化配置 → bf16），Eco-Tech 量化仓库的 config 不带量化字段，按仓库名判定（w4a8 / w8a8 / fp4 …）。Eco-Tech 仓库不采信 config 里残留的 `expert_dtype`（例如 0731-w8a8 实际全量 W8A8_DYNAMIC），按仓库量化格式跟随；结果按 owner/repo 缓存，见 `js/repo_meta.js`
   - **设备门禁**：FP8 / FP4（含混合）仅 **950PR / 950DT** 支持；选 A2 / A3 时这三个选项自动置灰，当前值无效会回退到 `w8a8`（引擎侧也会抛错，避免 API 绕过）
   - **字节口径**：bf16 = 2、w8a8 / fp8 = 1、w4a8 / fp4 = 0.5（fp4 结构推导用 0.537 = 4bit + 1/32 scale + padding；引擎 API 仍兼容 `fp4+fp8` 的 0.5125 混合口径）
   - **权重表口径**：w8a8 / fp8 / w4a8 / fp4 / fp4+fp8 / bf16 **全部走同一套逐模块结构推导**（模块 / 计算式 / 全模型 B / 分片 / 每卡 B），不再有 marketed 回退表
@@ -41,15 +38,23 @@
   - 请求方式 `非 chat`:`/v1/completions`,不走模板,`+0`(此时 thinking 下拉自动置灰)
   - 增量加在「输入长度」上再送进引擎(每请求 blocks / steady 页数 / 并发都跟着变)。取值依据:在 vllm-ascend v0.30.0 + DeepSeek-V4 容器里渲染空内容得到的固定 token 数,与用户内容无关
   - UI 自己会把增量折算进 `input_len`;走引擎 API 时也可以传**原始** `input_len` + `chat_template`(`chat-thinking` = +83、`chat-no-thinking` = +4、`none` = 0),由引擎统一补。transient 的 `min(prompt, async_depth×mnbts)` 在 +83 后仍会被 `2×8192=16,384` 封顶,所以 T 不变;+83 只抬高稳态的 L′
-- **spec 方式 / spec tokens**（同一行）：`不开 spec` / `MTP` / `DSpark` 三选一，右侧 spec tokens 是**投机 token 数**（`num_speculative_tokens`）；DSpark 的 **draft 层数由 checkpoint 决定**（0731 = 3 层），不来自这个输入框
+- **spec 方式 / spec tokens**（同一行）：选项按权重里**实际有没有 draft 权重**动态给出——config 带 `num_nextn_predict_layers`（或 checkpoint 里出现 `mtp.*` / `shared_head` / `eh_proj` / 层号 ≥ 主干层数）才出现 `MTP`，没有 draft 权重时只能选`不开 spec`（DSpark 选项已下线，历史 DSpark 模型默认按 MTP 处理）；spec tokens 是**投机 token 数**（`num_speculative_tokens`）。选了 MTP / DSpark 后，权重分片表与引擎权重都**计入 draft 权重**（0731 DP1TP8：开 DSpark 每卡 42,039,531,520 B = 39.1524 GiB，关了 40,147,831,808 B = 37.3906 GiB）；DSpark 的 **draft 层数由 checkpoint 决定**（0731 = 3 层）
   - `不开 spec`：不发投机旗标，spec tokens 输入框置灰（值按 0 送引擎）；draft 层既不计权重也不建 KV
   - `MTP`：deploy config 输出 `--speculative-config '{"num_speculative_tokens": N, "method": "mtp"}'`
   - `DSpark`：deploy config 输出 `--speculative-config '{"method": "dspark", "num_speculative_tokens": N, "enforce_eager": true}'`（与官方 0731 脚本一致；`dspark_block_size` 是模型 config 字段，不是 CLI 参数）
-- 选完模型自动填入参考部署默认(设备/卡数/长度/TP/launch 参数/spec 方式与 token 数/c8 开关),**改任意参数即重算**
-- **DSA CP / 权重分片口径**：`DSA CP` 默认「开」= `wq_b` 走 ReplicatedLinear、TP 复制（DSV4 的 vLLM 默认）；选「关」= `wq_b` 走 ColumnParallel、按 TP 切分，权重分片表对应行显示 `÷tensor_parallel_size(N)`，deploy config 输出 `--additional-config '{"enable_dsa_cp": false}'`。其余口径：`wq_a/wkv/router gate/compressor/indexer/shared experts` 恒复制（全量）；`wo_a/wo_b`、`embed`、`lm_head` 恒 ÷TP；`routed experts` ÷EP；MXFP4/MXFP8 的 MTP/DSpark 混合；DP 每组复制一整套（每卡不变，整机 ×DP）；PP 按 stage 切片后取 binding stage 展示。DeepSeek-V4.1-Flash-1017 走 `layout_v41`：`wq_b`/`wo_a`/`wo_b`、DSpark 的 `wq_b`/`wo_a`/`wo_b`、`embed` 按 TP 切；`wq_a`/`wkv`（`fused_wqa_wkv` 是 ReplicatedLinear/`disable_tp`）、`compressor`（同样 `disable_tp`）、`indexer`、`shared/gate/hc/norms` 复制；`routed experts` 与 `DSpark routed` ÷EP；`engram` 走 host（依据 vLLM `models/deepseek_v41/attention.py` 与 checkpoint header 逐模块字节）
+- 选完模型自动填入参考部署默认(设备/长度/TP/launch 参数/spec 方式与 token 数/c8 开关),**改任意参数即重算**；**NPU 卡数不再输入**，由并行策略推导：world = DP×TP×PP，卡数 = world ÷ 每卡 die 数（A3 每卡 2 die），DP 缺省时按模型参考卡数反推；**EP 默认等于总卡数**：未被手动修改时随 TP/DP/PP 自动跟随（`EP = DP×TP×PP`；PP>1 时按 vLLM 的 EP 组 = DP×TP），手动改过 EP 后不再自动跟随；导入并行参数未带 EP 时恢复自动，带 EP 则视为手动指定
+- **DSA CP / 权重分片口径**：`DSA CP` 默认「开」= `wq_b` 走 ReplicatedLinear、TP 复制（DSV4 的 vLLM 默认）；选「关」= `wq_b` 走 ColumnParallel、按 TP 切分，权重分片表对应行显示 `÷TP(N)`，deploy config 输出 `--additional-config '{"enable_dsa_cp": false}'`。其余口径：`wq_a/wkv/router gate/compressor/indexer/shared experts` 恒复制（全量）；`wo_a/wo_b`、`embed`、`lm_head` 恒 ÷TP；`routed experts` ÷EP；MXFP4/MXFP8 的 MTP/DSpark 混合；DP 每组复制一整套（每卡不变，整机 ×DP）；PP 按 stage 切片后取 binding stage 展示。权重分片表的「分片」列统一为 `全量` / `÷TP(N)` / `÷EP(N)`（host 侧为 `host（CPU offload）`），模块名带层数（如 `wq_a（43 层）`、`DSpark wq_b（3 层）`）。DeepSeek-V4.1-Flash-1017 走 `layout_v41`：`wq_b`/`wo_a`/`wo_b`、DSpark 的 `wq_b`/`wo_a`/`wo_b`、`embed` 按 TP 切；`wq_a`/`wkv`（`fused_wqa_wkv` 是 ReplicatedLinear/`disable_tp`）、`compressor`（同样 `disable_tp`）、`indexer`、`shared/gate/hc/norms` 复制；`routed experts` 与 `DSpark routed` ÷EP；`engram` 走 host（依据 vLLM `models/deepseek_v41/attention.py` 与 checkpoint header 逐模块字节）
+- **逐模块权重（所有模型）**：`js/checkpoint.js` 用 infer-memory-visualizer 的取数方式读 ModelScope——`resolve/master/<file>` 直链开放 CORS 且支持 Range，先拉 `*.safetensors.index.json` 得到分片清单与 张量→分片 映射，再对每个分片发两次 Range 请求（8 字节长度字段 + 精确 header JSON），不下载权重本体；张量按模块归类（量化辅助张量并入所属模块），全模型 B 是 checkpoint 真实字节（dtype 表含 `F8_E8M0`/`F4_E2M1` 等块级缩放，V4.1 官方 checkpoint 的专家/engram 缩放张量按 1 B/元素计入），分片规则：routed experts ÷EP、attention/dense/shared ÷TP、稠密模型 embed/lm_head ÷TP、MoE 复制、norm/router 复制，MTP 张量按 spec tokens 取舍。每卡列直接按 `全模型 B ÷ 分片数` 计算（不做任何归一化），合计就是各行之和；与 KPI/显存构成的结构口径可能相差 <0.2%（两者独立计算，未使用任何实测锚点）。计算公式统一写成「字节函数 + 数字」，每个 signature（权重 / weight_scale / weight_offset / scale）各占一行、量化辅助张量单独计算；分片列取 `全量` / `÷TP(N)` / `÷EP(N)` / `host（CPU offload）`：`int8_bytes(6144 × 16384) × num_hidden_layers(78) + 156 个辅助张量`、`int8_bytes(2048 × 6144) × draft_layers(1) × n_routed_experts(256)`（只出现在部分层的模块用 `layers(N)`，MTP 行用 `draft_layers(N)`）。加载过程中 hero 下方显示进度条，结果区（hero / KPI / 显存构成 / 并发 / KV 估算）全部以 0 占位，完成后恢复真实值并显示 ACTIVE MODEL `owner/repo`（链接到 ModelScope 仓库）。Engram 表（`engram.embed` 等）按 signature 拆行，标 `host（CPU offload）`、每卡 0，只计入全模型字节。读取完成前显示引擎分片的同构表，失败则保留该表
+- **单卡显存构成（移植 infer-memory-visualizer）**：原工具口径是「权重(safetensors header)+KV 需求(tokens×并发)+激活+HCCL+ACLGraph+CANN+OS」，本页按 vLLM worker 记账修正——
+  - 权重：按 vLLM-Ascend 并行类逐模块推导（MLA 投影/共享专家复制；原工具按通用规则把 attention ÷TP，DSV4 单卡偏低约 4 GiB）
+  - KV：用 vLLM 块池（`num_gpu_blocks × 每 block 字节`），不是「tokens × 并发」的需求口径；`kv_heads=1` 时不做 ÷TP
+  - 激活：用引擎校准值（原公式漏 attention workspace / draft）
+  - 非 torch：用引擎值（已含 CANN/HCCL），HCCL 的 DP/TP/EP/MC2 公式作为参考明细，不重复计入合计
+  - 二者差异示例（0731/TP8/EP8）：权重 39.15 vs 34.79 GiB、KV 13.34 vs 1.00 GiB（默认 TP8 时 K/V 被 ÷TP）、激活 1.45 vs 0.31 GiB
+  - 面板末尾给出 **prefix cache = 0** 的最大并发：`1 + ⌊(num_gpu_blocks − 在飞瞬态块) ÷ 稳态块/请求⌋`（V4）/ `⌊num_gpu_blocks ÷ 每请求块数⌋`（legacy），并与 `max_num_seqs` 封顶
 - **prefix caching**：表单不再提供开关，统一按**开启**计算（deploy config 输出 `--enable-prefix-caching`；服务化日志里的前缀缓存状态只作为信息，不再回填表单）
-- **并行字段(TP/DP/EP/PP)相互独立、无自动联动**:改任何一个(含卡数/设备)都不反推其它字段;值与卡数或彼此不自洽时计算报错提醒——TP 须整除 world_size、PP 须整除 world÷TP、DP×TP×PP 须等于 world_size、EP 须整除 DP×TP。空值走引擎缺省:TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP;EP=0 表示无专家并行(专家按 TP 切分)。导入数据(Profiling/查询层)同样原样回填、不派生不纠错
-- **自定义模型**:展开「自定义模型 config.json」,粘贴或上传任意 HF config.json(覆盖所选模型结构)
+- **并行字段(TP/DP/EP/PP)相互独立、无自动联动**:改任何一个都不反推其它字段（world 与卡数随四者推导）;EP 须整除 DP×TP，否则计算报错提醒。空值走引擎缺省:PP=1、DP=1、EP=TP×DP;EP=0 表示不开专家并行（引擎侧 ep=1，权重分片里 `÷EP(N)` 的 routed 专家行变为 `全量`，ACTIVE MODEL 的 EP size 显示 0、本地专家数 = 专家总数）。导入数据(Profiling/查询层)原样回填；只带卡数时会反推 DP = 卡数×die ÷ (TP×PP)
+- **config.json 来源**:无需手工上传——目录模型的 config 直接读 ModelScope 仓库（`<owner>/<repo>/config.json`，随权重仓库自动切换），内置模型用 `models.js` 里的官方 config
 - **并行组合对比**:勾选 TP 候选(自动取 world_size 因子,A3 双 die 自动 ×2),逐组合全链路评估
 - 主题:嵌入平台时跟随壳的深浅切换(iframe `?theme=` + `pae-theme` 消息),独立打开跟随系统(`data-theme="auto"`),页内不提供切换
 - 「重置」:有工作台挂载的 Profiling 时回到挂载预填状态(模型/DP/TP/EP),否则回到当前模型的参考默认
@@ -58,12 +63,16 @@
 
 | 区块 | 内容 |
 |---|---|
-| KPI 计算器 | **显示四个指标**:KV Cache Memory / Max Concurrency / Per Token Size / **KV Cache Size**（池 token 数 = 准入并发 × max_model_len，与 vLLM 日志同一口径）。每卡权重的明细保留在「权重分片」面板，KPI 不再单列 |
-| 权重分片 | 组件 / 全量权重 / 分片规则 / 每卡权重(全量列由规则推导:÷EP/÷TP×N、复制×1) |
-| KV Cache Memory 估算 | 显存构成环形图(扇区/图例 hover 双向联动:悬停扇区上浮凸显、其余退隐)+ 显存预算链表格(HBM → −OS → ×util → −权重/激活/non-torch → 可用 KV)+ KV 估算明细(每请求内存典型/@mml、池容量、并发) |
+| KPI 计算器 | hero 卡展示 **Estimated KV Cache Memory**（每卡 KV Cache 预估），下方 KPI 为 KV Cache Size / Per Token Size / Max Concurrency（池 token 数 = 准入并发 × max_model_len，与 vLLM 日志同一口径）。每卡权重的明细保留在「权重分片」面板，KPI 不再单列 |
+| MEMORY MAP 计算过程 | 「显存构成」= 堆叠条/图例 + 权重分片子方框（放在原来的权重占用位置，标题右侧显示每卡合计）+ 各分量逐个子方框（标题 + 数值 + 百分比 + **分步计算** ①②③，每步带代入值与中间结果）；总量显示在面板标题右侧。分量包括：KV + Index Cache、激活占用、HCCL buffer、ACLGraph、CANN、Device OS |
+| 显存组成卡片 | 与四个 KPI（KV Cache Memory → Max Concurrency）合并进同一个 4 列栅格，Max Concurrency 之后依次是 **权重占用 / KV + Index Cache / 激活占用 / HCCL buffer / ACLGraph 占用 / CANN + PTA + 算子 / Device OS** 七张卡片（GiB + 占总量百分比，颜色点与堆叠条一致）；数值与「显存构成」方框、权重分片合计一致 |
+| ACTIVE MODEL | 权重清单加载完成后显示 `ACTIVE MODEL owner/repo`（链接到 ModelScope 仓库）及其结构信息：**Hidden size / 层数 / 专家总数 / MoE / TopK 专家 / EP size / TP × DP / 本地专家数** |
+| 权重分片 | 并入「显存构成（MEMORY MAP）」卡片：堆叠条 + 构成表（**权重占用 / KV + Index Cache / 激活占用 / HCCL buffer / ACLGraph / CANN + PTA / Device OS**，与 infer-memory-visualizer 同口径）+ 逐模块权重表（模块 / 计算公式 / 模块权重 / 分片 / 每卡权重）。所有模型统一从 ModelScope 读 checkpoint 的 safetensors header 汇总真实字节（见下）；读不到仓库/失败才回退引擎分片表。Engram（n-gram 条件记忆表）照常统计全模型字节，但标 `host（CPU offload）`、每卡显存 0 |
+| KV Cache Memory 估算 | 显存构成环形图(扇区/图例 hover 双向联动)+ 显存预算链（①→⑦ 步骤表：设备总显存 → 减系统保留 → ×利用率 → 减权重 → 减运行时开销（展开 HCCL/ACLGraph/CANN）→ 减峰值激活 → **KV Cache Memory**，每步给出扣减后的剩余值，最后一行高亮）+ KV 估算明细 |
 | 命中率×并发曲线 | 11 档前缀命中率扫描,hover 看共享前缀 blocks / 私有长度 / 每请求 blocks |
 | 预估明细 | Per Token Size 预估（逐架构公式代入：V4 层元组页/GLM full+shared 页/GQA 公式，含 c8/页对齐口径） |
-| KV Cache Size 预估 | 独立面板：`num_gpu_blocks → 每请求准入块数 → 准入并发 → 准入并发 × max_model_len`，与 vLLM 日志同口径（KPI 的 KV Cache Size 同源） |
+
+| 单卡显存构成 | 移植 `Eco-Sphere/infer-memory-visualizer` 的七项台账（权重 / KV + Index Cache / 激活 / HCCL / ACLGraph / CANN + PTA / Device OS）+ 合计占比，并附 **prefix cache = 0** 的最大并发推导（num_gpu_blocks、稳态+瞬态块、max_num_seqs 封顶） |
 | Deploy Config | 当前表单状态反向生成 deploy-config.md(基本参数 + vllm serve 命令),一键复制可回灌 kv-cache-analyse 工作流 |
 
 ## 计算 JS 引擎 vs Python 引擎:golden 对拍
@@ -91,7 +100,7 @@ D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-ana
 
 产物:`js/models.js`(模型库:family → 干净名模型 + config + 参考部署默认)、`js/presets.js`(11 golden case,对拍测试用)、`js/engine/data.js`(memory_defaults + model_params_b)、`tests/fixtures/`(对拍 fixture)。源仓库 golden 变更后必须重跑。
 
-**模型默认值口径**:每个模型的参考默认(设备/卡数/长度/launch 参数/spec/c8/prefix)取自其 config 在源仓库 golden 中的第一个部署 case,选中模型即复现该参考部署的数字(已验证 4 模型权重/可用 KV/并发与 golden 位级一致;GLM-5.2 的 per_request_kv_gb 审计字段因 mla override 表键带量化后缀而与原名口径略有差异,核心指标不受影响)。
+**模型默认值口径**:每个模型的参考默认(设备/长度/TP/launch 参数/spec/c8/prefix)取自其 config 在源仓库 golden 中的第一个部署 case,选中模型即复现该参考部署的数字(已验证 4 模型权重/可用 KV/并发与 golden 位级一致;GLM-5.2 的 per_request_kv_gb 审计字段因 mla override 表键带量化后缀而与原名口径略有差异,核心指标不受影响)。
 
 ## 口径说明(摘要)
 
@@ -109,7 +118,7 @@ D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-ana
 
 - **2026-11-04 修正口径**(对应 `v4_formula.mjs` 61 断言):
   - **A5 页表**:`get_dsv4_block_sizes()` 的 compressed 表修正为 `[4224, 19456]/[8448, 38912]/[16896, 77824]`(旧值 20,480 偏大);新增 **A5_BF16** 表(`[4224, 32768]…`)。V4 的 main/SWA/状态页直接取 `pad2`、indexer 取 `pad1`,不再用 `block×head_dim×2` 反推。UI 新增「KV 缓存精度」(auto/fp8/bf16)
-  - **量化权重**:结构模型扩展为逐模块 dtype——`fp8`、`w8a8`、`fp4`(0.537 B/param = 4bit + 1/32 scale + padding)；`fp4+fp8` 混合仍由引擎 API 支持(attn=fp8、experts=fp4)，但 UI 不再提供该选项。**专家量化不设置 = 与量化格式相同**，不再隐式读取 `config.expert_dtype`；0731 官方 checkpoint 需显式选「专家量化 fp4」
+  - **量化权重**:结构模型扩展为逐模块 dtype——`fp8`、`w8a8`、`fp4`(0.537 B/param = 4bit + 1/32 scale + padding)；`fp4+fp8` 混合仍由引擎 API 支持(attn=fp8、experts=fp4)，但 UI 不再提供该选项。**专家量化不设置 = 与量化格式相同**；界面已不再提供量化/专家量化输入，统一由所选权重仓库推导
   - **芯片内存**:950DT 使用可见 HBM **91.75 GiB**(OS 0)、V4 峰值激活 **2.89**、non-torch **3.01**;A2/A3 仍走名义链 `(64−3.5)×0.9`
   - **并发**:稳态按源码 `cdiv(L+2spec, bs) − ⌊(L−f−window)/bs⌋`，`f=1+spec` 典型（950DT 实测 f=6，977/977 decode 样本；峰值 12）。950DT 0731 spec5 → S=202，`conc = 1 + ⌊(N−T)/S⌋` 给 **239**（实测 234，+2.1%；实测峰值对应 decode 中段 S≈197）。A2 37 配置（spec3，f=4）→ S=181、并发 36（实测 37，−2.7%）。`effective_concurrency` 统一 `min(max_num_seqs, …)` 并截断负值
   - **数据位置提醒**:`js/engine/data.js` 头部仍写「生成」,本轮新增的 `device_visible_hbm_gb` / `v4_*_by_device` 是手工补的;重跑 `tools/build_presets.py` 前需要把这三张表同步进生成器,否则会被覆盖

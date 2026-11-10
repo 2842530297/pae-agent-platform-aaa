@@ -72,7 +72,7 @@
       idx++;
     }
     const overNote = over
-      ? `<p class="hint">⚠ 各部分合计 ${F.fmtGiB(total)} 已超出 HBM ${F.fmtGiB(-rest)}(每卡 KV 预算为负,可用 KV 按 0 截断)。</p>`
+      ? ""
       : "";
     return `<div class="kv-donut">
       <svg viewBox="0 0 210 200" role="img" aria-label="每卡显存构成环形图" class="donut-svg">
@@ -87,6 +87,14 @@
   function render(kv) {
     const host = document.getElementById("kv-memory");
     if (!host) return;
+    // 权重清单加载中:所有结果显示为 0
+    if (KVC.app && KVC.app.state && KVC.app.state.zeroMode) {
+      const rows = ["Device HBM", "OS 预留", "× util 预算", "每卡权重", "峰值激活", "non-torch", "可用 KV"]
+        .map((k) => `<tr><td style="text-align:left">${k}</td><td>0</td></tr>`).join("");
+      host.innerHTML = `<table class="data"><thead><tr><th style="text-align:left">显存预算链</th>` +
+        `<th>GiB</th></tr></thead><tbody>${rows}</tbody></table>`;
+      return;
+    }
     const c = kv.combinations[0];
 
     const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
@@ -99,31 +107,53 @@
       const bRow = (name, val) =>
         `<tr><td style="text-align:left">${esc(name)}</td><td>${esc(val)}</td></tr>`;
       html = donutHtml(kv, c) +
-        `<p class="hint">KV Cache Memory 已手动指定;可用 KV 直接取该值,预算链(HBM − OS)×util − 权重 − 激活 − non-torch 不再参与。</p>` +
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead><tbody>` +
         bRow("KV Cache Memory(每卡)", F.fmtGiB(kvMemOverride)) +
         bRow("= 可用 KV", F.fmtGiB(c.available_kv_gb)) +
         bRow("num_gpu_blocks", F.fmtTokens(c.num_blocks)) +
         `</tbody></table>`;
     } else {
-      const bRow = (name, val) =>
-        `<tr><td style="text-align:left">${esc(name)}</td><td>${esc(val)}</td></tr>`;
-      const budget = [];
-      budget.push(bRow("NPU HBM", F.fmtGiB(kv.npu_hbm_gb)));
-      budget.push(bRow("− OS 预留", "−" + F.fmtGiB(c.os_reserved_gb)));
-      budget.push(bRow("= free HBM", F.fmtGiB(c.free_hbm_gb)));
-      budget.push(bRow("× gpu_memory_utilization", "×" + F.fmtNum(c.gpu_memory_utilization, 2)));
-      budget.push(bRow("= vLLM 预算", F.fmtGiB(c.vllm_budget_gb)));
-      budget.push(bRow("− 权重(每卡)", "−" + F.fmtGiB(c.weight_per_npu_gb)));
-      budget.push(bRow("− 峰值激活", "−" + F.fmtGiB(c.peak_activation_gb)));
-      budget.push(bRow("− non-torch", "−" + F.fmtGiB(c.non_torch_gb)));
-      budget.push(bRow("= 每卡 KV 预算", F.fmtGiB(c.budget_per_npu_gb)));
-      budget.push(bRow("= 可用 KV", F.fmtGiB(c.available_kv_gb)));
-      html = donutHtml(kv, c) +
-        `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead>` +
-        `<tbody>${budget.join("")}</tbody></table>` +
-        `<p class="hint">预算为名义链:(HBM − OS 预留) × util − 权重 − 峰值激活 − non-torch。`
-        + `与 vLLM profiling 的实测可用 KV 可能相差约 1%,靠近并发边界时表现为 ±1。</p>`;
+      const memC = (KVC.app && KVC.app.state && KVC.app.state.memComponents) || null;
+      const hbm = Number(kv.npu_hbm_gb) || 0;
+      const os = Number(c.os_reserved_gb) || 0;
+      const free = Number(c.free_hbm_gb) || 0;
+      const util = Number(c.gpu_memory_utilization) || 0;
+      const budget = Number(c.vllm_budget_gb) || 0;
+      const weight = Number(c.weight_per_npu_gb) || 0;
+      const act = Number(c.peak_activation_gb) || 0;
+      const nt = Number(c.non_torch_gb) || 0;
+      const kvAvail = Number(c.available_kv_gb) || 0;
+      const headroom = Math.max(0, free - budget);
+      const restW = Math.max(0, budget - weight);
+      const restN = Math.max(0, restW - nt);
+      const restA = Math.max(0, restN - act);
+
+      const tRow = (name, adj, result, opts) => {
+        const o = opts || {};
+        return `<tr${o.sub ? ' class="budget-sub"' : ""}${o.strong ? ' class="budget-strong"' : ""}>` +
+          `<td style="text-align:left${o.sub ? ";padding-left:26px" : ""}">${esc(name)}</td>` +
+          `<td>${esc(adj || "")}</td>` +
+          `<td><b>${result === null ? "" : F.fmtNum(result, 2) + " GiB"}</b></td></tr>`;
+      };
+      const budget_rows = [];
+      budget_rows.push(tRow("① 设备总显存", "—", hbm));
+      budget_rows.push(tRow("② 减去系统保留（Device OS）", "−" + F.fmtNum(os, 2), free));
+      budget_rows.push(tRow(`③ 乘以显存利用率 ×${F.fmtNum(util, 2)}`, "×" + F.fmtNum(util, 2), budget));
+      budget_rows.push(tRow("④ 减去模型权重（每卡）", "−" + F.fmtNum(weight, 2), restW));
+      budget_rows.push(tRow("⑤ 减去运行时开销", "−" + F.fmtNum(nt, 2), restN));
+      if (memC) {
+        budget_rows.push(tRow("HCCL buffer", "−" + F.fmtNum(memC.hccl, 2), null, { sub: true }));
+        budget_rows.push(tRow("ACLGraph 占用", "−" + F.fmtNum(memC.aclgraph, 2), null, { sub: true }));
+        budget_rows.push(tRow("CANN + PTA + 算子", "−" + F.fmtNum(memC.cann, 2), null, { sub: true }));
+      }
+      budget_rows.push(tRow("⑥ 减去峰值激活", "−" + F.fmtNum(act, 2), restA));
+      budget_rows.push(tRow("⑦ KV Cache Memory", "=", kvAvail, { strong: true }));
+      const rowsHtml = [];
+      rowsHtml.push(`<table class="data budget-table"><thead><tr>` +
+        `<th style="text-align:left">步骤 / 项目</th><th>调整</th>` +
+        `<th>预估值</th></tr></thead><tbody>` +
+        budget_rows.join("") + `</tbody></table>`);
+      html = donutHtml(kv, c) + rowsHtml.join("");
     }
 
     host.innerHTML = html;

@@ -220,9 +220,9 @@
     const epC = Math.max(1, Math.trunc(ep || 1));
     const tpC = Math.max(1, Math.trunc(tp || 1));
     const rows = [];
+    const f = (x) => Math.trunc(x).toLocaleString("en-US");
     const add = (module, formula, full, shard, shardN) => {
-      const per = shard === "÷expert_parallel_size" ? full / epC
-        : (shard === "÷tensor_parallel_size" ? full / tpC : full);
+      const per = shard === "÷EP" ? full / epC : (shard === "÷TP" ? full / tpC : full);
       rows.push({
         module, formula,
         full_bytes: Math.round(full),
@@ -241,13 +241,13 @@
       V41.attnWkv * nL, "全量");
     add("wq_b（40 层）",
       "wq_b_bytes(41,984,000) × num_hidden_layers(40)",
-      V41.attnWqB * nL, "÷tensor_parallel_size", tpC);
+      V41.attnWqB * nL, "÷TP", tpC);
     add("wo_a（40 层）",
       "wo_a_bytes(33,587,200) × num_hidden_layers(40)",
-      V41.attnWoA * nL, "÷tensor_parallel_size", tpC);
+      V41.attnWoA * nL, "÷TP", tpC);
     add("wo_b（40 层）",
       "wo_b_bytes(41,984,000) × num_hidden_layers(40)",
-      V41.attnWoB * nL, "÷tensor_parallel_size", tpC);
+      V41.attnWoB * nL, "÷TP", tpC);
     add("attn q_norm/kv_norm/sink（40 层）",
       "q_norm+kv_norm+attn_sink(3,840) × num_hidden_layers(40)",
       V41.attnNormSink * nL, "全量");
@@ -268,7 +268,7 @@
       V41.gatePerLayer * nL, "全量");
     add("routed_experts（40 层）",
       "routed_experts_bytes_per_layer(7,219,445,760) × num_hidden_layers(40)",
-      V41.expertsPerLayer * nL, "÷expert_parallel_size", epC);
+      V41.expertsPerLayer * nL, "÷EP", epC);
     add("hc_attn / hc_ffn（40 层）",
       "hc_bytes_per_layer(3,932,376) × num_hidden_layers(40)",
       V41.hcPerLayer * nL, "全量");
@@ -277,16 +277,37 @@
       V41.normsPerLayer * nL, "全量");
     add("embed",
       "vocab_size(129,280) × hidden_size(5,120) × bf16_bytes(2 B/param)",
-      V41.embed, "÷tensor_parallel_size", tpC);
-    add("DSpark wq_a/wkv ×3",
-      "dspark attn 复制部分(mtp.N.attn.wq_a/wkv/norm/sink)",
-      V41.dspark.attnWqA + V41.dspark.attnWkv + V41.dspark.attnRest, "全量");
-    add("DSpark wq_b/wo_a/wo_b ×3",
-      "dspark attn TP 部分(mtp.N.attn.wq_b/wo_a/wo_b)",
-      V41.dspark.attnWqB + V41.dspark.attnWoA + V41.dspark.attnWoB, "÷tensor_parallel_size", tpC);
+      V41.embed, "÷TP", tpC);
+    // DSpark draft attention 逐模块(mtp.N.attn):wq_a/wkv/norm/sink 复制,
+    // wq_b/wo_a/wo_b 与主干同并行类(÷TP)
+    const nDraftD = Math.max(1, Math.round(V41.dspark.attnWqA / 6560000));
+    const dWqaPer = V41.dspark.attnWqA / nDraftD;
+    const dWkvPer = V41.dspark.attnWkv / nDraftD;
+    const dNormPer = V41.dspark.attnRest / nDraftD;
+    const dWqbPer = V41.dspark.attnWqB / nDraftD;
+    const dWoaPer = V41.dspark.attnWoA / nDraftD;
+    const dWobPer = V41.dspark.attnWoB / nDraftD;
+    add(`DSpark wq_a（${nDraftD} 层）`,
+      `dspark_wq_a_bytes(${f(dWqaPer)}) × dspark_layers(${nDraftD})`,
+      dWqaPer * nDraftD, "全量");
+    add(`DSpark wkv（${nDraftD} 层）`,
+      `dspark_wkv_bytes(${f(dWkvPer)}) × dspark_layers(${nDraftD})`,
+      dWkvPer * nDraftD, "全量");
+    add(`DSpark q_norm/kv_norm/sink（${nDraftD} 层）`,
+      `dspark_attn_norm_sink_bytes(${f(dNormPer)}) × dspark_layers(${nDraftD})`,
+      dNormPer * nDraftD, "全量");
+    add(`DSpark wq_b（${nDraftD} 层）`,
+      `dspark_wq_b_bytes(${f(dWqbPer)}) × dspark_layers(${nDraftD})`,
+      dWqbPer * nDraftD, "÷TP", tpC);
+    add(`DSpark wo_a（${nDraftD} 层）`,
+      `dspark_wo_a_bytes(${f(dWoaPer)}) × dspark_layers(${nDraftD})`,
+      dWoaPer * nDraftD, "÷TP", tpC);
+    add(`DSpark wo_b（${nDraftD} 层）`,
+      `dspark_wo_b_bytes(${f(dWobPer)}) × dspark_layers(${nDraftD})`,
+      dWobPer * nDraftD, "÷TP", tpC);
     add("DSpark routed experts ×3",
       "dspark_routed_bytes(7,219,445,760)",
-      V41.dspark.routed, "÷expert_parallel_size", epC);
+      V41.dspark.routed, "÷EP", epC);
     add("DSpark shared experts ×3",
       "dspark_shared_bytes(106,272,000)",
       V41.dspark.shared, "全量");

@@ -20,6 +20,8 @@ test/
     accept-smoke.js             Chrome CDP 浏览器冒烟
   kv-calculator/
     unit.mjs                    显存公式纯函数单测（离线 gate）
+    v4_formula.mjs              V4/0731 并发口径 + 逐模块权重锁定
+    checkpoint.mjs              权重分片逐模块归类/切分纯函数单测（不联网）
     golden.mjs                  与 Python 源仓库对拍（需 --src）
     fixtures/                   profiles + synthetic
   vllm-scheduler/
@@ -41,6 +43,8 @@ node test/query/servicelog_map.js
 node test/workload-analysis/test.js
 node test/workload-analysis/fixture_rank.js
 node test/kv-calculator/unit.mjs
+node test/kv-calculator/v4_formula.mjs
+node test/kv-calculator/checkpoint.mjs
 node test/vllm-scheduler/parser.js
 node test/vllm-scheduler/engine.js
 PYTHONPATH=. python3 test/host-analysis/test_analyzer.py

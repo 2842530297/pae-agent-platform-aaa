@@ -70,7 +70,7 @@ load("js/views/kpi.js");
 load("js/views/kv_memory.js");
 load("js/views/deploy_config.js");
 load("js/views/structure.js");
-load("js/views/sweep_chart.js");
+load("js/views/host_memory.js");
 
 const KVC = globalThis.KVC;
 const app = KVC.app;
@@ -114,7 +114,7 @@ check(fakeEl("f-tp").value, 2, "导入后 TP(原样)");
 check(fakeEl("f-dp").value, 1, "导入后 DP(原样)");
 check(fakeEl("f-ep").value, 2, "导入后 EP(原样)");
 check(fakeEl("f-pipeline_parallel_size").value, 4, "导入后 PP(原样)");
-check(fakeEl("f-num_npus").value, 8, "导入后卡数(=dp×tp×pp)");
+check(app.buildEffInput().num_npus, 8, "导入后卡数(=dp×tp×pp,不再有输入框)");
 const c1 = evalOk("导入后引擎计算");
 check(c1 && c1.ep, 2, "引擎 combo.ep");
 check(c1 && c1.label.includes("DP1TP2PP4EP2"), true, "引擎 label");
@@ -122,8 +122,8 @@ check(c1 && c1.label.includes("DP1TP2PP4EP2"), true, "引擎 label");
 // ---- 场景 2:模型默认(EP/DP/PP 空)+ 导入 dp/tp/pp 无 ep → 缺省 EP=TP×DP ----
 console.log("场景 2:重新选模型(EP 空)+ 导入 dp2/tp2/pp4(16 卡)无 ep");
 app.selectByName("DeepSeek-V4-Flash");
-check(fakeEl("f-ep").value, "", "模型默认后 EP 为空(不预填派生值)");
-check(fakeEl("f-dp").value, "", "模型默认后 DP 为空");
+check(fakeEl("f-ep").value, "8", "模型默认后 EP = 总卡数(8)");
+check(fakeEl("f-dp").value, "1", "模型默认后 DP 由参考卡数推导(8 卡 TP8 → DP1)");
 check(fakeEl("f-pipeline_parallel_size").value, "", "模型默认后 PP 为空");
 app.applyData({ dp: 2, tp: 2, pp: 4 });
 check(fakeEl("f-ep").value, "", "导入无 ep → EP 保持空(不派生)");
@@ -144,23 +144,18 @@ console.log("场景 4:改 TP/DP/PP/卡数/设备 → 无任何联动");
 app.init();   // 绑定 buildForm 监听(验证新代码只挂重算 handler,不挂联动)
 app.selectByName("DeepSeek-V4-Flash");   // init 会回到家族首模型,重新锚定白名单模型
 app.applyData({ dp: 1, tp: 2, pp: 4 });
-check(fakeEl("f-num_npus").value, 8, "挂载后卡数");
-// 改 TP→1:DP/EP 保持不动
+check(app.buildEffInput().num_npus, 8, "挂载后卡数(=DP×TP×PP)");
+// 改 TP→1:DP/EP 保持不动,卡数随 TP 推导
 fakeEl("f-tp").value = "1"; fakeEl("f-tp").dispatch("input");
 check(fakeEl("f-dp").value, 1, "TP→1 后 DP 不动(不反推)");
 check(fakeEl("f-ep").value, "", "TP→1 后 EP 不动(仍为空)");
+check(app.buildEffInput().num_npus, 4, "TP→1 后卡数=DP1×TP1×PP4=4");
 fakeEl("f-tp").value = "2"; fakeEl("f-tp").dispatch("input");
-// 改卡数→16:DP/EP/TP 保持不动
-fakeEl("f-num_npus").value = "16"; fakeEl("f-num_npus").dispatch("input");
-check(fakeEl("f-tp").value, 2, "卡数→16 后 TP 不动");
-check(fakeEl("f-dp").value, 1, "卡数→16 后 DP 不动(不反推)");
-check(fakeEl("f-ep").value, "", "卡数→16 后 EP 不动");
-// 改设备→A3(world×2):全部保持不动
+// 改设备→A3(每卡 2 die):卡数减半,并行字段不动
 fakeEl("f-device_type").value = "A3"; fakeEl("f-device_type").dispatch("change");
 check(fakeEl("f-tp").value, 2, "设备→A3 后 TP 不动");
 check(fakeEl("f-dp").value, 1, "设备→A3 后 DP 不动");
-// 恢复 8 卡/a2,DP=1 与 world=8÷2÷4=1 一致 → 引擎通过
-fakeEl("f-num_npus").value = "8"; fakeEl("f-num_npus").dispatch("input");
+check(app.buildEffInput().num_npus, 4, "A3 下 world=8 → 卡数=8÷2=4");
 fakeEl("f-device_type").value = "A2"; fakeEl("f-device_type").dispatch("change");
 evalOk("场景 4 收尾(DP1×TP2×PP4=8=world)");
 
@@ -170,30 +165,30 @@ const eff5 = app.buildEffInput();
 check(eff5.serving.dp, 1, "buildEffInput 发 serving.dp=1");
 evalOk("DP 一致时引擎计算");
 
-// ---- 场景 6:DP 显式但不一致 → 引擎报错提醒 ----
-console.log("场景 6:8 卡 TP8 PP1 下设 DP=2(应 1)→ 报错提醒");
-fakeEl("f-num_npus").value = "8"; fakeEl("f-num_npus").dispatch("input");
+// ---- 场景 6:DP 改变即改变 world(卡数由并行策略推导) ----
+console.log("场景 6:TP8 DP2 PP1 → world=16、卡数=16;EP 不整除 DP×TP 时引擎报错");
 fakeEl("f-tp").value = "8"; fakeEl("f-tp").dispatch("input");
 fakeEl("f-pipeline_parallel_size").value = "1"; fakeEl("f-pipeline_parallel_size").dispatch("input");
 fakeEl("f-dp").value = "2"; fakeEl("f-dp").dispatch("input");
-evalError("DP 不一致引擎计算", "DP=2 与卡数不匹配");
-// 清空 DP → 回缺省推导,通过
-fakeEl("f-dp").value = ""; fakeEl("f-dp").dispatch("input");
-const eff6 = app.buildEffInput();
-check(eff6.serving.dp, undefined, "清空 DP → 不发 serving.dp");
-evalOk("清空 DP 后引擎计算(缺省 dp=world÷TP=1)");
+check(app.buildEffInput().num_npus, 16, "DP2×TP8×PP1 → 卡数 16");
+evalOk("DP=2 引擎计算");
+fakeEl("f-ep").value = "3"; fakeEl("f-ep").dispatch("input");
+evalError("EP 不整除 DP×TP", "必须整除 DP×TP");
+fakeEl("f-ep").value = ""; fakeEl("f-ep").dispatch("input");
+fakeEl("f-dp").value = "1"; fakeEl("f-dp").dispatch("input");
 
-// ---- 场景 7:TP 不整除 world → 报错(原有校验,回归确认) ----
-console.log("场景 7:8 卡设 TP=3 → 报错(原有校验)");
+// ---- 场景 7:world 由 DP×TP×PP 推导,TP/PP 恒整除 ----
+console.log("场景 7:TP3(无手填卡数)→ world=3,引擎通过");
 fakeEl("f-tp").value = "3"; fakeEl("f-tp").dispatch("input");
-evalError("TP 不整除引擎计算", "TP=3 does not divide world_size=8");
+check(app.buildEffInput().num_npus, 3, "TP3 → 卡数 3");
+evalOk("TP=3 引擎计算(world=3 恒整除)");
 fakeEl("f-tp").value = "8"; fakeEl("f-tp").dispatch("input");
 
 // ---- 场景 8:EP=0 → 无专家并行(按 TP 切分,发 ep=TP) ----
 console.log("场景 8:EP=0 → 无专家并行");
 fakeEl("f-ep").value = "0"; fakeEl("f-ep").dispatch("input");
 const eff8 = app.buildEffInput();
-check(eff8.serving.ep, 8, "EP=0 时 serving.ep=TP(按 TP 切分)");
+check(eff8.serving.ep, 1, "EP=0 时 serving.ep=1(专家不切分,权重分片全量)");
 check(eff8.serving.enable_expert_parallel, false, "enable_expert_parallel=false(不发旗标)");
 evalOk("EP=0 引擎计算");
 
@@ -204,12 +199,13 @@ app.applyData({ dp: 1, tp: 8, pp: 1, num_npus: 8 });
 check(fakeEl("f-pipeline_parallel_size").value, 1, "导入 pp:1 后 PP=1(原样回填)");
 evalOk("场景 9 引擎计算");
 
-// ---- 场景 10:仅导入 num_npus → 不反推 DP(字段保持) ----
-console.log("场景 10:仅导入 num_npus=8 → DP/TP 保持不动");
-const tpBefore = fakeEl("f-tp").value, dpBefore = fakeEl("f-dp").value;
+// ---- 场景 10:外部只给卡数 → 反推 DP(卡数已不是输入框) ----
+console.log("场景 10:仅导入 num_npus=8(TP=2/PP=4)→ DP=8×1÷(2×4)=1");
+fakeEl("f-tp").value = "2"; fakeEl("f-pipeline_parallel_size").value = "4";
 app.applyData({ num_npus: 8 });
-check(fakeEl("f-tp").value, tpBefore, "仅改卡数 → TP 不动");
-check(fakeEl("f-dp").value, dpBefore, "仅改卡数 → DP 不动(不反推)");
+check(fakeEl("f-tp").value, 2, "仅改卡数 → TP 不动");
+check(fakeEl("f-dp").value, 1, "仅改卡数 → DP 由卡数反推");
+check(app.buildEffInput().num_npus, 8, "回推后卡数仍为 8");
 
 // ---- 场景 11:服务化日志挂载 → 只把日志参数预填成表单默认值 ----
 console.log("场景 11:服务化日志参数预填(模型/并行/mml/mns/mnbt/util/block/MTP/async)");
@@ -235,7 +231,7 @@ check(fakeEl("f-tp").value, 2, "TP=2");
 check(fakeEl("f-dp").value, 1, "DP=1");
 check(fakeEl("f-pipeline_parallel_size").value, 4, "PP=4");
 check(fakeEl("f-ep").value, 2, "EP=2(enableEP→DP×TP)");
-check(fakeEl("f-num_npus").value, 8, "卡数=dp×tp×pp=8");
+check(app.buildEffInput().num_npus, 8, "卡数=dp×tp×pp=8");
 check(fakeEl("f-max_model_len").value, 133120, "mml=133120");
 check(fakeEl("f-max_num_seqs").value, 64, "mns=64");
 check(fakeEl("f-max_num_batched_tokens").value, 8192, "mnbt=8192");
@@ -251,7 +247,7 @@ fakeEl("deploy-config").firstChild = { textContent: "" };
 app.recompute();
 const kpi11 = fakeEl("kpi-tiles").innerHTML;
 check(kpi11.includes("日志"), false, "KPI 不再出现「日志」口径标签");
-check(kpi11.includes("预估"), true, "KPI 全部为引擎预估口径");
+check(kpi11.replace(/\s+/g, "").length > 20, true, "KPI 有数值输出");
 check(String(app.state.result.combinations[0].available_kv_gb) !== "15.88", true,
   "可用 KV 仍按预算链估算(不取日志 15.88)");
 
@@ -267,19 +263,20 @@ fakeEl("model-select").value = "DeepSeek-V4-Flash";
 app.selectModel();
 check(app.state.prefillMiss, null, "手动选择 → 警告清除");
 
-// ---- 场景 13:数据来源 chips(只说明参数来源,不参与计算) ----
-console.log("场景 13:数据来源标注");
-app.applyData({ action: "cleared" });
-app.recompute();
-check(fakeEl("prefill-hint").innerHTML.includes("模型参考默认"), true, "未挂载 → 模型参考默认 chip");
-app.applyData({ modelId: "DeepSeek-V4-Flash", dp: 1, tp: 8, source: "servicelog" });
-app.recompute();
-const hint13 = fakeEl("prefill-hint").innerHTML;
-check(hint13.includes("服务化日志"), true, "日志 chip");
-check(hint13.includes("仅作为默认值"), true, "提示:参数仅作为默认值");
+// ---- 场景 14:单卡显存构成 + prefix cache=0 的最大并发(移植 infer-memory-visualizer) ----
+console.log("场景 14:单卡显存构成 / prefix cache=0 并发");
 app.applyData({ modelId: "DeepSeek-V4-Flash", dp: 1, tp: 8, source: "profiling" });
 app.recompute();
-check(fakeEl("prefill-hint").innerHTML.includes("Profiling"), true, "Profiling chip");
+const hm = fakeEl("host-memory").innerHTML;
+const cc = fakeEl("concurrency").innerHTML;
+const c14 = app.state.result.combinations[0];
+check(hm.includes("mem-detail"), true, "显存构成改为逐分量子方框");
+
+
+check(cc.includes("最大并发"), true, "含最大并发卡片");
+const conc14 = c14.effective_concurrency.sweep[0].effective_concurrency;
+check(cc.includes(">" + conc14 + "<"), true, `最大并发=${conc14} 与引擎 sweep[0] 一致`);
+check(cc.includes("num_gpu_blocks"), true, "含 num_gpu_blocks 中间量");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

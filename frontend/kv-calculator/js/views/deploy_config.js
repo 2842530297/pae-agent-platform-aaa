@@ -9,8 +9,7 @@
 
   function innerConfig() {
     const st = KVC.app.state;
-    const raw = st.customConfig !== null ? st.customConfig
-      : (st.currentModel && st.currentModel.model_config);
+    const raw = (st.currentModel && st.currentModel.model_config) || null;
     if (!raw) return null;
     let inner = KVC.profile.unwrapModelConfig(raw);
     for (const nest of ["text_config", "llm_config", "language_config"]) {

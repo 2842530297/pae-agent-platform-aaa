@@ -39,6 +39,9 @@ PAGE_META: dict[str, str] = {
     "kv-calculator": "显存计算",
     "vllm-scheduler": "调度仿真",
     "host-analysis": "Host分析",
+    "vllm-model-visualize": "模型结构分析",
+    "community-daily": "社区日报",
+    "guide": "使用说明和案例",
 }
 
 

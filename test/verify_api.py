@@ -60,7 +60,7 @@ def main():
         assert empty.get("users") == 0 and empty.get("month_new") == 0 and empty.get("today_new") == 0, empty
         assert empty["months"][0]["new"] == 0 and empty["months"][0]["users"] == 0, empty
         assert "today_date" in empty and "updated_at" in empty
-        assert isinstance(empty.get("pages"), list) and len(empty["pages"]) == 5, empty
+        assert isinstance(empty.get("pages"), list) and len(empty["pages"]) == 8, empty
         assert empty["pages"][0]["id"] == "home" and empty["pages"][0]["pv"] == 0
         assert empty["pages"][0]["month_pv"] == 0 and empty["pages"][0]["month_uv"] == 0, empty
 
@@ -76,6 +76,9 @@ def main():
         assert "新增用户（人）" in dash.text
         assert "每月" in dash.text
         assert "AI负载分析" in dash.text
+        assert "模型结构分析" in dash.text
+        assert "社区日报" in dash.text
+        assert "使用说明和案例" in dash.text
 
         assert client.post("/api/v1/stats/pageview").status_code == 401
         one = client.post("/api/v1/stats/pageview", headers=S1)
@@ -126,6 +129,35 @@ def main():
         pages = {p["id"]: p for p in body["pages"]}
         assert pages["kv-calculator"]["pv"] == 2 and pages["kv-calculator"]["uv"] == 1, body
         assert pages["kv-calculator"]["month_pv"] == 2 and pages["kv-calculator"]["month_uv"] == 1, body
+
+        model_page = client.post(
+            "/api/v1/stats/pageview",
+            headers=S1,
+            json={"page": "vllm-model-visualize"},
+        )
+        assert model_page.status_code == 200, model_page.text
+        body = model_page.json()
+        assert body["pv"] == 3, body
+        pages = {p["id"]: p for p in body["pages"]}
+        assert pages["vllm-model-visualize"]["pv"] == 1 and pages["vllm-model-visualize"]["uv"] == 1, body
+        assert pages["community-daily"]["pv"] == 0 and pages["guide"]["pv"] == 0, body
+
+        daily_page = client.post(
+            "/api/v1/stats/pageview",
+            headers=S2,
+            json={"page": "community-daily"},
+        )
+        guide_page = client.post(
+            "/api/v1/stats/pageview",
+            headers=S2,
+            json={"page": "guide"},
+        )
+        assert daily_page.status_code == 200 and guide_page.status_code == 200
+        body = guide_page.json()
+        assert body["pv"] == 3, body
+        pages = {p["id"]: p for p in body["pages"]}
+        assert pages["community-daily"]["pv"] == 1 and pages["community-daily"]["uv"] == 1, body
+        assert pages["guide"]["pv"] == 1 and pages["guide"]["uv"] == 1, body
 
         bad_page = client.post(
             "/api/v1/stats/pageview",

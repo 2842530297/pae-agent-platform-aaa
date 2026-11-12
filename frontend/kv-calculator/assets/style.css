@@ -490,6 +490,8 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .sm-formula { margin-top: 6px; }
 .sm-formula code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
 .budget-table { margin-top: 4px; }
+.conc-table tr.conc-groups td { color: var(--text-muted); font-size: 11px; line-height: 1.6; }
+.conc-table tr.conc-groups code { color: var(--text); }
 /* KV Cache Memory 预算链:一整条参数+数值的公式 */
 .budget-formula { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .budget-formula .bf-head { font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 6px; }

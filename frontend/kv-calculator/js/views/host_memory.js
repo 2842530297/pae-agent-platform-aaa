@@ -91,9 +91,8 @@
       const v = Number(node.value);
       return Number.isFinite(v) ? v : fb;
     };
-    const inputLen = zero ? 0 : (num(kv.input_len) || 0);
-    const outputLen = zero ? 0 : (num(kv.output_len) || 0);
     const mnbts = zero ? 0 : fnum("f-max_num_batched_tokens", 8192);
+    const inputLen = zero ? 0 : (num(kv.input_len) || 0);
     const numTxt = (v) => Number(v || 0).toLocaleString("en-US");
 
     const step = (name, expr, value) =>
@@ -103,16 +102,33 @@
     const rows = [];
     rows.push(step("KV Cache block数",
       `available_kv_gb(${F.fmtNum(zero ? 0 : (num(c.available_kv_gb) || 0), 2)})`
-      + ` ÷ bytes_per_block(${F.fmtNum(bpb / (1024 * 1024), 2)} MiB)，block_size(${bs})`,
+      + ` ÷ bytes_per_block(${F.fmtNum(bpb / (1024 * 1024), 2)} MiB)`,
       `${numTxt(nb)} 块`));
     if (isV4) {
+      const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      const inFlight = specTok > 0 ? 1 + specTok : 0;
       rows.push(step("每请求decode占用block数",
-        `context_len_tokens(${numTxt(promptLen)}) = input_len_tokens(${numTxt(inputLen)})`
-        + ` + output_len_tokens(${numTxt(outputLen)})，kv_groups(6)`,
+        `Σ_kv_groups(6) ⌈(context_len_tokens(${numTxt(promptLen)})`
+        + ` + lookahead_factor(2) × spec_tokens(${numTxt(specTok)})) ÷ group_block_size_g⌉`
+        + ` − Σ_windowed_groups ⌊max(0, context_len_tokens(${numTxt(promptLen)})`
+        + ` − in_flight_tokens(${numTxt(inFlight)}) − window_g) ÷ group_block_size_g⌋`,
         `${numTxt(steady)} 块`));
+      // 6 个 KV 组的 block_size / window 逐项列值(公式里的 group_block_size_g / window_g)
+      const sd = dget(c.v4_layout, "steady_dims", null) || {};
+      const gb = (v) => numTxt(num(v) || 0);
+      if (sd.mla_block) {
+        rows.push(`<tr class="conc-groups"><td></td><td colspan="2" style="text-align:left">`
+          + `<code>group_block_size_g</code> = 主 MLA c4(${gb(sd.mla_block * 4)})`
+          + ` / 主 MLA c128(${gb(sd.mla_block * 128)}) / SWA(${gb(sd.swa_block)}, ×2)`
+          + ` / c4 状态(${gb(sd.c4_block)}) / c128 状态(${gb(sd.c128_block)})<br>`
+          + `<code>window_g</code> = SWA window(${gb(sd.window)})`
+          + ` / c4 window(${gb(sd.c4_window)}) / c128 window(${gb(sd.c128_window)})`
+          + `</td></tr>`);
+      }
       rows.push(step("每请求prefill占用block数",
-        `Σ_kv_groups ⌈min(prompt_tokens, async_depth(2) × max_num_batched_tokens(${numTxt(mnbts)}))`
-        + ` ÷ group_block_size⌉`,
+        `Σ_kv_groups(6) ⌈min(prompt_tokens(${numTxt(inputLen)}),`
+        + ` async_depth(2) × max_num_batched_tokens(${numTxt(mnbts)}))`
+        + ` ÷ group_block_size_g⌉`,
         `${numTxt(trans)} 块`));
       rows.push(step("KV Cache限制最大并发",
         `1 + ⌊(num_blocks(${numTxt(nb)}) − transient_blocks_per_request(${numTxt(trans)})`

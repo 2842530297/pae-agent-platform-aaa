@@ -55,6 +55,42 @@
     return HEAD + body + totalW + `</tbody></table>`;
   }
 
+  /** spec/draft 行:checkpoint 读取的行带 category=MTP;引擎兜底行用 MTP/DSpark 前缀。 */
+  function isSpecRow(r) {
+    if (!r) return false;
+    if (r.category === "MTP") return true;
+    return /^(MTP|DSpark)\b/i.test(String(r.module || ""));
+  }
+
+  function sumRows(rows, key) {
+    return rows.reduce((a, r) => a + (Number(r[key]) || 0), 0);
+  }
+
+  /** 权重分片分两块(Main weight / Spec weight),均默认折叠、点击展开。 */
+  function renderBlocks(host, rows) {
+    const mainRows = rows.filter((r) => !isSpecRow(r));
+    // spec 关闭时引擎兜底表仍会带全 0 的 MTP 行,这里剔除,走空态提示
+    const specRows = rows.filter((r) => isSpecRow(r))
+      .filter((r) => (Number(r.full_bytes) || 0) !== 0 || (Number(r.per_bytes) || 0) !== 0);
+    const block = (title, rs, empty) => {
+      const full = sumRows(rs, "full_bytes");
+      const per = sumRows(rs, "per_bytes");
+      const fullKnown = rs.some((r) => r.full_bytes !== null && r.full_bytes !== undefined
+        && Number.isFinite(Number(r.full_bytes)));
+      const body = rs.length
+        ? tableHtml(rs, full, per)
+        : `<p class="weight-block-empty">${esc(empty)}</p>`;
+      const fullText = rs.length ? (fullKnown ? gibStr(full, 3) : "—") : gibStr(0, 3);
+      return `<details class="weight-block">` +
+        `<summary><span class="wb-title">${esc(title)}</span>` +
+        `<span class="wb-meta">每卡 ${gibStr(per, 3)} · 全模型 ${fullText}</span></summary>` +
+        `${body}</details>`;
+    };
+    host.innerHTML =
+      block("Main weight", mainRows, "无主干权重") +
+      block("Spec weight", specRows, "当前未启用 spec（spec tokens = 0）或权重中不含 draft 张量");
+  }
+
   /** 引擎分片(粗粒度)转成同构模块表,作为 checkpoint 读取前的占位。 */
   function fallbackRows(kv, c) {
     const split = dget(c, "weight_per_rank_split", null);
@@ -128,7 +164,7 @@
     const perSum = fb.rows.reduce((a, r) => a + r.per_bytes, 0);
     const k = perSum > 0 && target > 0 ? target / perSum : 1;
     if (Math.abs(k - 1) > 1e-9) for (const r of fb.rows) r.per_bytes *= k;
-    host.innerHTML = tableHtml(fb.rows, fb.totalFullBytes, target);
+    renderBlocks(host, fb.rows);
     return true;
   }
 
@@ -172,7 +208,7 @@
         if (app.endWeightLoad) app.endWeightLoad({ error: true });
         return;
       }
-      host.innerHTML = tableHtml(res.rows, res.totalFullBytes, totalPer(res.rows));
+      renderBlocks(host, res.rows);
       // 权重文件里真实存在的 MTP 张量 → 回填 spec 方式选项
       if (res.caps && app.onWeightCaps) app.onWeightCaps(res.caps);
       if (app.endWeightLoad) {
@@ -209,7 +245,7 @@
     const cached = KVC.checkpoint.rowsFromCache(owner, repo, opts);
     if (cached && cached.rows.length) {
       // 已拉过该仓库:同步渲染,参数(TP/EP/spec)变化时不闪烁
-      host.innerHTML = tableHtml(cached.rows, cached.totalFullBytes, totalPer(cached.rows));
+      renderBlocks(host, cached.rows);
       if (cached.caps && KVC.app && KVC.app.onWeightCaps) KVC.app.onWeightCaps(cached.caps);
       if (KVC.app && KVC.app.endWeightLoad) {
         KVC.app.endWeightLoad({ owner: owner, repo: repo,

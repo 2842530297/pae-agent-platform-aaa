@@ -780,16 +780,21 @@
       if (deviceHbm !== null) defaults.npu_hbm_gb = deviceHbm;
       if (gpuMemoryUtilization !== null) defaults.gpu_memory_utilization = parseFloat(gpuMemoryUtilization);
       defaults.device_hbm_key = deviceHbmKey_;
-      // 设备实测可见 HBM(vLLM 的 device total):存在时直接作为预算基数,不再扣 os_reserved。
-      // 例:950DT 96G 模组 → vLLM 可见 91.75 GiB;A2 64G → 60.96 GiB。
-      const visibleMap = dget(defaults, "device_visible_hbm_gb", null) || {};
-      for (const alias of Object.keys(visibleMap)) {
-        if (deviceHbmKey_ === alias || String(deviceHbmKey_).startsWith(alias)) {
-          defaults.npu_hbm_gb = parseFloat(visibleMap[alias]);
-          defaults.os_reserved_gb = 0;
-          break;
-        }
+      // 设备级系统保留(每 die):950DT 96 GiB 模组的 vLLM 可见 HBM 是 91.75 GiB,
+      // 即 OS 预留 4.25 GiB。预算链仍按名义链 (HBM − os_reserved) × util 展示,
+      // 不把可见值当作设备总显存。
+      const osByDev = deviceMapLookup(defaults, "os_reserved_gb_by_device");
+      if (osByDev !== null && osByDev !== undefined) {
+        defaults.os_reserved_gb = parseFloat(osByDev);
       }
+    }
+
+    // 表单「芯片显存」覆盖:显式值优先于设备表默认;未传则保持设备表。
+    const hbmOverride = dget(parallel, "npu_hbm_override_gb", null);
+    if (hbmOverride !== null && hbmOverride !== undefined
+        && Number.isFinite(Number(hbmOverride)) && Number(hbmOverride) > 0) {
+      defaults = Object.assign({}, defaults);
+      defaults.npu_hbm_gb = Number(hbmOverride);
     }
 
     const profile = dget(parallel, "profile", null) || {};
@@ -1325,6 +1330,8 @@
       output_len: outputLen,
       // 手动指定的 KV Cache Memory(每卡/rank,GiB);空 = 走预算链
       kv_cache_memory_gb: dget(input, "kv_cache_memory_gb", null),
+      // 芯片显存(GiB):显式值优先于设备表默认
+      npu_hbm_override_gb: dget(input, "npu_hbm_override_gb", null),
       // KV 缓存精度:auto / fp8 / bf16(V4 页表选择用)
       kv_cache_dtype: dget(input, "kv_cache_dtype", null),
       // experts 量化:auto / fp4 / fp8 / w8a8 / w4a8(默认取 model_config.expert_dtype)

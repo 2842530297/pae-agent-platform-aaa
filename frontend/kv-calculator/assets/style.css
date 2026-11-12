@@ -119,7 +119,8 @@ h2 { font-size: 15px; margin-bottom: 10px; }
 .results { min-width: 0; }
 
 /* ---------- form ---------- */
-.form-grid { display: grid; grid-template-columns: 136px 136px; gap: 5px 12px; justify-content: start; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; }
+.form-grid input[type="number"], .form-grid input[type="text"], .form-grid select { width: 100%; max-width: 100%; }
 .form-grid .span2 { grid-column: 1 / -1; }
 .field { display: flex; flex-direction: column; gap: 2px; }
 .field label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
@@ -128,13 +129,13 @@ input[type="text"], input[type="number"], select, textarea {
   background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
-/* 表单控件统一窄宽并左对齐(只作用于基本参数/并行与服务化两个表单;模型选择区保持整宽) */
+/* 表单控件与芯片设置同宽:跟随两列 grid 各占一半 */
 #form-model input[type="text"], #form-model input[type="number"], #form-model select,
 #form-load input[type="text"], #form-load input[type="number"], #form-load select,
 #form-parallel input[type="text"], #form-parallel input[type="number"], #form-parallel select,
 #form-runtime input[type="text"], #form-runtime input[type="number"], #form-runtime select,
 .control-card input[type="text"], .control-card input[type="number"], .control-card select {
-  width: 136px; max-width: 100%;
+  width: 100%; max-width: 100%;
 }
 select:disabled { background: var(--surface-2); color: var(--text-faint); cursor: not-allowed; }
 input::placeholder { color: var(--text-faint); }
@@ -167,11 +168,6 @@ details[open] summary { margin-bottom: 8px; }
   accent-color: var(--border); cursor: not-allowed;
 }
 
-.btn-secondary {
-  font: inherit; font-size: 12px; padding: 4px 12px; cursor: pointer;
-  color: var(--text-muted); background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
-}
-.btn-secondary:hover { color: var(--text); border-color: var(--accent); }
 
 /* ---------- error bar ---------- */
 .error-bar {
@@ -296,15 +292,6 @@ table.data tr.total-row td { font-weight: 600; border-top: 2px solid var(--borde
 .donut-legend .legend-item:hover,
 .donut-legend .legend-item.hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
 
-/* ---------- Deploy Config ---------- */
-.deploy-pre {
-  margin: 0; padding: 12px 14px;
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
-  font: 12px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
-  color: var(--text); white-space: pre-wrap; word-break: break-word;
-  max-height: 420px; overflow: auto;
-}
-
 /* ---------- footer ---------- */
 .site-footer {
   max-width: 1360px; margin: 0 auto; padding: 12px 20px 28px;
@@ -341,7 +328,7 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .hero-total { display: flex; align-items: baseline; gap: 8px; margin: 4px 0 2px; }
 .hero-total strong { font-size: 44px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; }
 .hero-total span { font-size: 15px; color: var(--text-muted); }
-.hero-sub { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+
 
 .kpi-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .panel .kpi-tiles { margin: 0; }
@@ -397,6 +384,9 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .model-grid { grid-template-columns: 1fr 1fr; }
 .model-grid select { width: 100%; max-width: 100%; }
 .model-grid .field.span2 { grid-column: 1 / -1; }
+/* 芯片设置:芯片选择 + 芯片显存,各占一半宽度 */
+#form-device { grid-template-columns: 1fr 1fr; }
+#form-device select, #form-device input { width: 100%; }
 
 /* 权重清单加载:hero 下方进度条 + ACTIVE MODEL 仓库链接;加载完成前隐藏结果区 */
 .weight-progress { margin: 12px 2px 0; }
@@ -461,7 +451,7 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .mem-detail .md-value { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .mem-detail .md-pct { font-size: 11px; color: var(--text-faint); }
 .mem-detail .md-step {
-  display: grid; grid-template-columns: 104px minmax(0, 1fr) auto;
+  display: grid; grid-template-columns: minmax(88px, max-content) minmax(0, 1fr) max-content;
   gap: 10px; margin-top: 6px; font-size: 11px; align-items: baseline;
 }
 .mem-detail .md-step-k { color: var(--text-faint); white-space: nowrap; }
@@ -474,6 +464,17 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .detail-box .detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .detail-box .detail-title { font-size: 12px; color: var(--text-muted); }
 .detail-box .detail-value { font-size: 14px; font-weight: 600; color: var(--text); }
+/* 权重分片:Main weight / Spec weight 两块,默认折叠 */
+.weight-block { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; background: var(--surface); }
+.weight-block > summary { display: flex; align-items: baseline; gap: 6px; margin-bottom: 0; }
+.weight-block[open] > summary { margin-bottom: 8px; }
+.weight-block .wb-title { flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--text); }
+.weight-block .wb-meta { font-size: 12px; font-weight: 400; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.weight-block > summary { list-style: none; }
+.weight-block > summary::-webkit-details-marker { display: none; }
+.weight-block > summary::before { content: "▸"; color: var(--text-faint); font-size: 11px; margin-right: 6px; }
+.weight-block[open] > summary::before { content: "▾"; }
+.weight-block-empty { margin: 2px 0; font-size: 12px; color: var(--text-faint); }
 
 /* KV Cache Memory 预算链:non-torch 展开子行 */
 #kv-memory tr.budget-sub td { color: var(--text-muted); font-size: 12px; }
@@ -482,7 +483,23 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 /* KV Cache Memory 预算链:总结行 + 步骤表 + 最终行强调 */
 .budget-summary { margin: 6px 0 10px; font-size: 12.5px; line-height: 1.6; color: var(--text-muted); }
 .budget-summary b { color: var(--text); font-weight: 600; }
+/* 单并发可容纳最长 token */
+.single-max { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.sm-head { font-size: 12px; color: var(--text-muted); }
+.sm-value { margin-top: 4px; font-size: 18px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.sm-formula { margin-top: 6px; }
+.sm-formula code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
 .budget-table { margin-top: 4px; }
+/* KV Cache Memory 预算链:一整条参数+数值的公式 */
+.budget-formula { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.budget-formula .bf-head { font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.budget-formula .bf-expr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.85; color: var(--text); overflow-wrap: anywhere; }
+.budget-formula .bf-result { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 6px; background: var(--accent-soft); font-size: 14px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.budget-formula .bf-note { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.7; color: var(--text-muted); overflow-wrap: anywhere; }
 .budget-table tr.budget-strong td { background: var(--accent-soft); font-weight: 600; color: var(--text); }
 .budget-table tr.budget-strong td:first-child { border-radius: 6px 0 0 6px; }
 .budget-table tr.budget-strong td:last-child { border-radius: 0 6px 6px 0; }
+
+/* 步骤表:结果列不换行 */
+.budget-table td:last-child, .budget-table th:last-child { white-space: nowrap; }
+.conc-table { table-layout: fixed; width: 100%; }

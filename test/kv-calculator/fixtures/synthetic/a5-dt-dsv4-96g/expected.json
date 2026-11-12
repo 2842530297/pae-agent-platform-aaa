@@ -2,7 +2,7 @@
   "model": "DeepSeek-V4-Flash-w8a8-mtp",
   "quantization": "w8a8",
   "device_type": "a5-dt",
-  "npu_hbm_gb": 91.75,
+  "npu_hbm_gb": 96,
   "input_len": 8192,
   "output_len": 1024,
   "max_model_len": 65536,
@@ -154,8 +154,8 @@
   "mamba_cache_mode": null,
   "kv_page_alignment_factor": 1,
   "memory_defaults": {
-    "npu_hbm_gb": 91.75,
-    "os_reserved_gb": 0,
+    "npu_hbm_gb": 96,
+    "os_reserved_gb": 4.25,
     "gpu_memory_utilization": 0.9,
     "peak_activation_gb": 1.8,
     "peak_activation_gb_v4": 1.14,
@@ -208,7 +208,7 @@
           0
         ]
       },
-      "os_reserved_gb": 0,
+      "os_reserved_gb": 4.25,
       "gpu_memory_utilization": 0.9,
       "free_hbm_gb": 91.75,
       "vllm_budget_gb": 82.575,

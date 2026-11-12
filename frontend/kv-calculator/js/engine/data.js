@@ -17,8 +17,8 @@
   "non_torch_gb_by_device": {
    "a2": 0.5
   },
-  "device_visible_hbm_gb": {
-   "a5-dt": 91.75
+  "os_reserved_gb_by_device": {
+   "a5-dt": 4.25
   },
   "v4_peak_activation_gb_by_device": {
    "a5-dt": 2.89

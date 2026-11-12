@@ -273,10 +273,10 @@ const c14 = app.state.result.combinations[0];
 check(hm.includes("mem-detail"), true, "显存构成改为逐分量子方框");
 
 
-check(cc.includes("最大并发"), true, "含最大并发卡片");
+check(cc.includes("每卡最多能同时处理"), true, "含最大并发结论");
 const conc14 = c14.effective_concurrency.sweep[0].effective_concurrency;
-check(cc.includes(">" + conc14 + "<"), true, `最大并发=${conc14} 与引擎 sweep[0] 一致`);
-check(cc.includes("num_gpu_blocks"), true, "含 num_gpu_blocks 中间量");
+check(cc.includes(`<b>${conc14} 个</b>`), true, `最大并发=${conc14} 与引擎 sweep[0] 一致`);
+check(cc.includes("KV Cache 池有多少块"), true, "含 KV 池块数推导");
 
 console.log(failed ? `\n${failed} FAILED` : "\nALL PASS");
 process.exit(failed ? 1 : 0);

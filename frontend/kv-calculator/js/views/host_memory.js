@@ -17,11 +17,17 @@
   const { dget } = KVC.util;
 
 
-  /** 当前模型/自定义 config(拍平 text_config 等嵌套)。 */
+  /** 当前模型/自定义 config(拍平 text_config 等嵌套)。
+   *  目录模型(visualizer_catalog)用 ModelScope 实读 config 替换拍平配置,
+   *  与 buildEffInput 同口径 —— 否则会丢掉 indexer_types / sparse_attention_config
+   *  这类 catalog 生成物没带的字段。 */
   function innerConfig() {
     const st = KVC.app && KVC.app.state;
     if (!st) return null;
-    const raw = (st.currentModel && st.currentModel.model_config) || null;
+    const m = st.currentModel || null;
+    const raw = (m && m.synthetic)
+      ? (st.repoConfig || (st.currentVariant && st.currentVariant.config) || m.model_config || null)
+      : ((m && m.model_config) || null);
     if (!raw) return null;
     let inner = KVC.profile.unwrapModelConfig(raw);
     for (const nest of ["text_config", "llm_config", "language_config"]) {
@@ -32,7 +38,8 @@
 
   const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
 
-  /** Max Concurrency 之后的显存组成卡片:与 KPI 同在一个 4 列栅格里,追加在末尾。 */
+  /** Max Concurrency 之后的显存组成卡片:与 KPI 同在一个 4 列栅格里,追加在末尾。
+   *  item = [label, value, color, display?, sub?];后两项可覆盖默认的 GiB / 百分比。 */
   function renderMetrics(items, total) {
     const host = document.getElementById("kpi-tiles");
     if (!host) return;
@@ -41,14 +48,111 @@
       const val = Number(it[1]) || 0;
       const color = it[2];
       const pct = total > 0 ? (val / total * 100).toFixed(1) : "0.0";
+      const display = it[3] !== undefined ? String(it[3])
+        : (total > 0 ? F.fmtNum(val, 3) + " GiB" : "0");
+      const sub = it[4] !== undefined ? String(it[4]) : `${pct}% of total`;
       return `<div class="kpi mem-kpi" style="--accent:${color}">` +
         `<span class="kpi-label">${F.escapeHtml(label)}</span>` +
-        `<div class="kpi-row"><span class="kpi-value mid">${total > 0 ? F.fmtNum(val, 3) + " GiB" : "0"}</span></div>` +
-        `<div class="kpi-row sub"><span class="kpi-sub">${pct}% of total</span></div>` +
+        `<div class="kpi-row"><span class="kpi-value mid">${F.escapeHtml(display)}</span></div>` +
+        (sub ? `<div class="kpi-row sub"><span class="kpi-sub">${F.escapeHtml(sub)}</span></div>` : "") +
         `</div>`;
     }).join("");
     if (typeof host.insertAdjacentHTML === "function") host.insertAdjacentHTML("beforeend", cards);
     else host.innerHTML += cards;
+  }
+
+  /** 最大并发预估(步骤表)。zero=true 时沿用同一套结构、所有数值置 0(加载中占位)。 */
+  function renderConcurrency(kv, c, zero) {
+    const cc = document.getElementById("concurrency");
+    if (!cc) return;
+    const ec = dget(c, "effective_concurrency", null);
+    const sw0 = ec && ec.sweep && ec.sweep.length ? ec.sweep[0] : null;
+    const isV4 = Boolean(c.v4_layout);
+    const dpEff = Math.max(1, Math.trunc(c.dp || 1));
+    const nb = zero ? 0 : (num(c.num_blocks) || 0);
+    const mns = zero ? 0
+      : (ec && ec.max_num_seqs != null ? Number(ec.max_num_seqs) : num(c.max_num_seqs));
+    const conc = zero ? 0 : (sw0 ? sw0.effective_concurrency : null);
+    const bs = zero ? 0 : (num(c.block_size) || 0);
+    const bpb = zero ? 0 : (num(c.bytes_per_block) || 0);
+    const steady = zero ? 0
+      : (sw0 ? num(sw0.steady_blocks) || 0 : (num(c.per_request_blocks) || 0));
+    const trans = zero ? 0 : (isV4 ? (num(c.transient_blocks_runtime) || 0) : 0);
+    const shared = zero ? 0 : (sw0 ? (num(sw0.shared_prefix_blocks) || 0) : 0);
+    const promptLen = zero ? 0
+      : (sw0 && sw0.private_len != null ? Number(sw0.private_len)
+        : ((num(kv.input_len) || 0) + (num(kv.output_len) || 0)));
+    const byBlocks = zero ? 0 : (steady > 0
+      ? (isV4 ? 1 + Math.floor(Math.max(0, nb - trans - shared) / steady) : Math.floor(nb / steady))
+      : 0);
+    const fnum = (id, fb) => {
+      const node = document.getElementById(id);
+      if (!node || node.value === "" || node.value === null) return fb;
+      const v = Number(node.value);
+      return Number.isFinite(v) ? v : fb;
+    };
+    const inputLen = zero ? 0 : (num(kv.input_len) || 0);
+    const outputLen = zero ? 0 : (num(kv.output_len) || 0);
+    const mnbts = zero ? 0 : fnum("f-max_num_batched_tokens", 8192);
+    const numTxt = (v) => Number(v || 0).toLocaleString("en-US");
+
+    const step = (name, expr, value) =>
+      `<tr><td style="text-align:left">${F.escapeHtml(name)}</td>` +
+      `<td style="text-align:left"><code>${F.escapeHtml(expr)}</code></td>` +
+      `<td><b>${F.escapeHtml(value)}</b></td></tr>`;
+    const rows = [];
+    rows.push(step("KV Cache block数",
+      `available_kv_gb(${F.fmtNum(zero ? 0 : (num(c.available_kv_gb) || 0), 2)})`
+      + ` ÷ bytes_per_block(${F.fmtNum(bpb / (1024 * 1024), 2)} MiB)，block_size(${bs})`,
+      `${numTxt(nb)} 块`));
+    if (isV4) {
+      rows.push(step("每请求decode占用block数",
+        `context_len_tokens(${numTxt(promptLen)}) = input_len_tokens(${numTxt(inputLen)})`
+        + ` + output_len_tokens(${numTxt(outputLen)})，kv_groups(6)`,
+        `${numTxt(steady)} 块`));
+      rows.push(step("每请求prefill占用block数",
+        `Σ_kv_groups ⌈min(prompt_tokens, async_depth(2) × max_num_batched_tokens(${numTxt(mnbts)}))`
+        + ` ÷ group_block_size⌉`,
+        `${numTxt(trans)} 块`));
+      rows.push(step("KV Cache限制最大并发",
+        `1 + ⌊(num_blocks(${numTxt(nb)}) − transient_blocks_per_request(${numTxt(trans)})`
+        + ` − shared_prefix_blocks(${numTxt(shared)})) ÷ steady_blocks_per_request(${numTxt(steady)})⌋`,
+        `${numTxt(byBlocks)} 个`));
+    } else {
+      rows.push(step("每请求占用block数",
+        `⌈context_len_tokens(${numTxt(promptLen)}) ÷ block_size(${bs})⌉`,
+        `${numTxt(steady)} 块`));
+      rows.push(step("KV Cache限制最大并发",
+        `⌊num_blocks(${numTxt(nb)}) ÷ blocks_per_request(${numTxt(steady)})⌋`,
+        `${numTxt(byBlocks)} 个`));
+    }
+    // effective_concurrency / max_num_seqs 是 DP 总量,块数是每卡口径:DP>1 时先 ×DP 再取小
+    const mnsTxt = mns != null ? numTxt(mns) : "—";
+    const capExpr = dpEff > 1
+      ? `min(blocks_fit_per_rank(${numTxt(byBlocks)}) × DP(${dpEff}), max_num_seqs(${mnsTxt}))`
+      : `min(blocks_fit_per_rank(${numTxt(byBlocks)}), max_num_seqs(${mnsTxt}))`;
+    rows.push(step("实际最大并发", capExpr,
+      `${conc != null ? numTxt(conc) : "—"} 个` + (dpEff > 1 && !zero ? "（整机）" : "")));
+
+    cc.innerHTML =
+      `<table class="data budget-table conc-table"><colgroup><col style="width:21%"><col style="width:57%">` +
+      `<col style="width:22%"></colgroup><thead><tr>` +
+      `<th style="text-align:left">参数</th><th style="text-align:left">计算式</th>` +
+      `<th>值</th></tr></thead><tbody>${rows.join("")}</tbody></table>` +
+      (function singleMaxHtml() {
+        const mml = zero ? 0 : (num(kv.max_model_len) || num(c.max_model_len) || 0);
+        const poolTokens = nb * bs;
+        const singleMax = mml > 0 ? Math.min(poolTokens, mml) : poolTokens;
+        const expr = mml > 0
+          ? `min(num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)},`
+            + ` max_model_len(${numTxt(mml)})) = ${numTxt(singleMax)} tokens`
+          : `num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)} tokens`;
+        return `<div class="single-max">` +
+          `<div class="sm-head">可容纳最长token</div>` +
+          `<div class="sm-value">${numTxt(singleMax)} tokens</div>` +
+          `<div class="sm-formula"><code>${F.escapeHtml(expr)}</code></div>` +
+          `</div>`;
+      })();
   }
 
   function render(kv) {
@@ -56,89 +160,71 @@
     if (!host) return;
     const c = (kv.combinations && kv.combinations[0]) || null;
     if (!c) { host.innerHTML = ""; return; }
-    // 权重清单加载中:所有结果显示为 0
-    if (KVC.app && KVC.app.state && KVC.app.state.zeroMode) {
-      const hero = document.getElementById("hero-memory");
-      const modelName = (KVC.app && KVC.app.state && KVC.app.state.currentModel
-        && KVC.app.state.currentModel.name) || "";
-      if (hero) {
-        hero.innerHTML = `<span class="hero-eyebrow">Estimated KV Cache Memory</span>` +
-          `<div class="hero-total"><strong>0</strong><span>GiB</span></div>` +
-          `<p class="hero-sub">${F.escapeHtml(modelName)}</p>`;
-      }
-      renderMetrics([
-        ["权重占用", 0, "var(--pie-weight)"],
-        ["KV + Index Cache", 0, "var(--pie-kv)"],
-        ["激活占用", 0, "var(--pie-act)"],
-        ["HCCL buffer", 0, "var(--pie-nontorch)"],
-        ["ACLGraph 占用", 0, "var(--pie-os)"],
-        ["CANN + PTA + 算子", 0, "var(--seq-2)"],
-        ["Device OS", 0, "var(--pie-rest)"],
-      ], 0);
-      const cc = document.getElementById("concurrency");
-      if (cc) {
-        cc.innerHTML = `<table class="data"><thead><tr><th style="text-align:left">项目</th>` +
-          `<th>值</th></tr></thead><tbody>` +
-          ["num_gpu_blocks", "每请求块数（运行时）", "max_num_seqs", "最大并发"]
-            .map((k) => `<tr><td style="text-align:left">${k}</td><td>0</td></tr>`).join("") +
-          `</tbody></table>`;
-      }
-      const sh0 = document.getElementById("mem-stack");
-      if (sh0) sh0.innerHTML = "";
-      const zeroBoxes = ["KV + Index Cache", "激活占用", "HCCL buffer",
-        "ACLGraph 占用", "CANN + PTA + 算子", "Device OS"].map((k) =>
-        `<div class="mem-detail"><div class="md-head"><span class="md-label">${k}</span>` +
-        `<span class="md-value">0</span></div><div class="md-pct">0.0% of total</div></div>`).join("");
-      host.innerHTML = `<div class="mem-details">${zeroBoxes}</div>`;
-      const mt0 = document.getElementById("mem-total");
-      if (mt0) mt0.textContent = "0 GiB";
-      const wt0 = document.getElementById("weight-split-total");
-      if (wt0) wt0.textContent = "0 GiB";
-      return;
-    }
+    // 权重清单加载中:沿用同一套渲染结构,所有数值置 0(不要单独的占位分支)
+    const zero = Boolean(KVC.app && KVC.app.state && KVC.app.state.zeroMode);
 
     const dp = Math.max(1, Math.trunc(c.dp || 1));
     const tp = Math.max(1, Math.trunc(c.tp || 1));
     const ep = Math.max(1, Math.trunc(c.ep || c.tp || 1));
     const deviceHbm = num(kv.npu_hbm_gb) || 0;
-    const mnbts = num(c.max_num_batched_tokens) || 8192;
-    const maxBS = Math.trunc(c.max_num_seqs || (c.effective_concurrency && c.effective_concurrency.max_num_seqs) || 64);
     const GIB = 1024 * 1024 * 1024, MB = 1024 * 1024;
+    // 表单值优先(与预算链的 memComponents 同源);引擎结果不回收 mnbts
+    const formNum = (id, fb) => {
+      const node = document.getElementById(id);
+      if (!node) return fb;
+      const raw = node.value;
+      if (raw === "" || raw === null) return fb;
+      const v = Number(raw);
+      return Number.isFinite(v) ? v : fb;
+    };
+    const mnbts = zero ? 0
+      : formNum("f-max_num_batched_tokens", num(c.max_num_batched_tokens) || 8192);
+    const maxBS = Math.trunc(formNum("f-max_num_seqs",
+      c.max_num_seqs || (c.effective_concurrency && c.effective_concurrency.max_num_seqs) || 64));
 
     // ---- visualizer 口径的运行时组件 ----
     const cfg = innerConfig() || {};
-    const hidden = num(cfg.hidden_size) || 0;
-    const layers = num(cfg.num_hidden_layers) || 0;
-    const hd = num(cfg.head_dim) || num(cfg.head_size) || (hidden && cfg.num_attention_heads ? hidden / cfg.num_attention_heads : 0);
-    const kvh = num(cfg.num_key_value_heads) || 1;
+    const isMoeModel = Boolean(num(cfg.num_experts_per_tok) || num(cfg.moe_topk));
+    const hidden = zero ? 0 : (num(cfg.hidden_size) || 0);
     const topk = num(cfg.num_experts_per_tok) || num(cfg.moe_topk) || 0;
     const nExp = num(cfg.n_routed_experts) || num(cfg.num_experts) || num(cfg.num_local_experts) || 0;
     const localExp = nExp ? nExp / ep : 0;
     const kvTokens = 131072, kvSeqs = 8;   // visualizer 默认:128k tokens × 8 并发
-    let kvBytes = 0, idxBytes = 0;
-    let kvFormula = "", idxFormula = "";
-    const fmtN = (v) => Number(v).toLocaleString("en-US");
-    const ratios = Array.isArray(cfg.compress_ratios) ? cfg.compress_ratios : null;
-    if (ratios && ratios.length && hd) {
-      const window = num(cfg.sliding_window) || 128;
-      const ihd = num(cfg.index_head_dim) || 128;
-      const L = ratios.slice(0, layers || ratios.length);
-      let slidingElements = 0, compressedElements = 0;
-      L.forEach((r) => { slidingElements += window; if (r > 0) compressedElements += Math.floor(kvTokens / r); });
-      kvBytes = kvSeqs * (slidingElements + compressedElements) * hd * 1 / tp;
-      const nR4 = L.filter((r) => r === 4).length;
-      idxBytes = kvSeqs * nR4 * Math.floor(kvTokens / 4) * ihd;
-      kvFormula = `seqs(${kvSeqs}) × [Σsliding_window(${fmtN(slidingElements)}) + Σ⌊tokens(${fmtN(kvTokens)})÷ratio⌋(${fmtN(compressedElements)})] × head_dim(${hd}) × 1 B ÷ TP(${tp})`;
-      idxFormula = `seqs(${kvSeqs}) × ratio4_layers(${nR4}) × ⌊tokens÷4⌋(${fmtN(Math.floor(kvTokens / 4))}) × index_head_dim(${ihd}) × 1 B`;
-    } else if (layers && hd) {
-      kvBytes = kvSeqs * kvTokens * layers * 2 * Math.max(1, kvh / tp) * hd * 2;
-      kvFormula = `seqs(${kvSeqs}) × tokens(${fmtN(kvTokens)}) × layers(${layers}) × 2 × max(1, kv_heads(${kvh})÷TP(${tp})) × head_dim(${hd}) × 2 B`;
-    }
-    const kvIndex = (kvBytes + idxBytes) / GIB;
-    // 激活 / HCCL / ACLGraph / CANN 与引擎预算链共用 infer-memory-visualizer 公式
-    const mem = KVC.memModel
-      ? KVC.memModel.compute({ hidden, topk, nExp, dp, tp, ep, mnbts, maxBS })
-      : { activation: 0, hccl: 0, aclgraph: 0, cann: 0, os: 4.25 };
+
+    // ---- KV + Index Cache:只对 visualizer 支持集合里的模型计算/展示 ----
+    // 不支持(集合外)的模型彻底移除该分量的计算与展示。
+    const modelName = (KVC.app && KVC.app.state && KVC.app.state.currentModel
+      && KVC.app.state.currentModel.name) || "";
+    const kvSupported = Boolean(KVC.kvIndex && KVC.kvIndex.supports(modelName));
+    const kvDtypeNode = document.getElementById("f-kv_cache_dtype");
+    const kvB = (kvDtypeNode && String(kvDtypeNode.value) === "bf16") ? 2 : 1;
+    // DSA li_c8 已无 UI 开关,跟随模型参考默认(如 GLM-5.2 = int8 index)
+    const modelDefaults = (KVC.app && KVC.app.state && KVC.app.state.currentModel
+      && KVC.app.state.currentModel.defaults) || {};
+    const idxB = modelDefaults.enable_sparse_li_c8 ? 1 : kvB;
+    // 加载中:seqs=0 → 同一套公式行、所有字节为 0
+    const kvIdx = (kvSupported && KVC.kvIndex)
+      ? KVC.kvIndex.compute(cfg, {
+        tokens: kvTokens, sequences: zero ? 0 : kvSeqs, tp: Math.max(1, tp),
+        kvBytesPerElem: kvB, indexBytesPerElem: idxB, modelName: modelName,
+      })
+      : null;
+    const kvIndex = kvIdx ? kvIdx.total / GIB : 0;
+
+    // 激活 / HCCL / ACLGraph / CANN 与引擎预算链共用 infer-memory-visualizer 公式;
+    // ACLGraph 张数与 CANN+PTA+算子预估来自「服务参数」表单。
+    const graphCount = zero ? 0 : formNum("f-aclgraph_count", 5);
+    const cannGB = zero ? 0 : formNum("f-cann_gb", 1);
+    // 上游经验值「5 张 ≈ 0.27 GB」换算成 GiB 展示(0.27 GB = 0.251 GiB)
+    const aclBaseGiB = (KVC.memModel && KVC.memModel.ACLGRAPH_BASE_GIB)
+      ? KVC.memModel.ACLGRAPH_BASE_GIB : (0.27 * 1e9 / GIB);
+    const mem = zero
+      ? { activation: 0, hccl: 0, hcclDP: 0, hcclTP: 0, hcclEP: 0, hcclMC2: 0,
+        aclgraph: 0, cann: 0, os: 0 }
+      : (KVC.memModel
+        ? KVC.memModel.compute({ hidden, topk, nExp, dp, tp, ep, mnbts, maxBS, graphCount, cannGB })
+        : { activation: 0, hccl: 0, hcclDP: 0, hcclTP: 0, hcclEP: 0, hcclMC2: 0,
+          aclgraph: 0, cann: 0, os: 4.25 });
     const activation = mem.activation;
     const hccl = mem.hccl;
     const graph = mem.aclgraph;
@@ -147,64 +233,49 @@
 
     // 权重:优先用权重分片表(实读 checkpoint)的每卡合计,保证两个面板一致
     const ckW = (KVC.app && KVC.app.state && KVC.app.state.checkpointWeightBytes) || 0;
-    const weight = ckW > 0 ? ckW / GIB : (num(c.weight_per_npu_gb) || 0);
+    const weight = zero ? 0 : (ckW > 0 ? ckW / GIB : (num(c.weight_per_npu_gb) || 0));
     const total = weight + kvIndex + activation + hccl + graph + cann + osReserved;
+    // 单并发可容纳最长 token:单请求可用满 KV 池,再受 max_model_len 限制
+    const poolBlocks = num(c.num_blocks) || 0;
+    const poolBlockSize = num(c.block_size) || 0;
+    const maxModelLen = num(kv.max_model_len) || num(c.max_model_len) || 0;
+    const poolTokens = poolBlocks * poolBlockSize;
+    const singleMaxTokens = zero ? 0
+      : (maxModelLen > 0 ? Math.min(poolTokens, maxModelLen) : poolTokens);
     const g = (x) => F.fmtGiB(x, 3);
     const pct = deviceHbm ? ((total / deviceHbm) * 100).toFixed(1) : "—";
     // Hero
     {
       const hero = document.getElementById("hero-memory");
-      const modelName = (KVC.app && KVC.app.state && KVC.app.state.currentModel
-        && KVC.app.state.currentModel.name) || "";
       if (hero) {
-        const kvMem = Number(c.available_kv_gb) || 0;
-        const kvPct = deviceHbm ? (kvMem / deviceHbm * 100).toFixed(1) : "—";
+        const kvMem = zero ? 0 : (Number(c.available_kv_gb) || 0);
         hero.innerHTML =
           `<span class="hero-eyebrow">Estimated KV Cache Memory</span>` +
-          `<div class="hero-total"><strong>${F.fmtNum(kvMem, 2)}</strong><span>GiB</span></div>` +
-          `<p class="hero-sub">${F.escapeHtml(modelName)} · TP${tp} / DP${dp} / EP${ep}` +
-          ` · 占设备 HBM ${deviceHbm ? deviceHbm.toFixed(0) : "?"} GiB 的 ${kvPct}%</p>`;
+          `<div class="hero-total"><strong>${F.fmtNum(kvMem, 2)}</strong><span>GiB</span></div>`;
       }
     }
     // 分步计算(参考 infer-memory-visualizer:每个分量若干步,每步给出代入值与中间结果)。
     // 权重占用由「权重分片」子方框承载,这里不再单列。
     const B = (x) => `${Math.round(x).toLocaleString("en-US")} B`;
     const steps = [];
-    // ---- KV + Index Cache ----
-    {
-      const st = [];
-      if (ratios && ratios.length && hd) {
-        const window = num(cfg.sliding_window) || 128;
-        const ihd = num(cfg.index_head_dim) || 128;
-        const L = ratios.slice(0, layers || ratios.length);
-        let sliding = 0, compressed = 0;
-        L.forEach((r) => { sliding += window; if (r > 0) compressed += Math.floor(kvTokens / r); });
-        const elems = sliding + compressed;
-        const nR4 = L.filter((r) => r === 4).length;
-        st.push(["① 缓存元素数",
-          `seqs(${kvSeqs}) × [Σsliding_window(${fmtN(sliding)}) + Σ⌊tokens(${fmtN(kvTokens)}) ÷ ratio⌋(${fmtN(compressed)})]`,
-          fmtN(kvSeqs * elems)]);
-        st.push(["② KV 字节",
-          `元素数(${fmtN(kvSeqs * elems)}) × head_dim(${hd}) × 1 B ÷ TP(${tp})`,
-          B(kvBytes)]);
-        st.push(["③ Index 字节",
-          `seqs(${kvSeqs}) × ratio4_layers(${nR4}) × ⌊tokens ÷ 4⌋(${fmtN(Math.floor(kvTokens / 4))}) × index_head_dim(${ihd}) × 1 B`,
-          B(idxBytes)]);
-      } else if (layers && hd) {
-        st.push(["① KV 字节",
-          `seqs(${kvSeqs}) × tokens(${fmtN(kvTokens)}) × layers(${layers}) × 2 × max(1, kv_heads(${kvh}) ÷ TP(${tp})) × head_dim(${hd}) × 2 B`,
-          B(kvBytes)]);
-      }
+    // ---- KV + Index Cache(仅支持集合内的模型)----
+    if (kvIdx) {
+      const st = kvIdx.rows.map((r) =>
+        [r.k, r.expr, (r.bytes !== null && r.bytes !== undefined) ? B(r.bytes) : String(r.text)]);
       steps.push({ label: "KV + Index Cache", value: kvIndex, color: "var(--pie-kv)", steps: st });
     }
     // ---- 激活占用 ----
     {
       const actBase = 2 * 2 * hidden * mnbts;
       const actMoe = topk > 0 ? 4 * 2 * dp * mnbts * topk / ep * hidden : 0;
-      const st = [["① 基础项", `2 × 2 B × hidden(${hidden}) × mnbts(${mnbts})`, B(actBase)]];
-      if (actMoe > 0) {
+      const st = [["① 基础项",
+        `hidden_residual_buffers(2) × activation_dtype_bytes(2 B)`
+        + ` × hidden_size(${hidden}) × max_num_batched_tokens(${mnbts})`,
+        B(actBase)]];
+      if (isMoeModel) {
         st.push(["② MoE 路由项",
-          `4 × 2 B × DP(${dp}) × mnbts(${mnbts}) × top_k(${topk}) ÷ EP(${ep}) × hidden(${hidden})`,
+          `moe_activation_buffers(4) × activation_dtype_bytes(2 B) × DP(${dp})`
+          + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ EP(${ep}) × hidden_size(${hidden})`,
           B(actMoe)]);
       }
       steps.push({ label: "激活占用", value: activation, color: "var(--pie-act)", steps: st });
@@ -212,34 +283,49 @@
     // ---- HCCL buffer ----
     {
       const align = (v, a) => Math.ceil(v / a) * a;
-      const dpBuf = Math.max(Math.ceil((dp + 1) * 4 / MB), 50) * 2 * MB;
-      const mc2 = 2 * (localExp * maxBS * ep * align(align(2 * hidden, 32) + 64, 512)
+      const dpBuf = zero ? 0 : Math.max(Math.ceil((dp + 1) * 4 / MB), 50) * 2 * MB;
+      const tpBuf = zero ? 0 : 200 * 2 * MB;
+      const epBuf = zero ? 0 : 200 * 2 * MB;
+      const mc2 = zero ? 0 : 2 * (localExp * maxBS * ep * align(align(2 * hidden, 32) + 64, 512)
         + topk * maxBS * align(2 * hidden, 512));
       const st = [
-        ["① DP 通信缓冲", `max(⌈(DP(${dp})+1) × 4 B ÷ 1 MiB⌉, 50) × 2 MiB`, B(dpBuf)],
-        ["② 固定开销", `800 MiB`, B(800 * MB)],
+        ["① DP buffer",
+          `max(⌈(DP(${dp}) + hccl_dp_rank_offset(1)) × hccl_dp_scale_bytes(4 B) ÷ hccl_dp_unit_bytes(1 MiB)⌉, hccl_dp_min_entries(50))`
+          + ` × hccl_entry_bytes(2 MiB)`, B(dpBuf)],
+        ["② TP buffer", `hccl_tp_buffer(200 MiB) × hccl_buffer_copies(2)`, B(tpBuf)],
+        ["③ EP buffer", `hccl_ep_buffer(200 MiB) × hccl_buffer_copies(2)`, B(epBuf)],
       ];
-      if (mc2 > 0) {
-        st.push(["③ MC2 专家通信",
-          `2 × (local_exp(${localExp}) × max_bs(${maxBS}) × EP(${ep}) × align512(align32(2×hidden)+64) + top_k(${topk}) × max_bs × align512(2×hidden))`,
+      if (isMoeModel) {
+        st.push(["④ MC2 buffer",
+          `mc2_buffer_count(2) × (local_experts(${localExp}) × max_num_seqs(${maxBS}) × EP(${ep})`
+          + ` × align512(align32(activation_dtype_bytes(2 B) × hidden_size(${hidden})) + hccl_pad_bytes(64))`
+          + ` + top_k(${topk}) × max_num_seqs(${maxBS}) × align512(activation_dtype_bytes(2 B) × hidden_size(${hidden})))`,
           B(mc2)]);
+        st.push(["⑤ 合计", `① + ② + ③ + ④`, B(dpBuf + tpBuf + epBuf + mc2)]);
+      } else {
+        st.push(["④ 合计", `① + ② + ③`, B(dpBuf + tpBuf + epBuf)]);
       }
       steps.push({ label: "HCCL buffer", value: hccl, color: "var(--pie-nontorch)", steps: st });
     }
     const gibv = (x) => `${F.fmtNum(x, 3)} GiB`;
     steps.push({ label: "ACLGraph 占用", value: graph, color: "var(--pie-os)",
-      steps: [["① 图捕获", `0.27 GB × graph(5) ÷ 5`, gibv(graph)]] });
+      steps: [["① 图捕获",
+        `aclgraph_base_gib(${F.fmtNum(aclBaseGiB, 3)}) ÷ aclgraph_base_graphs(5 张)`
+        + ` × aclgraph_count(${graphCount})`,
+        gibv(graph)]] });
     steps.push({ label: "CANN + PTA + 算子", value: cann, color: "var(--seq-2)",
-      steps: [["① 常量项", `CANN context + PTA + 算子`, gibv(cann)]] });
+      steps: [["① 常量项", `CANN context + PTA + 算子（预估 ${F.fmtNum(cannGB, 2)} GiB）`, gibv(cann)]] });
     steps.push({ label: "Device OS", value: osReserved, color: "var(--pie-rest)",
       steps: [["① 常量项", `Device OS 预留`, gibv(osReserved)]] });
 
     // 指标卡:权重占用 + 各分量(MEMORY MAP 里权重由「权重分片」方框承载,这里保留卡片)
     renderMetrics([["权重占用", weight, "var(--pie-weight)"]]
-      .concat(steps.map((d) => [d.label, d.value, d.color])), total);
+      .concat(steps.map((d) => [d.label, d.value, d.color]))
+      .concat([["可容纳最长token", singleMaxTokens, "var(--seq-3)",
+        `${F.fmtTokens(singleMaxTokens)} tokens`, ""]]), total);
     const segs = [
       ["权重", weight, "var(--pie-weight)"],
-      ["KV + Index", kvIndex, "var(--pie-kv)"],
+      ...(kvIdx ? [["KV + Index", kvIndex, "var(--pie-kv)"]] : []),
       ["激活", activation, "var(--pie-act)"],
       ["HCCL", hccl, "var(--pie-nontorch)"],
       ["ACLGraph", graph, "var(--pie-os)"],
@@ -268,27 +354,7 @@
     if (mt) mt.textContent = `${F.fmtNum(total, 3)} GiB · ${pct}%`;
     const wt = document.getElementById("weight-split-total");
     if (wt) wt.textContent = `${F.fmtNum(weight, 3)} GiB`;
-    // 并发(引擎口径)
-    const ec = dget(c, "effective_concurrency", null);
-    const sw0 = ec && ec.sweep && ec.sweep.length ? ec.sweep[0] : null;
-    const nb = num(c.num_blocks) || 0;
-    const mns = ec && ec.max_num_seqs != null ? Number(ec.max_num_seqs) : num(c.max_num_seqs);
-    const conc = sw0 ? sw0.effective_concurrency : null;
-    const cc = document.getElementById("concurrency");
-    if (cc) {
-      const row = (name, val) =>
-        `<tr><td style="text-align:left">${name}</td><td>${val}</td></tr>`;
-      cc.innerHTML =
-        `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>值</th></tr></thead><tbody>` +
-        row("num_gpu_blocks", String(nb)) +
-        row("每请求块数（运行时）",
-          c.v4_layout
-            ? `稳态 ${sw0 ? sw0.steady_blocks : "—"} + 瞬态 ${c.transient_blocks_runtime}`
-            : (c.per_request_blocks != null ? String(c.per_request_blocks) : "—"))
-        + row("max_num_seqs", String(mns != null ? mns : "—"))
-        + row("最大并发", String(conc != null ? conc : "—"))
-        + `</tbody></table>`;
-    }
+    renderConcurrency(kv, c, zero);
     const stackHost = document.getElementById("mem-stack");
     if (stackHost) stackHost.innerHTML = stackHtml;
     host.innerHTML = boxHtml;

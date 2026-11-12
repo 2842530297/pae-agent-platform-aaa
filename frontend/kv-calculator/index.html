@@ -42,16 +42,24 @@
       <div class="form-grid" id="form-model"></div>
     </fieldset>
     <fieldset>
-      <legend>负载参数</legend>
-      <div class="form-grid" id="form-load"></div>
+      <legend>芯片设置</legend>
+      <div class="form-grid" id="form-device"></div>
     </fieldset>
     <fieldset>
       <legend>并行策略</legend>
       <div class="form-grid" id="form-parallel"></div>
     </fieldset>
     <fieldset>
-      <legend>运行时</legend>
+      <legend>服务参数</legend>
       <div class="form-grid" id="form-runtime"></div>
+    </fieldset>
+    <fieldset>
+      <legend>负载参数</legend>
+      <div class="form-grid" id="form-load"></div>
+    </fieldset>
+    <fieldset>
+      <legend>运行时</legend>
+      <div class="form-grid" id="form-kvrt"></div>
     </fieldset>
     <div id="error-bar" class="error-bar" hidden></div>
   </aside>
@@ -90,7 +98,7 @@
 
     <div class="panel">
       <div class="panel-heading">
-        <div><span class="eyebrow">KV CACHE</span><h2>KV Cache Memory 估算</h2></div>
+        <div><span class="eyebrow">KV CACHE</span><h2>KV Cache Memory 预估</h2></div>
       </div>
       <div id="kv-memory"></div>
     </div>
@@ -100,14 +108,6 @@
         <div><span class="eyebrow">CONCURRENCY</span><h2>最大并发预估</h2></div>
       </div>
       <div id="concurrency"></div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-heading">
-        <div><span class="eyebrow">DEPLOY</span><h2>Deploy Config</h2></div>
-        <button id="btn-copy-deploy" type="button" class="btn-secondary">复制</button>
-      </div>
-      <div id="deploy-config"></div>
     </div>
   </section>
 </main>
@@ -122,6 +122,7 @@
 <script src="js/engine/layout_v4.js"></script>
 <script src="js/engine/layout_v41.js"></script>
 <script src="js/engine/layout_glm.js"></script>
+<script src="js/engine/kv_index.js"></script>
 <script src="js/engine/analysis.js"></script>
 <script src="js/engine/pp.js"></script>
 <script src="js/engine/evaluate.js"></script>
@@ -135,7 +136,6 @@
 <script src="js/views/kv_memory.js"></script>
 <script src="js/views/structure.js"></script>
 <script src="js/views/host_memory.js"></script>
-<script src="js/views/deploy_config.js"></script>
 <script src="js/app.js"></script>
 <script src="../query/kv_calculator.js"></script>
 </body>

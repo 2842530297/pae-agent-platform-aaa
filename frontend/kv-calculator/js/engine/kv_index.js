@@ -1,0 +1,347 @@
+/* kv_index.js — 单卡显存构成里的「KV + Index Cache」(visualizer 口径)。
+ *
+ * 口径:固定 tokens(131,072) × sequences(8),按 visualizer 的 KV / Index 精度
+ * 逐 token 计字节;KV 按 TP 切分,Index Cache(MQA,单 K head)每个 rank 复制。
+ *
+ * 支持集合与 Eco-Sphere/infer-memory-visualizer 的 KV_MODEL_ID 对齐,并补上
+ * 上游漏配的 GLM-5.3(与 GLM-5.2 同为 MLA + DSA indexer 结构)以及本工具自带的
+ * DeepSeek-V4.1 系列(同为 DSV4 compress_ratios 结构)。不在集合里的模型不计算、
+ * 也不展示 KV + Index Cache。
+ *
+ * 公式族(与 Eco-Sphere/kv-cache-calculator 的 calculator-core.js 同源):
+ *   deepseek_v4_hybrid      compress_ratios + sliding_window + c4 indexer
+ *   dsa_mla                 MLA latent + DSA indexer(GLM / DSV3.2 / Hy4)
+ *   mla                     MLA latent(DSV3 / R1 / Kimi K2.x)
+ *   qwen_linear_full_hybrid 只有 full_attention 层计 per-token KV
+ *   mixed_full_sliding_gqa  full 层全量 + sliding 层按窗口截断
+ *   minimax_msa             GQA 全层 KV + sparse 层 index side cache
+ *   step5                   full 层对齐容量 + sliding 层窗口 + FP8 summary
+ *   standard_gqa            普通 GQA
+ */
+;(function (global) {
+  "use strict";
+  const KVC = (global.KVC = global.KVC || {});
+  const GIB = 1024 * 1024 * 1024;
+
+  // 支持集合 = visualizer 的 KV_MODEL_ID + GLM-5.3 + DeepSeek-V4.1 系列。
+  const SUPPORTED = new Set([
+    // DeepSeek V4(含本工具自带的 V4.1 变体)
+    "DeepSeek-V4-Pro", "DeepSeek-V4-Pro-0813",
+    "DeepSeek-V4-Flash", "DeepSeek-V4-Flash-0731",
+    "DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017",
+    // DeepSeek V3.2(DSA/MLA)
+    "DeepSeek-V3.2", "DeepSeek-V3.2-Exp", "DeepSeek-V3.2-Speciale",
+    // DeepSeek V3 / R1(MLA)
+    "DeepSeek-V3", "DeepSeek-V3-0324", "DeepSeek-R1-0528",
+    // GLM(MLA + DSA indexer);GLM-5.3 是上游漏配项
+    "GLM-5", "GLM-5.1", "GLM-5.2", "GLM-5.3",
+    // Kimi(MLA)
+    "Kimi-K2.5", "Kimi-K2.6",
+    // MiniMax(GQA / MSA)
+    "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M3",
+    // Qwen3(GQA)
+    "Qwen3-32B", "Qwen3-30B-A3B", "Qwen3-235B-A22B",
+    // Qwen3.5 / 3.6(linear + full hybrid)
+    "Qwen3.5-397B-A17B", "Qwen3.5-122B-A10B", "Qwen3.5-35B-A3B", "Qwen3.5-27B",
+    "Qwen3.6-27B", "Qwen3.6-35B-A3B",
+    // Step-5 本地适配(滑窗 + DSA summary)
+    "Step-5-Preview",
+  ]);
+
+  function supports(name) {
+    return Boolean(name) && SUPPORTED.has(String(name));
+  }
+
+  const num = (v) => {
+    if (v === null || v === undefined || v === "") return null;
+    const x = Number(v);
+    return Number.isFinite(x) ? x : null;
+  };
+  const fmtN = (v) => Math.round(v).toLocaleString("en-US");
+
+  function bytesRow(k, expr, bytes) { return { k: k, expr: expr, bytes: bytes }; }
+  function textRow(k, expr, text) { return { k: k, expr: expr, text: text }; }
+
+  function build(family, kvBytes, indexBytes, rows, note) {
+    return {
+      family: family,
+      kvBytes: kvBytes,
+      indexBytes: indexBytes,
+      total: kvBytes + indexBytes,
+      rows: rows,
+      note: note || "",
+    };
+  }
+
+  /** 按 layer_types 统计某种层数;layer_types 可能含 MTP/draft 的尾部条目,
+   *  只取主干 num_hidden_layers 层。缺 layer_types 时用 config 里的显式层数。 */
+  function countLayerType(cfg, want, fallback) {
+    const lt = cfg.layer_types;
+    const nL = Math.trunc(num(cfg.num_hidden_layers) || 0);
+    if (Array.isArray(lt) && lt.length) {
+      const list = nL ? lt.slice(0, nL) : lt;
+      const n = list.filter((t) => String(t).toLowerCase() === want).length;
+      if (n > 0) return n;
+    }
+    const v = num(fallback);
+    return v !== null ? v : 0;
+  }
+
+  function hasLayerType(cfg, want) {
+    const lt = cfg.layer_types;
+    const nL = Math.trunc(num(cfg.num_hidden_layers) || 0);
+    if (!Array.isArray(lt)) return false;
+    const list = nL ? lt.slice(0, nL) : lt;
+    return list.some((t) => String(t).toLowerCase() === want);
+  }
+
+  function headDimOf(cfg) {
+    const hd = num(cfg.head_dim) || num(cfg.head_size);
+    if (hd) return hd;
+    const hidden = num(cfg.hidden_size), heads = num(cfg.num_attention_heads);
+    return (hidden && heads) ? Math.floor(hidden / heads) : null;
+  }
+
+  /** DSA 的独立 index cache 层数:indexer_types 里 full 的层数;缺省按全 full
+   *  (与 layout_glm.py 的 fallback 一致)。shared 层复用上一个 full 层。 */
+  function indexerFullLayers(cfg, layers) {
+    const types = cfg.indexer_types;
+    if (Array.isArray(types) && types.length >= layers) {
+      let n = 0;
+      for (let i = 0; i < layers; i++) {
+        if (String(types[i]).toLowerCase() === "full") n++;
+      }
+      return { count: n, source: "indexer_types" };
+    }
+    const explicit = num(cfg.indexer_full_layers);
+    if (explicit !== null) return { count: Math.min(layers, explicit), source: "indexer_full_layers" };
+    return { count: layers, source: "all_full" };
+  }
+
+  function compute(cfg, opts) {
+    if (!cfg || typeof cfg !== "object") return null;
+    // 兼容 {config:{…}} / text_config 等嵌套包装
+    if (cfg.config && typeof cfg.config === "object") cfg = cfg.config;
+    for (const nest of ["text_config", "llm_config", "language_config"]) {
+      if (cfg[nest] && typeof cfg[nest] === "object") { cfg = cfg[nest]; break; }
+    }
+    const o = opts || {};
+    const tokens = Math.max(0, Math.trunc(o.tokens !== undefined ? o.tokens : 131072));
+    const sequences = Math.max(0, Math.trunc(o.sequences !== undefined ? o.sequences : 8));
+    const tp = Math.max(1, Math.trunc(o.tp || 1));
+    const kvB = Number(o.kvBytesPerElem) > 0 ? Number(o.kvBytesPerElem) : 1;
+    const idxB = Number(o.indexBytesPerElem) > 0 ? Number(o.indexBytesPerElem) : kvB;
+    const name = String(o.modelName || "");
+
+    const layers = Math.trunc(num(cfg.num_hidden_layers) || 0);
+    if (!layers) return null;
+    const hd = headDimOf(cfg);
+    const kvh = Math.trunc(num(cfg.num_key_value_heads)
+      || num(cfg.num_attention_groups) || 1);
+    const localKvHeads = Math.max(1, Math.ceil(kvh / tp));
+
+    // ---- 1. DeepSeek-V4:compress_ratios + sliding_window + c4 indexer ----
+    const ratiosAll = Array.isArray(cfg.compress_ratios) ? cfg.compress_ratios.map(Number) : null;
+    if (ratiosAll && ratiosAll.length && hd) {
+      const ratios = ratiosAll.slice(0, layers);   // 尾部 draft 行不参与层元组
+      const window = Math.trunc(num(cfg.sliding_window) || 128);
+      const ihd = Math.trunc(num(cfg.index_head_dim) || 128);
+      const iheads = Math.trunc(num(cfg.index_num_key_heads) || 1);
+      let sliding = 0, compressed = 0;
+      const ratioCounts = new Map();   // compress_ratio → 层数
+      for (const r of ratios) {
+        sliding += window;
+        if (r > 0) {
+          compressed += Math.floor(tokens / r);
+          ratioCounts.set(r, (ratioCounts.get(r) || 0) + 1);
+        }
+      }
+      const elems = sliding + compressed;
+      const kvBytes = sequences * elems * hd * kvB / tp;
+      // indexer 只挂在压缩层上:V4 是 ratio=4(V4.1 是 ratio=2),
+      // 每层 index 元素数 = ⌊tokens ÷ ratio⌋。行结构按层判断,加载中序列为 0 时也保留。
+      let idxLayers = 0, idxElems = 0;
+      const idxCounts = new Map();     // indexer 层的 ratio → 层数
+      for (const r of ratios) {
+        if (r === 4 || r === 2) {
+          idxLayers++;
+          idxElems += Math.floor(tokens / r);
+          idxCounts.set(r, (idxCounts.get(r) || 0) + 1);
+        }
+      }
+      const indexBytes = sequences * idxElems * iheads * ihd * idxB;
+      const ratioParts = Array.from(ratioCounts.entries()).sort((a, b) => b[0] - a[0])
+        .map(([r, c]) => `ratio_${r}_layers(${fmtN(c)}) × ⌊tokens(${fmtN(tokens)}) ÷ compress_ratio(${r})⌋`);
+      const idxParts = Array.from(idxCounts.entries()).sort((a, b) => b[0] - a[0])
+        .map(([r, c]) => `ratio_${r}_indexer_layers(${fmtN(c)}) × ⌊tokens(${fmtN(tokens)}) ÷ compress_ratio(${r})⌋`);
+      const rows = [
+        textRow("① sliding_window KV 元素（每 token）",
+          `num_hidden_layers(${fmtN(ratios.length)}) × sliding_window(${fmtN(window)})`,
+          fmtN(sliding)),
+        textRow("② 压缩 KV 元素（每 token）",
+          ratioParts.length ? ratioParts.join(" + ") : "0",
+          fmtN(compressed)),
+        textRow("③ KV 元素合计（每 token）",
+          `sliding(${fmtN(sliding)}) + compressed(${fmtN(compressed)})`,
+          fmtN(elems)),
+        bytesRow("④ KV Cache 字节",
+          `sequences(${sequences}) × KV元素(${fmtN(elems)}) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B) ÷ TP(${tp})`,
+          kvBytes),
+      ];
+      if (idxLayers > 0 && idxElems > 0) {
+        rows.push(bytesRow("⑤ Index Cache 字节",
+          `sequences(${sequences}) × [${idxParts.join(" + ")}]`
+          + ` × index_num_key_heads(${iheads}) × index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)`,
+          indexBytes));
+        rows.push(bytesRow("⑥ 合计", `④ + ⑤`, kvBytes + indexBytes));
+      }
+      return build("deepseek_v4_hybrid", kvBytes, indexBytes, rows);
+    }
+
+    // ---- 2. Step-5 本地适配:full 层对齐容量 + sliding 层窗口 + FP8 summary ----
+    const sparseCfg = (cfg.sparse_config && typeof cfg.sparse_config === "object")
+      ? cfg.sparse_config : null;
+    if (name === "Step-5-Preview" || (sparseCfg && sparseCfg.enabled && num(sparseCfg.proxy_dim))) {
+      const full = countLayerType(cfg, "full_attention", 23) || 23;
+      const slidingLayers = countLayerType(cfg, "sliding_attention", 69) || 69;
+      const groups = Math.trunc(num(cfg.num_attention_groups_full_attention)
+        || num(cfg.num_attention_groups) || num(cfg.num_key_value_heads) || 4);
+      const shd = Math.trunc(num(cfg.head_dim_full_attention) || hd || 192);
+      const win = Math.trunc(num(cfg.sliding_window) || 512);
+      const idxDim = Math.trunc((sparseCfg && num(sparseCfg.proxy_dim)) || 256);
+      const localHeads = Math.max(1, Math.ceil(groups / tp));
+      const capacity = Math.ceil(tokens / 16) * 16;
+      const retained = Math.min(tokens, win);
+      const kvBytes = sequences * 2 * localHeads * shd * kvB
+        * (full * capacity + slidingLayers * retained);
+      const indexBytes = sequences * full * Math.floor(capacity / 8) * idxDim * idxB;
+      const rows = [
+        bytesRow("① KV Cache 字节",
+          `sequences(${sequences}) × kv_copies(2) × max(min_kv_heads_per_rank(1), ⌈kv_heads(${groups}) ÷ TP(${tp})⌉) × head_dim(${shd}) × kv_cache_bytes_per_element(${kvB} B)`
+          + ` × [full_layers(${full}) × ⌈tokens(${fmtN(tokens)}) ÷ capacity_align_tokens(16)⌉ × capacity_align_tokens(16)`
+          + ` + sliding_layers(${slidingLayers}) × min(tokens(${fmtN(tokens)}), sliding_window(${win}))]`,
+          kvBytes),
+        bytesRow("② Index Cache 字节",
+          `sequences(${sequences}) × full_layers(${full}) × ⌊aligned_capacity_tokens(${fmtN(capacity)}) ÷ summary_tokens_per_entry(8)⌋`
+          + ` × summary_dim(${idxDim}) × index_cache_bytes_per_element(${idxB} B)`,
+          indexBytes),
+        bytesRow("③ 合计", `① + ②`, kvBytes + indexBytes),
+      ];
+      return build("step5", kvBytes, indexBytes, rows,
+        "Step-5:full_attention 层保留完整 K/V,每 8 token 存一份 FP8 index summary;sliding 层按窗口截断。");
+    }
+
+    // ---- 3. Qwen3.5/3.6 等 linear + full hybrid:只有 full 层计 per-token KV ----
+    const hasLinear = hasLayerType(cfg, "linear_attention") || hasLayerType(cfg, "linear");
+    if (hasLinear) {
+      const full = countLayerType(cfg, "full_attention", cfg.full_attention_layers);
+      if (!full) return null;
+      const kvBytes = sequences * tokens * full * 2 * localKvHeads * hd * kvB;
+      const rows = [
+        bytesRow("① KV Cache 字节",
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_attention_layers(${full}) × kv_copies(2)`
+          + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
+          kvBytes),
+      ];
+      return build("qwen_linear_full_hybrid", kvBytes, 0, rows,
+        "linear_attention(GDN/Mamba)层是固定大小的 per-request state,不随 token 线性增长,未计入 per-token KV。");
+    }
+
+    // ---- 4. full + sliding 混合 GQA:full 层全量,sliding 层按窗口截断 ----
+    if (hasLayerType(cfg, "sliding_attention")) {
+      const slidingLayers = countLayerType(cfg, "sliding_attention", cfg.sliding_attention_layers);
+      const full = countLayerType(cfg, "full_attention", cfg.full_attention_layers);
+      const win = Math.trunc(num(cfg.sliding_window) || 0);
+      if (!slidingLayers || !win) return null;
+      const retained = Math.min(tokens, win);
+      const kvBytes = sequences * 2 * localKvHeads * hd * kvB
+        * (tokens * full + retained * slidingLayers);
+      const rows = [
+        bytesRow("① KV Cache 字节",
+          `sequences(${sequences}) × kv_copies(2) × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`
+          + ` × [full_layers(${full}) × tokens(${fmtN(tokens)}) + sliding_layers(${slidingLayers}) × min(tokens(${fmtN(tokens)}), sliding_window(${win}))]`,
+          kvBytes),
+      ];
+      return build("mixed_full_sliding_gqa", kvBytes, 0, rows);
+    }
+
+    // ---- 5. MiniMax MSA:全层 GQA KV + sparse 层的 index side cache ----
+    const sac = (cfg.sparse_attention_config && typeof cfg.sparse_attention_config === "object")
+      ? cfg.sparse_attention_config : null;
+    if (sac && sac.use_sparse_attention) {
+      const freq = Array.isArray(sac.sparse_attention_freq) ? sac.sparse_attention_freq : null;
+      let sparseLayers = 0;
+      if (freq) {
+        const n = Math.min(layers, freq.length);
+        for (let i = 0; i < n; i++) if (Number(freq[i]) === 1) sparseLayers++;
+      } else {
+        sparseLayers = Math.trunc(num(cfg.sparse_attention_layers) || layers);
+      }
+      const ihd = Math.trunc(num(sac.sparse_index_dim) || num(cfg.index_head_dim) || 128);
+      const iheads = Math.trunc(num(cfg.index_num_key_heads) || 1);   // stored K heads
+      const kvBytes = sequences * tokens * layers * 2 * localKvHeads * hd * kvB;
+      const indexBytes = sequences * tokens * sparseLayers * iheads * ihd * idxB;
+      const rows = [
+        bytesRow("① KV Cache 字节",
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × kv_copies(2)`
+          + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
+          kvBytes),
+        bytesRow("② Index Cache 字节",
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × sparse_layers(${sparseLayers}) × index_k_heads(${iheads}) × index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)`,
+          indexBytes),
+        bytesRow("③ 合计", `① + ②`, kvBytes + indexBytes),
+      ];
+      return build("minimax_msa", kvBytes, indexBytes, rows,
+        "MSA 的 indexer 是单 K head 的 block 选择缓存,每个 rank 复制。");
+    }
+
+    // ---- 6. MLA / DSA-MLA:latent KV(+ full indexer 层的 index cache) ----
+    const kvRank = num(cfg.kv_lora_rank);
+    const ropeDim = num(cfg.qk_rope_head_dim);
+    if (kvRank && ropeDim) {
+      const mainPerTok = kvRank + ropeDim;
+      const kvBytes = sequences * tokens * layers * mainPerTok * kvB / tp;
+      const rows = [
+        textRow("① KV 每层每 token",
+          `(kv_lora_rank(${kvRank}) + qk_rope_head_dim(${ropeDim})) × kv_cache_bytes_per_element(${kvB} B)`,
+          `${fmtN(mainPerTok * kvB)} B`),
+        bytesRow("② KV Cache 字节",
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × main_per_token_bytes(${fmtN(mainPerTok * kvB)} B) ÷ TP(${tp})`,
+          kvBytes),
+      ];
+      let indexBytes = 0;
+      const ihd = num(cfg.index_head_dim);
+      if (ihd) {
+        const plan = indexerFullLayers(cfg, layers);
+        const iheads = Math.trunc(num(cfg.index_num_key_heads) || 1);
+        const idxPerTok = ihd * iheads * idxB;
+        indexBytes = sequences * tokens * plan.count * idxPerTok;
+        const shared = layers - plan.count;
+        rows.push(textRow("③ Index 每层每 token",
+          `index_head_dim(${ihd}) × index_num_key_heads(${iheads}) × index_cache_bytes_per_element(${idxB} B)`,
+          `${fmtN(idxPerTok)} B`));
+        rows.push(bytesRow("④ Index Cache 字节",
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_indexer_layers(${plan.count}${plan.source === "all_full" ? ", 配置无 indexer_types → 全 full" : ""})`
+          + ` × index_per_token_bytes(${fmtN(idxPerTok)} B)（shared ${shared} 层复用 full 层，不单独分配）`,
+          indexBytes));
+        rows.push(bytesRow("⑤ 合计", `② + ④`, kvBytes + indexBytes));
+        return build("dsa_mla", kvBytes, indexBytes, rows,
+          "MLA latent 每层只存 (kv_lora_rank + qk_rope_head_dim);DSA indexer 只在 full 层分配独立 index cache。");
+      }
+      return build("mla", kvBytes, 0, rows);
+    }
+
+    // ---- 7. 普通 GQA ----
+    if (!hd) return null;
+    const kvBytes = sequences * tokens * layers * 2 * localKvHeads * hd * kvB;
+    const rows = [
+      bytesRow("① KV Cache 字节",
+        `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × kv_copies(2)`
+        + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
+        kvBytes),
+    ];
+    return build("standard_gqa", kvBytes, 0, rows);
+  }
+
+  KVC.kvIndex = { SUPPORTED, supports, compute, GIB };
+})(globalThis);

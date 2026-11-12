@@ -1,6 +1,6 @@
-/* kv_memory.js — KV Cache Memory 估算面板:显存构成环形图 + 预算链表格(每卡)。
+/* kv_memory.js — KV Cache Memory 预估面板:显存构成环形图 + 瀑布式预算链(每卡)。
    口径单值:有日志且对齐=日志实测链;参数偏离=混合链(逐行标注 日志/预估/推算);
-   无日志=名义预估链。环形图配色按 dataviz 调色板固定槽位(可用 KV=slot1 蓝,
+   无日志=名义预估链。环形图配色按 dataviz 调色板固定槽位(KV Cache Memory=slot1 蓝,
    与全工具语义一致;剩余=表面灰,去强调角色),片间 2px 表面色间隔,扇区带原生
    title 悬停;超预算时按各部分合计归一化并注明超支。
    hover 凸显:悬停扇区上浮(translateY + 投影,其余扇区退隐,CSS :hover/:has);图例行与扇区双向联动。 */
@@ -31,10 +31,10 @@
     });
   }
 
-  function donutHtml(kv, c) {
+  function donutHtml(kv, c, zeroMode) {
     const parts = [
       { label: "权重(每卡)", value: c.weight_per_npu_gb, color: "var(--pie-weight)" },
-      { label: "可用 KV", value: c.available_kv_gb, color: "var(--pie-kv)" },
+      { label: "KV Cache Memory", value: c.available_kv_gb, color: "var(--pie-kv)" },
       { label: "峰值激活", value: c.peak_activation_gb, color: "var(--pie-act)" },
       { label: "non-torch", value: c.non_torch_gb, color: "var(--pie-nontorch)" },
       { label: "OS 预留", value: c.os_reserved_gb, color: "var(--pie-os)" },
@@ -42,7 +42,8 @@
     const sum = parts.reduce((a, p) => a + p.value, 0);
     const rest = (kv.npu_hbm_gb || 0) - sum;
     const over = rest < -0.01;
-    if (!over && rest > 0.01) {
+    // 加载中同样保留「剩余未分配」图例(0),与读取完成后的结构一致
+    if (!over && (rest > 0.01 || zeroMode)) {
       parts.push({ label: "剩余未分配", value: rest, color: "var(--pie-rest)" });
     }
     // 消费者按大小降序;剩余恒排最后
@@ -57,12 +58,15 @@
     const legendRows = [];
     let idx = 0;
     for (const p of parts) {
-      if (p.value <= 0.001) continue;
-      const frac = p.value / total;
+      // 加载中:保留同一套图例(数值 0),不画扇区
+      if (!zeroMode && p.value <= 0.001) continue;
+      const frac = total > 0 ? p.value / total : 0;
       const a1 = angle + frac * 2 * Math.PI;
-      arcs += `<path d="${arcPath(cx, cy, rO, rI, angle, a1)}" fill="${p.color}"` +
-        ` stroke="var(--surface)" stroke-width="2" class="donut-slice" data-i="${idx}">` +
-        `<title>${esc(p.label)}:${F.fmtGiB(p.value)}(${F.fmtNum(frac * 100, 1)}%)</title></path>`;
+      if (!zeroMode) {
+        arcs += `<path d="${arcPath(cx, cy, rO, rI, angle, a1)}" fill="${p.color}"` +
+          ` stroke="var(--surface)" stroke-width="2" class="donut-slice" data-i="${idx}">` +
+          `<title>${esc(p.label)}:${F.fmtGiB(p.value)}(${F.fmtNum(frac * 100, 1)}%)</title></path>`;
+      }
       legendRows.push(
         `<div class="legend-item" data-i="${idx}"><span class="swatch" style="background:${p.color}"></span>` +
         `<span class="lg-name">${esc(p.label)}</span>` +
@@ -71,9 +75,6 @@
       angle = a1;
       idx++;
     }
-    const overNote = over
-      ? ""
-      : "";
     return `<div class="kv-donut">
       <svg viewBox="0 0 210 200" role="img" aria-label="每卡显存构成环形图" class="donut-svg">
         ${arcs}
@@ -81,18 +82,60 @@
         <text x="${cx}" y="${cy + 14}" text-anchor="middle" class="donut-center-lbl">GiB · 每卡 HBM</text>
       </svg>
       <div class="donut-legend">${legendRows.join("")}</div>
-    </div>${overNote}`;
+    </div>`;
+  }
+
+  /** 预算链公式块(正常/加载中复用同一结构,加载中各项为 0)。 */
+  function budgetFormulaHtml(v) {
+    const g = (x) => `${F.fmtNum(x, 2)} GiB`;
+    return `<div class="budget-formula">` +
+      `<div class="bf-head">KV Cache Memory</div>` +
+      `<div class="bf-expr">= (hbm_memory(${g(v.hbm)}) − device_os_reserved(${g(v.os)}))`
+      + ` × gpu_memory_utilization(${F.fmtNum(v.util, 2)})`
+      + `<br>&nbsp;&nbsp;− weight_per_npu(${g(v.weight)})`
+      + `<br>&nbsp;&nbsp;− non_torch(${g(v.nt)})`
+      + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})</div>` +
+      `<div class="bf-result">= ${g(v.kvAvail)}</div>` +
+      `<div class="bf-note">其中 non_torch(${g(v.nt)}) = hccl(${g(v.memC.hccl)})`
+      + ` + aclgraph(${g(v.memC.aclgraph)}) + cann(${g(v.memC.cann)})</div>` +
+      `</div>`;
+  }
+
+  /** 环形图扇区/图例 hover 双向联动。 */
+  function bindDonutHover(host) {
+    const donut = host.querySelector(".kv-donut");
+    if (!donut) return;
+    donut.addEventListener("mouseover", (e) => {
+      const t = e.target.closest("[data-i]");
+      if (!t || !donut.contains(t)) return;
+      syncPair(donut, t.dataset.i, t.classList.contains("donut-slice") ? "slice" : "legend", true);
+    });
+    donut.addEventListener("mouseout", (e) => {
+      const t = e.target.closest("[data-i]");
+      if (!t || !donut.contains(t)) return;
+      const rel = e.relatedTarget && e.relatedTarget.closest
+        ? e.relatedTarget.closest("[data-i]") : null;
+      if (rel && donut.contains(rel) && rel.dataset.i === t.dataset.i) return;
+      syncPair(donut, t.dataset.i, t.classList.contains("donut-slice") ? "slice" : "legend", false);
+    });
   }
 
   function render(kv) {
     const host = document.getElementById("kv-memory");
     if (!host) return;
-    // 权重清单加载中:所有结果显示为 0
-    if (KVC.app && KVC.app.state && KVC.app.state.zeroMode) {
-      const rows = ["Device HBM", "OS 预留", "× util 预算", "每卡权重", "峰值激活", "non-torch", "可用 KV"]
-        .map((k) => `<tr><td style="text-align:left">${k}</td><td>0</td></tr>`).join("");
-      host.innerHTML = `<table class="data"><thead><tr><th style="text-align:left">显存预算链</th>` +
-        `<th>GiB</th></tr></thead><tbody>${rows}</tbody></table>`;
+    const zero = Boolean(KVC.app && KVC.app.state && KVC.app.state.zeroMode);
+    // 权重清单加载中:沿用同一套环形图 + 公式结构,数值全部为 0
+    if (zero) {
+      const zc = {
+        weight_per_npu_gb: 0, available_kv_gb: 0, peak_activation_gb: 0,
+        non_torch_gb: 0, os_reserved_gb: 0,
+      };
+      host.innerHTML = donutHtml({ npu_hbm_gb: 0 }, zc, true) +
+        budgetFormulaHtml({
+          hbm: 0, os: 0, util: 0, weight: 0, nt: 0, act: 0, kvAvail: 0,
+          memC: { hccl: 0, aclgraph: 0, cann: 0 },
+        });
+      bindDonutHover(host);
       return;
     }
     const c = kv.combinations[0];
@@ -109,72 +152,26 @@
       html = donutHtml(kv, c) +
         `<table class="data"><thead><tr><th style="text-align:left">项目</th><th>数值</th></tr></thead><tbody>` +
         bRow("KV Cache Memory(每卡)", F.fmtGiB(kvMemOverride)) +
-        bRow("= 可用 KV", F.fmtGiB(c.available_kv_gb)) +
+        bRow("= KV Cache Memory", F.fmtGiB(c.available_kv_gb)) +
         bRow("num_gpu_blocks", F.fmtTokens(c.num_blocks)) +
         `</tbody></table>`;
     } else {
       const memC = (KVC.app && KVC.app.state && KVC.app.state.memComponents) || null;
       const hbm = Number(kv.npu_hbm_gb) || 0;
       const os = Number(c.os_reserved_gb) || 0;
-      const free = Number(c.free_hbm_gb) || 0;
       const util = Number(c.gpu_memory_utilization) || 0;
-      const budget = Number(c.vllm_budget_gb) || 0;
       const weight = Number(c.weight_per_npu_gb) || 0;
       const act = Number(c.peak_activation_gb) || 0;
       const nt = Number(c.non_torch_gb) || 0;
       const kvAvail = Number(c.available_kv_gb) || 0;
-      const headroom = Math.max(0, free - budget);
-      const restW = Math.max(0, budget - weight);
-      const restN = Math.max(0, restW - nt);
-      const restA = Math.max(0, restN - act);
-
-      const tRow = (name, adj, result, opts) => {
-        const o = opts || {};
-        return `<tr${o.sub ? ' class="budget-sub"' : ""}${o.strong ? ' class="budget-strong"' : ""}>` +
-          `<td style="text-align:left${o.sub ? ";padding-left:26px" : ""}">${esc(name)}</td>` +
-          `<td>${esc(adj || "")}</td>` +
-          `<td><b>${result === null ? "" : F.fmtNum(result, 2) + " GiB"}</b></td></tr>`;
-      };
-      const budget_rows = [];
-      budget_rows.push(tRow("① 设备总显存", "—", hbm));
-      budget_rows.push(tRow("② 减去系统保留（Device OS）", "−" + F.fmtNum(os, 2), free));
-      budget_rows.push(tRow(`③ 乘以显存利用率 ×${F.fmtNum(util, 2)}`, "×" + F.fmtNum(util, 2), budget));
-      budget_rows.push(tRow("④ 减去模型权重（每卡）", "−" + F.fmtNum(weight, 2), restW));
-      budget_rows.push(tRow("⑤ 减去运行时开销", "−" + F.fmtNum(nt, 2), restN));
-      if (memC) {
-        budget_rows.push(tRow("HCCL buffer", "−" + F.fmtNum(memC.hccl, 2), null, { sub: true }));
-        budget_rows.push(tRow("ACLGraph 占用", "−" + F.fmtNum(memC.aclgraph, 2), null, { sub: true }));
-        budget_rows.push(tRow("CANN + PTA + 算子", "−" + F.fmtNum(memC.cann, 2), null, { sub: true }));
-      }
-      budget_rows.push(tRow("⑥ 减去峰值激活", "−" + F.fmtNum(act, 2), restA));
-      budget_rows.push(tRow("⑦ KV Cache Memory", "=", kvAvail, { strong: true }));
-      const rowsHtml = [];
-      rowsHtml.push(`<table class="data budget-table"><thead><tr>` +
-        `<th style="text-align:left">步骤 / 项目</th><th>调整</th>` +
-        `<th>预估值</th></tr></thead><tbody>` +
-        budget_rows.join("") + `</tbody></table>`);
-      html = donutHtml(kv, c) + rowsHtml.join("");
+      html = donutHtml(kv, c) + budgetFormulaHtml({
+        hbm: hbm, os: os, util: util, weight: weight, nt: nt, act: act, kvAvail: kvAvail,
+        memC: memC || { hccl: 0, aclgraph: 0, cann: 0 },
+      });
     }
 
     host.innerHTML = html;
-
-    // 扇区/图例 hover 联动(每次 render 重建 DOM,重新绑定)
-    const donut = host.querySelector(".kv-donut");
-    if (donut) {
-      donut.addEventListener("mouseover", (e) => {
-        const t = e.target.closest("[data-i]");
-        if (!t || !donut.contains(t)) return;
-        syncPair(donut, t.dataset.i, t.classList.contains("donut-slice") ? "slice" : "legend", true);
-      });
-      donut.addEventListener("mouseout", (e) => {
-        const t = e.target.closest("[data-i]");
-        if (!t || !donut.contains(t)) return;
-        const rel = e.relatedTarget && e.relatedTarget.closest
-          ? e.relatedTarget.closest("[data-i]") : null;
-        if (rel && donut.contains(rel) && rel.dataset.i === t.dataset.i) return;
-        syncPair(donut, t.dataset.i, t.classList.contains("donut-slice") ? "slice" : "legend", false);
-      });
-    }
+    bindDonutHover(host);
   }
 
   KVC.kvMemory = { render };

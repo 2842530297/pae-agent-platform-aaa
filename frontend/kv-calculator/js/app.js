@@ -224,7 +224,7 @@
     quantOverride: null,  // 外部预填(服务化日志/agent)显式指定的 { quant, expertDtype }
     repoConfig: null,     // ModelScope 仓库的 config.json(目录模型用它替代拍平 config)
     deviceBeforeA5: null, // 选 FP8/FP4 仓库时临时切 950PR,换回时恢复
-    epAuto: true,         // EP 未被手动修改时,跟随「总卡数」= DP×TP×PP(PP>1 时按 EP 组 DP×TP)
+    epAuto: true,         // EP 未被手动修改时,跟随「总卡数」= DP×TP
     specCaps: { mtp: false, dspark: false }, // 当前权重里有没有 MTP / DSpark 张量
     promptTokens: null,   // 实际送进引擎的 prompt 长度(= 输入长度 + 模板增量)
     kvMemOverride: null,  // 手动指定的 KV Cache Memory(GiB/卡);null=按预算链
@@ -239,11 +239,15 @@
         { value: "bf16", label: "bf16" },
       ],
       title: "auto:A5 用 fp8 压缩页表,A2/A3 用 bf16;显式 bf16 时 A5 切 A5_BF16 页表" },
-    { key: "device_type", label: "设备类型", type: "select", options: ["A2", "A3", "950PR", "950DT"] },
+    { key: "device_type", label: "芯片选择", type: "select", options: ["A2", "A3", "950PR", "950DT"] },
+    { key: "npu_hbm_gb", label: "芯片显存 (GiB)", type: "number", min: 1, step: 1 },
     { key: "input_len", label: "输入长度 (tokens)", type: "number", min: 1, step: 1 },
     { key: "output_len", label: "输出长度 (tokens)", type: "number", min: 0, step: 1 },
     { key: "kv_cache_memory_gb", label: "KV Cache Memory(GiB)", type: "number", min: 0, step: 0.1,
       },
+    { key: "aclgraph_count", label: "ACLGraph 个数", type: "number", min: 0, step: 1 },
+    { key: "cann_gb", label: "CANN + PTA + 算子 (GiB)", type: "number", min: 0, step: 0.1,
+      title: "CANN + PTA + 算子预估(GiB)" },
     { key: "chat_mode", label: "请求方式", type: "select", options: [
       { value: "chat", label: "chat" },
       { value: "none", label: "非 chat" },
@@ -257,7 +261,6 @@
     { key: "tp", label: "TP", type: "number", min: 1, step: 1 },
     { key: "ep", label: "EP", type: "number", min: 0, step: 1 },
     { key: "dp", label: "DP", type: "number", min: 1, step: 1 },
-    { key: "pipeline_parallel_size", label: "PP", type: "number", min: 1, step: 1 },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1 },
     { key: "max_num_seqs", label: "max_num_seqs", type: "number", step: 1 },
     { key: "max_num_batched_tokens", label: "max_num_batched_tokens", type: "number", step: 1 },
@@ -275,22 +278,23 @@
       { value: "off", label: "关" },
     ], title: "开=wq_b 复制(DSV4 默认);关=wq_b 按 TP 切分" },
     { key: "async_scheduling", label: "async scheduling", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
-    { key: "enable_sparse_sfa_c8", label: "DSA sfa_c8", type: "check" },
-    { key: "enable_sparse_li_c8", label: "DSA li_c8", type: "check" },
   ];
 
-  // 表单分组(visualizer 风格:模型配置 / 负载参数 / 并行策略 / 运行时)
+  // 表单分组:模型配置 / 芯片设置 / 并行策略 / 服务参数 / 负载参数 / 运行时
   const byKey = (arr, keys) => keys.map((k) => arr.find((f) => f.key === k)).filter(Boolean);
   const MODEL_FIELDS = byKey(BASIC_FIELDS, []);
-  const LOAD_FIELDS = byKey(BASIC_FIELDS, ["device_type", "input_len", "output_len",
-    "kv_cache_memory_gb", "chat_mode", "thinking_mode"]);
-  const PARALLEL_FIELDS = byKey(SERVING_FIELDS, ["tp", "ep", "dp", "pipeline_parallel_size"]);
-  // KV 缓存精度放在「运行时」里原来 PP layer partition 的位置(block_size 之后)
+  const DEVICE_FIELDS = byKey(BASIC_FIELDS, ["device_type", "npu_hbm_gb"]);
+  const LOAD_FIELDS = byKey(BASIC_FIELDS, ["input_len", "output_len", "chat_mode", "thinking_mode"]);
+  const PARALLEL_FIELDS = byKey(SERVING_FIELDS, ["tp", "ep", "dp"]);
+  // 运行时:KV Cache Memory 手动值 / ACLGraph 张数 / CANN+PTA+算子预估
+  const KVRT_FIELDS = byKey(BASIC_FIELDS, ["kv_cache_memory_gb", "aclgraph_count", "cann_gb"]);
   const KV_DTYPE_FIELD = byKey(BASIC_FIELDS, ["kv_cache_dtype"]);
   const RUNTIME_FIELDS = byKey(SERVING_FIELDS, ["max_model_len", "max_num_seqs",
-    "max_num_batched_tokens", "gpu_memory_utilization", "spec_type", "num_speculative_tokens",
-    "block_size"]).concat(KV_DTYPE_FIELD).concat(byKey(SERVING_FIELDS,
-    ["enable_dsa_cp", "async_scheduling", "enable_sparse_sfa_c8", "enable_sparse_li_c8"]));
+    "max_num_batched_tokens", "gpu_memory_utilization"])
+    .concat(byKey(SERVING_FIELDS, ["spec_type", "num_speculative_tokens", "block_size"]))
+    .concat(KV_DTYPE_FIELD)
+    .concat(byKey(SERVING_FIELDS,
+      ["enable_dsa_cp", "async_scheduling"]));
 
   // ---------- DOM helpers ----------
   function el(id) { return document.getElementById(id); }
@@ -324,10 +328,15 @@
 
   function buildForm() {
     el("form-model").innerHTML = MODEL_FIELDS.map(fieldHtml).join("");
+    el("form-device").innerHTML = DEVICE_FIELDS.map(fieldHtml).join("");
     el("form-load").innerHTML = LOAD_FIELDS.map(fieldHtml).join("");
+    el("form-kvrt").innerHTML = KVRT_FIELDS.map(fieldHtml).join("");
     el("form-parallel").innerHTML = PARALLEL_FIELDS.map(fieldHtml).join("");
     el("form-runtime").innerHTML = RUNTIME_FIELDS.map(fieldHtml).join("");
     const handler = () => scheduleRecompute();
+    // 芯片选择变化时,芯片显存跟随该芯片的标称值(可再手改)
+    const devNode = el("f-device_type");
+    if (devNode) devNode.addEventListener("change", syncChipHbm);
     const epNode = el("f-ep");
     if (epNode) {
       const markManual = () => { state.epAuto = false; };
@@ -339,9 +348,9 @@
       node.addEventListener("change", handler);
       if (f.type === "text" || f.type === "number") node.addEventListener("input", handler);
     }
-    // 并行字段(TP/DP/EP/PP)相互独立、不做自动调整:改任何字段只触发重算;
+    // 并行字段(TP/DP/EP)相互独立、不做自动调整:改任何字段只触发重算;
     // 与卡数/彼此不自洽时由引擎校验报错(错误条提醒)。空值走引擎缺省:
-    // TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP。
+    // TP=world、DP=world÷TP、EP=TP×DP。
   }
 
   // ---------- 模型家族 → 模型 级联 ----------
@@ -435,6 +444,7 @@
           state.deviceBeforeA5 = null;
           deviceChanged = true;
         }
+        if (deviceChanged) syncChipHbm();   // 程序化切换芯片时同步芯片显存
       }
       if (changed || deviceChanged) scheduleRecompute();
     }).catch(() => {});
@@ -515,6 +525,22 @@
     return { "a2": "A2", "a3": "A3", "a5": "950PR", "a5-dt": "950DT" }[key] || "A2";
   }
 
+  /** 所选芯片的标称 HBM(GiB),用于「芯片显存」默认值。 */
+  function chipHbmGb(deviceDisplayValue) {
+    const key = KVC.device.deviceHbmKey(deviceDisplayValue);
+    const table = (KVC.common && KVC.common.DEVICE_HBM_GB) || {};
+    const v = key && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
+    return (v !== null && Number.isFinite(Number(v))) ? Number(v) : null;
+  }
+
+  /** 芯片选择变化/模型切换时,把「芯片显存」重置为该芯片的标称显存。 */
+  function syncChipHbm() {
+    const node = el("f-npu_hbm_gb");
+    if (!node) return;
+    const v = chipHbmGb(el("f-device_type").value);
+    if (v !== null) node.value = String(v);
+  }
+
   /** 模型 config(拍平 text_config 等嵌套)。 */
   function modelInnerConfig(m) {
     let raw = (m && m.model_config) || null;
@@ -579,6 +605,7 @@
     // 量化格式 / 专家量化跟着权重仓库走(见 applyVariantInfo),不再有输入框
     el("f-kv_cache_dtype").value = "auto";
     el("f-device_type").value = deviceDisplay(d.device_type);
+    syncChipHbm();   // 芯片显存默认跟随该芯片
     el("f-input_len").value = d.input_len !== undefined && d.input_len !== null ? d.input_len : "";
     el("f-output_len").value = d.output_len !== undefined && d.output_len !== null ? d.output_len : "";
     // chat 模板默认按 chat + thinking（DSV4 服务端 /v1/chat/completions 的默认行为）
@@ -599,6 +626,9 @@
     //   · gpu_memory_utilization 默认固定 0.9
     //   · max_model_len 默认取 config.json 的 max_position_embeddings
     el("f-gpu_memory_utilization").value = "0.9";
+    // ACLGraph 张数 / CANN+PTA+算子预估:visualizer 默认 5 张 / 1 GiB
+    el("f-aclgraph_count").value = "5";
+    el("f-cann_gb").value = "1";
     // DSA CP 默认开(vLLM DSV4 默认);模型条目可覆盖
     el("f-enable_dsa_cp").value = d.enable_dsa_cp === false ? "off" : "on";
     {
@@ -617,29 +647,27 @@
       el("f-spec_type").value = has ? want : "none";
     }
     updateSpecAvailability();
-    // 并行字段:TP/PP 取模型参考默认;DP 缺失时由参考卡数反推
-    // (NPU 卡数不再输入,world = DP×TP×PP,卡数 = world ÷ 每卡 die 数)
+    // 并行字段:TP 取模型参考默认;DP 缺失时由参考卡数反推
+    // (NPU 卡数不再输入,world = DP×TP,卡数 = world ÷ 每卡 die 数)
     if (serving.dp === undefined || serving.dp === null) {
       const dies = KVC.device.diesPerCard(
         KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
       const tpNow = Math.trunc(Number(serving.tp) || 1);
-      const ppNow = Math.trunc(Number(serving.pipeline_parallel_size) || 1);
       const cards = Math.trunc(Number(d.num_npus) || 0);
       if (cards > 0) {
-        const dpFromCards = (cards * dies) / (tpNow * ppNow);
+        const dpFromCards = (cards * dies) / tpNow;
         if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
       }
     }
-    // EP 默认 = 总卡数,且未手改时随 TP/DP/PP 变化自动跟随
+    // EP 默认 = 总卡数,且未手改时随 TP/DP 变化自动跟随
     state.epAuto = true;
     {
       const cards = Math.trunc(Number(d.num_npus) || 0);
-      const ppNow = Math.trunc(Number(serving.pipeline_parallel_size) || 1);
       const tpNow = Math.trunc(Number(serving.tp) || 1);
       const dpRaw = Math.trunc(Number(serving.dp) || 0);
       const dpNow = dpRaw > 0 ? dpRaw
-        : (cards > 0 ? Math.max(1, Math.trunc(cards / (tpNow * ppNow))) : 1);
-      const epDef = ppNow > 1 ? dpNow * tpNow : (cards > 0 ? cards : dpNow * tpNow);
+        : (cards > 0 ? Math.max(1, Math.trunc(cards / tpNow)) : 1);
+      const epDef = cards > 0 ? cards : dpNow * tpNow;
       if (!el("f-ep").value) el("f-ep").value = String(Math.max(1, epDef));
     }
     // KV Cache Memory 默认留空 = 按预算链推导
@@ -669,12 +697,15 @@
     const base = (m && m.defaults) || {};
     const baseServing = base.serving || {};
     const serving = Object.assign({}, baseServing);
-    // 数值字段:非空覆盖,空=删键(走引擎回退链);dp 空时引擎按 world÷TP÷PP 推导
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "pipeline_parallel_size", "dp"]) {
+    // 数值字段:非空覆盖,空=删键(走引擎回退链);dp 空时引擎按 world÷TP 推导
+    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "dp"]) {
       const v = numFromForm(k);
       if (v !== null) serving[k] = v;
       else delete serving[k];
     }
+    // 表单不再提供 PP:清掉模型默认/导入数据里可能残留的 PP 键
+    delete serving.pipeline_parallel_size;
+    delete serving.pp_layer_partition;
     const tp = numFromForm("tp");
     if (tp !== null) serving.tp = Math.trunc(tp);
     // chat 模板:请求方式(chat / 非 chat)+ thinking 开关 → 模板 token 增量。
@@ -692,16 +723,13 @@
     const spec = numFromForm("num_speculative_tokens");
     serving.num_speculative_tokens = specType === "none"
       ? 0 : (spec !== null ? Math.trunc(spec) : 0);
-    // PP 层切分不再由表单输入:恒按 vLLM 均衡切分
-    delete serving.pp_layer_partition;
     // EP 独立输入:空=TP×DP(不发 ep 键,走引擎缺省口径,专家跨 TP×DP 组并行);
     // 0=无专家并行(专家按 TP 切分,权重口径同为 routed÷TP,发 ep=TP);
     // 显式值原样(引擎校验整除 DP×TP)
     const epVal = numFromForm("ep");
     serving.enable_expert_parallel = true;
     if (epVal === 0) {
-      // EP=0 = 不开专家并行:专家不做 EP 切分(权重分片里 ÷EP 的行变全量);
-      // Deploy Config 不发 --enable-expert-parallel
+      // EP=0 = 不开专家并行:专家不做 EP 切分(权重分片里 ÷EP 的行变全量)
       serving.enable_expert_parallel = false;
       serving.ep = 1;
     } else if (epVal !== null && epVal > 0) {
@@ -725,11 +753,10 @@
       || (state.currentVariant
         ? ((qi && qi.expertDtype) || null)
         : ((baseServing && baseServing.expert_dtype) || base.expert_dtype || null));
-    // NPU 卡数 = DP×TP×PP ÷ 每卡 die 数(卡数不再手填)
+    // NPU 卡数 = DP×TP ÷ 每卡 die 数(卡数不再手填)
     const diesPerCard = KVC.device.diesPerCard(
       KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
-    const world = Math.trunc(serving.dp || 1) * Math.trunc(serving.tp || 1)
-      * Math.trunc(serving.pipeline_parallel_size || 1);
+    const world = Math.trunc(serving.dp || 1) * Math.trunc(serving.tp || 1);
     // 激活 / 非 torch 用 infer-memory-visualizer 的公式(不用引擎里的标定常数):
     //   激活 = 2×2B×hidden×mnbts + MoE 路由项
     //   非 torch = HCCL buffer + ACLGraph + CANN(+PTA/算子)
@@ -741,6 +768,8 @@
       dp: serving.dp || 1, tp: serving.tp || 1, ep: serving.ep || (serving.dp || 1) * (serving.tp || 1),
       mnbts: serving.max_num_batched_tokens || 8192,
       maxBS: serving.max_num_seqs || 64,
+      graphCount: numFromForm("aclgraph_count"),
+      cannGB: numFromForm("cann_gb"),
     }) : null;
     state.memComponents = memC;   // 供 KV Cache Memory 预算链展开 non-torch 等分量
     const engineDefaults = Object.assign({}, (m && m.defaults && m.defaults.engine_defaults) || {});
@@ -761,6 +790,8 @@
       model: (m && (m.compute_name || m.name)) || "",
       quantization: quantization,
       device_type: el("f-device_type").value,
+      // 芯片显存(表单)优先于设备表默认;空 = 走设备表
+      npu_hbm_override_gb: numFromForm("npu_hbm_gb"),
       num_npus: Math.ceil(world / diesPerCard),
       input_len: state.promptTokens,
       output_len: numFromForm("output_len"),
@@ -779,8 +810,9 @@
       defaults: Object.keys(engineDefaults).length ? engineDefaults : null,
       serving: serving,
       enable_prefix_caching: enablePrefix,
-      enable_sparse_sfa_c8: el("f-enable_sparse_sfa_c8").checked,
-      enable_sparse_li_c8: el("f-enable_sparse_li_c8").checked,
+      // DSA c8 不再提供 UI 开关:跟随模型条目的参考部署默认(如 GLM-5.2 li_c8)
+      enable_sparse_sfa_c8: Boolean(base.enable_sparse_sfa_c8),
+      enable_sparse_li_c8: Boolean(base.enable_sparse_li_c8),
       // config 统一来自 ModelScope 仓库(实读 config.json),取不到用目录拍平 config / 内置
       model_config: (m && m.synthetic)
         ? (state.repoConfig
@@ -882,6 +914,10 @@
   /** 加载结束(成功带 full/per 字节;失败 error=true):恢复结果区并同步显存构成。 */
   function endWeightLoad(res) {
     state.weightLoading = null;
+    // 命中缓存时不会走 beginWeightLoad,这里同样同步 ACTIVE MODEL 的仓库
+    if (res && res.owner && res.repo) {
+      state.activeRepo = { owner: res.owner, repo: res.repo };
+    }
     if (res && Number(res.perBytes) > 0) state.checkpointWeightBytes = Number(res.perBytes);
     else if (res && res.error) state.checkpointWeightBytes = null;
     setResultsLoading(false);
@@ -898,35 +934,6 @@
     requestAnimationFrame(() => { rafPending = false; recompute(); });
   }
 
-  /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:按 config 判定显隐。 */
-  function isDsaConfig() {
-    const raw = (state.currentModel && state.currentModel.model_config) || null;
-    if (!raw) return false;
-    let inner = KVC.profile.unwrapModelConfig(raw);
-    for (const nest of ["text_config", "llm_config", "language_config"]) {
-      if (typeof (inner || {})[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
-    }
-    if (!inner || typeof inner !== "object") return false;
-    const hasV4 = Array.isArray(inner.compress_ratios) && inner.compress_ratios.length > 0;
-    return Boolean(inner.index_topk) && !hasV4;
-  }
-
-  /** DSA c8 开关仅对 DSA 架构(index_topk 且无 compress_ratios)生效:
-   *  非 DSA 模型保持可见但禁用置灰(不可勾选),并清掉遗留勾选状态。 */
-  function updateC8Availability() {
-    const dsa = isDsaConfig();
-    for (const k of ["enable_sparse_sfa_c8", "enable_sparse_li_c8"]) {
-      const node = el("f-" + k);
-      const w = el("fw-" + k);
-      if (node) {
-        node.disabled = !dsa;
-        if (!dsa) node.checked = false;
-        node.title = dsa ? "" : "仅 DSA 架构(GLM-5.x / DeepSeek-V3.2)生效";
-      }
-      if (w) w.classList.toggle("is-disabled", !dsa);
-    }
-  }
-
   /** 选了 MTP / DSpark 但 spec tokens 还是 0/空时,补一个默认值,
    *  否则引擎与权重分片都不会计入 draft 权重(看起来像"没变化")。 */
   function ensureSpecTokens() {
@@ -941,16 +948,14 @@
     node.value = String(ref > 0 ? Math.trunc(ref) : (mode === "dspark" ? 3 : 1));
   }
 
-  /** EP 未被手动修改时:EP = 总卡数 = DP×TP×PP(PP>1 时按 vLLM 的 EP 组 = DP×TP)。 */
+  /** EP 未被手动修改时:EP = 总卡数 = DP×TP。 */
   function syncEpAuto() {
     if (!state.epAuto) return;
     const node = el("f-ep");
     if (!node) return;
     const tp = Math.trunc(Number(numFromForm("tp")) || 1);
     const dp = Math.trunc(Number(numFromForm("dp")) || 1);
-    const pp = Math.trunc(Number(numFromForm("pipeline_parallel_size")) || 1);
-    const ep = pp > 1 ? dp * tp : dp * tp * pp;
-    node.value = String(Math.max(1, ep));
+    node.value = String(Math.max(1, dp * tp));
   }
 
   /** spec tokens 只在开启 spec（MTP / DSpark）时可填；选「不开 spec」时置灰。 */
@@ -982,7 +987,6 @@
     ensureSpecTokens();
     updateSpecAvailability();
     updateThinkingAvailability();
-    updateC8Availability();
     const input = buildEffInput();
     const overrides = {};
     let result = null, error = null;
@@ -993,7 +997,6 @@
     }
     state.result = result;
     state.error = error;
-    KVC.deployConfig.render(input);   // 错误时也展示(记录本次尝试的配置)
     if (error) {
       el("error-bar").hidden = false;
       el("error-bar").textContent = "计算失败:" + error;
@@ -1053,7 +1056,7 @@
     return false;
   }
 
-  // 当前设备 die 数(A3=2),applyData 由 dp×tp×pp 反推卡数时用
+  // 当前设备 die 数(A3=2),applyData 由 dp×tp 反推卡数时用
   function diesNow() { return el("f-device_type").value === "A3" ? 2 : 1; }
 
   function queryBus() {
@@ -1092,12 +1095,11 @@
   function extractProfilingState(data) {
     return {
       modelId: data.modelId || data.model || null,
-      dp: data.dp, tp: data.tp, pp: data.pp, ep: data.ep,
+      dp: data.dp, tp: data.tp, ep: data.ep,
       source: "profiling",
       // 挂载名(壳把数据组/目录名放 source/label;区分 'profiling'/'refresh' 等控制值)
       name: data.name || (data.source && data.source !== "profiling" && data.source !== "refresh"
         ? String(data.source) : null),
-      pp_layer_partition: data.pp_layer_partition,
       layers: data.layers,
       form: data.form,
     };
@@ -1106,16 +1108,16 @@
   function hasProfFields(msg) {
     if (!msg) return false;
     return !!(msg.modelId || msg.model || msg.dp != null || msg.tp != null
-      || msg.pp != null || msg.ep != null || msg.layers != null);
+      || msg.ep != null || msg.layers != null);
   }
 
   /** 外部数据预填(壳 refresh 信号与查询层 apply 共用):
    *  按 Profiling 摘要 + 服务化日志参数 + 显式参数填充表单并重算。返回模型是否命中内置库。
    *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
-   *  支持:modelId/model、dp+tp(卡数=dp×tp×pp)、num_npus、pp、ep、quantization、device_type、
+   *  支持:modelId/model、dp+tp(卡数=dp×tp)、num_npus、ep、quantization、device_type、
    *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
    *  gpu_memory_utilization、num_speculative_tokens、block_size、
-   *  async_scheduling(布尔→三态)、pp_layer_partition(prefix caching 固定开启,不回填);
+   *  async_scheduling(布尔→三态);prefix caching 固定开启,不回填。
    *  预填来源记在 state.prefillSource(仅提示用)；Profiling 并行摘要存 state.profiling。 */
   function applyData(data) {
     if (!data || typeof data !== "object") return false;
@@ -1144,25 +1146,17 @@
     state.prefillMiss = (modelId && !modelHit) ? String(modelId) : null;
     const tp = Number(data.tp);
     const dp = Number(data.dp);
-    const ppRaw = data.pipeline_parallel_size != null ? data.pipeline_parallel_size : data.pp;
-    const ppSz = Number(ppRaw) > 1 ? Math.trunc(Number(ppRaw)) : 1;
     if (tp > 0) el("f-tp").value = String(Math.trunc(tp));
-    // PP 原样回填(显式 1 也写入,清掉残留的非 1 值);未携带则保持现状
-    if (ppRaw != null && Number(ppRaw) >= 1) {
-      el("f-pipeline_parallel_size").value = String(Math.trunc(Number(ppRaw)));
-    }
     if (dp > 0 && tp > 0) {
-      // 外部 dp/tp/pp 三元组:DP 回填,卡数由 DP×TP×PP 推导
+      // 外部 dp/tp 二元组:DP 回填,卡数由 DP×TP 推导
       el("f-dp").value = String(Math.trunc(dp));
       // 带 ep → 视为手动指定;未带 ep → 恢复自动(跟随总卡数)
       if (Number(data.ep) > 0) { el("f-ep").value = String(Math.trunc(Number(data.ep))); state.epAuto = false; }
       else { state.epAuto = true; el("f-ep").value = ""; }
     } else if (Number(data.num_npus) > 0) {
-      // 只给卡数时反推 DP = 卡数×die ÷ (TP×PP);TP/PP 用表单当前值
+      // 只给卡数时反推 DP = 卡数×die ÷ TP;TP 用表单当前值
       const tpNow = tp > 0 ? Math.trunc(tp) : Math.trunc(Number(el("f-tp").value) || 1);
-      const ppNow = (ppRaw != null && Number(ppRaw) >= 1)
-        ? ppSz : Math.trunc(Number(el("f-pipeline_parallel_size").value) || 1);
-      const dpFromCards = (Math.trunc(Number(data.num_npus)) * diesNow()) / (tpNow * ppNow);
+      const dpFromCards = (Math.trunc(Number(data.num_npus)) * diesNow()) / tpNow;
       if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
     }
     // 服务化日志/agent 显式给的量化格式:作为覆盖(仓库信息读不到时才生效)
@@ -1175,7 +1169,10 @@
         { expertDtype: String(data.expert_dtype) });
     }
     if (data.kv_cache_dtype) el("f-kv_cache_dtype").value = String(data.kv_cache_dtype);
-    if (data.device_type) el("f-device_type").value = deviceDisplay(String(data.device_type));
+    if (data.device_type) {
+      el("f-device_type").value = deviceDisplay(String(data.device_type));
+      syncChipHbm();
+    }
     if (Number(data.input_len) > 0) el("f-input_len").value = String(Math.trunc(Number(data.input_len)));
     if (data.output_len !== undefined && data.output_len !== null && Number(data.output_len) >= 0) {
       el("f-output_len").value = String(Math.trunc(Number(data.output_len)));
@@ -1220,9 +1217,7 @@
       if (keepProf.modelId) data.modelId = keepProf.modelId;
       if (keepProf.dp != null) data.dp = keepProf.dp;
       if (keepProf.tp != null) data.tp = keepProf.tp;
-      if (keepProf.pp != null) data.pp = keepProf.pp;
       if (keepProf.ep != null) data.ep = keepProf.ep;
-      if (keepProf.pp_layer_partition) data.pp_layer_partition = keepProf.pp_layer_partition;
       if (keepProf.layers != null) data.layers = keepProf.layers;
       if (keepProf.form) data.form = keepProf.form;
     }

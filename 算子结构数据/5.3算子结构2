@@ -1,0 +1,53 @@
+| # | 算子名称 | Type | 调用次数 | 占比 | 输入 Shape | 输出 Shape |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `aclnnDynamicQuantV2_DynamicQuant_DynamicQuant` | DynamicQuant | 9306 | 8.64% | `1,6144`   `1,2048`   `36,6144`   *…共 24 种* | `1,6144; 1`   `1,2048; 1`   `36,6144; 36`   *…共 24 种* |
+| 2 | `aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3` | QuantBatchMatmulV3 | 9072 | 8.42% | `1,6144; 128,384,16,32; 4096; 1`   `1,2048; 192,128,16,32; 6144; 1`   `8,6144; 96,384,16,32; 3072; 8`   *…共 24 种* | `1,4096`   `1,6144`   `8,3072`   *…共 24 种* |
+| 3 | `AddRmsNormBias` | AddRmsNormBias | 8904 | 8.27% | `1,6144; 1,6144; 6144; 6144`   `36,6144; 36,6144; 6144; 6144`   `62,6144; 62,6144; 6144; 6144`   *…共 6 种* | `1,6144; 1,1; 1,6144`   `36,6144; 36,1; 36,6144`   `62,6144; 62,1; 62,6144`   *…共 6 种* |
+| 4 | `hcom_broadcast` | hcom_broadcast_ | 8736 | 8.11% | `N/A` | `N/A` |
+| 5 | `aclnnInplaceFillScalar_FillAiCore_Fill` | Fill | 5040 | 4.68% | `2`   `1`   `1`   *…共 9 种* | `1,6144`   `1`   `1`   *…共 9 种* |
+| 6 | `aclnnMatmul_MatMulCommon_MatMulV2` | MatMulV2 | 4872 | 4.52% | `1,6144; 256,6144`   `1,6144; 6144,6144`   `1,12288; 6144,12288`   *…共 24 种* | `1,256`   `1,6144`   `1,6144`   *…共 24 种* |
+| 7 | `SwiGlu` | SwiGlu | 4536 | 4.21% | `1,4096`   `8,3072`   `36,4096`   *…共 12 种* | `1,2048`   `8,1536`   `36,2048`   *…共 12 种* |
+| 8 | `aclnnAdd_AddAiCore_Add` | Add | 4536 | 4.21% | `1,6144; 1,6144`   `36,6144; 36,6144`   `62,6144; 62,6144`   *…共 6 种* | `1,6144`   `36,6144`   `62,6144`   *…共 6 种* |
+| 9 | `MoeGatingTopK` | MoeGatingTopK | 4368 | 4.05% | `1,256; 256`   `1152,256; 256`   `1984,256; 256`   *…共 6 种* | `1,8; 1,8; 1,256`   `1152,8; 1152,8; 1152,256`   `1984,8; 1984,8; 1984,256`   *…共 6 种* |
+| 10 | `aclnnGroupedMatmulSwigluQuantWeightNZ_GroupedMatmulSwigluQuant_GroupedMatmulSwigluQuant` | GroupedMatmulSwigluQuant | 4368 | 4.05% | `256,6144; 8,128,384,16,32; 8,4096; 256; 8`   `9216,6144; 8,128,384,16,32; 8,4096; 9216; 8`   `15872,6144; 8,128,384,16,32; 8,4096; 15872; 8`   *…共 6 种* | `256,2048; 256`   `9216,2048; 9216`   `15872,2048; 15872`   *…共 6 种* |
+| 11 | `aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul` | GroupedMatmul | 4368 | 4.05% | `256,2048; 8,2048,6144; ∅; 8,6144; ∅; ∅; ∅; 8; 256`   `9216,2048; 8,2048,6144; ∅; 8,6144; ∅; ∅; ∅; 8; 9216`   `15872,2048; 8,2048,6144; ∅; 8,6144; ∅; ∅; ∅; 8; 15872`   *…共 6 种* | `256,6144`   `9216,6144`   `15872,6144`   *…共 6 种* |
+| 12 | `aclnnInplaceMuls_Muls_Muls` | Muls | 4368 | 4.05% | `1,6144`   `36,6144`   `62,6144`   *…共 6 种* | `1,6144`   `36,6144`   `62,6144`   *…共 6 种* |
+| 13 | `MoeDistributeDispatchV2Mc2AicpuKernel` | MoeDistributeDispatchV2Mc2AicpuKernel | 4134 | 3.84% | `N/A` | `N/A` |
+| 14 | `MoeDistributeDispatchV2` | MoeDistributeDispatchV2 | 4134 | 3.84% | `1,6144; 1,8; ∅; 1`   `6,6144; 6,8; ∅; 6`   `14,6144; 14,8; ∅; 14` | `256,6144; 256; 32768; 8; 256; ∅; 256`   `1536,6144; 1536; 196608; 8; 256; ∅; 1536`   `3584,6144; 3584; 458752; 8; 256; ∅; 3584` |
+| 15 | `aclnnCast_CastAiCore_Cast` | Cast | 4134 | 3.84% | `1,8`   `6,8`   `14,8` | `1,8`   `6,8`   `14,8` |
+| 16 | `MoeDistributeCombineV2Mc2AicpuKernel` | MoeDistributeCombineV2Mc2AicpuKernel | 4134 | 3.84% | `N/A` | `N/A` |
+| 17 | `MoeDistributeCombineV2` | MoeDistributeCombineV2 | 4134 | 3.84% | `256,6144; 1,8; 32768; 256; 1,8; ∅; 1; ∅; ∅; ∅; 256`   `1536,6144; 6,8; 196608; 256; 6,8; ∅; 6; ∅; ∅; ∅; 1536`   `3584,6144; 14,8; 458752; 256; 14,8; ∅; 14; ∅; ∅; ∅; 3584` | `1,6144`   `6,6144`   `14,6144` |
+| 18 | `hcom_allGather` | hcom_allGather_ | 2706 | 2.51% | `N/A` | `N/A` |
+| 19 | `aclnnInplaceCopy_TensorMoveAiCore_TensorMove` | TensorMove | 2202 | 2.04% | `288,6144`   `288,6144`   `496,6144`   *…共 13 种* | `288,6144`   `288,6144`   `496,6144`   *…共 13 种* |
+| 20 | `hcom_reduceScatter` | hcom_reduceScatter_ | 1694 | 1.57% | `N/A` | `N/A` |
+| 21 | `RmsNorm` | RmsNorm | 728 | 0.68% | `1,6144; 6144`   `2,6144; 6144`   `36,6144; 6144`   *…共 12 种* | `1,6144; 1,1`   `2,6144; 2,1`   `36,6144; 36,1`   *…共 12 种* |
+| 22 | `aclnnIndex_IndexAiCore_Index` | Index | 514 | 0.48% | `8,6144; 1; 2; 2`   `256; 1; 2; 1152,8`   `256; 1; 2; 1984,8`   *…共 15 种* | `2,6144`   `1152,8`   `1984,8`   *…共 15 种* |
+| 23 | `aclnnMul_CastAiCore_Cast` | Cast | 458 | 0.43% | `8`   `1152,8`   `1984,8`   *…共 9 种* | `8`   `1152,8`   `1984,8`   *…共 9 种* |
+| 24 | `aclnnMul_MulAiCore_Mul` | Mul | 458 | 0.43% | `8; 8`   `1152,8; 1152,8`   `1984,8; 1984,8`   *…共 9 种* | `8`   `1152,8`   `1984,8`   *…共 9 种* |
+| 25 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 336 | 0.31% | `1`   `8`   `2`   *…共 11 种* | `1`   `8`   `2`   *…共 11 种* |
+| 26 | `aclnnGeScalar_CastAiCore_Cast` | Cast | 336 | 0.31% | `8`   `2`   `288`   *…共 12 种* | `8`   `2`   `288`   *…共 12 种* |
+| 27 | `aclnnGeScalar_GreaterEqual_GreaterEqual` | GreaterEqual | 336 | 0.31% | `8`   `2`   `288`   *…共 12 种* | `8`   `2`   `288`   *…共 12 种* |
+| 28 | `aclnnSWhere_SelectV2AiCore_SelectV2` | SelectV2 | 280 | 0.26% | `1,1; ∅; 1,6144`   `2; ∅; 2`   `36,1; ∅; 36,6144`   *…共 12 种* | `1,6144`   `2`   `36,6144`   *…共 12 种* |
+| 29 | `aclnnNeScalar_NotEqualAiCore_NotEqual` | NotEqual | 234 | 0.22% | `1152,8`   `1984,8`   `4576,8` | `1152,8`   `1984,8`   `4576,8` |
+| 30 | `aclnnMoeInitRoutingCustom_MoeInitRoutingCustom_MoeInitRoutingCustom` | MoeInitRoutingCustom | 234 | 0.22% | `1152,6144; 1152,8; 1152`   `1984,6144; 1984,8; 1984`   `4576,6144; 4576,8; 4576` | `9216,6144; 9216; 8; 9216`   `15872,6144; 15872; 8; 15872`   `36608,6144; 36608; 8; 36608` |
+| 31 | `aclnnCumsum_CumsumAiCpu_Cumsum` | Cumsum | 234 | 0.22% | `8; 1` | `8` |
+| 32 | `aclnnAbs_AbsAiCore_Abs` | Abs | 234 | 0.22% | `9216`   `15872`   `36608` | `9216`   `15872`   `36608` |
+| 33 | `MoeTokenUnpermute` | MoeTokenUnpermute | 234 | 0.22% | `9216,6144; 9216; 1152,8`   `15872,6144; 15872; 1984,8`   `36608,6144; 36608; 4576,8` | `1152,6144`   `1984,6144`   `4576,6144` |
+| 34 | `aclnnLtScalar_CastAiCore_Cast` | Cast | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 35 | `aclnnLtScalar_LessAiCore_Less` | Less | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 36 | `aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd` | LogicalAnd | 224 | 0.21% | `8; 8`   `288; 288`   `496; 496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 37 | `aclnnMuls_CastAiCore_Cast` | Cast | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 38 | `aclnnMuls_MulAiCore_Mul` | Mul | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 39 | `aclnnSub_CastAiCore_Cast` | Cast | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 40 | `aclnnSub_SubAiCore_Sub` | Sub | 224 | 0.21% | `8; 8`   `288; 288`   `496; 496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 41 | `aclnnBitwiseNot_LogicalNotAiCore_LogicalNot` | LogicalNot | 224 | 0.21% | `8`   `288`   `496`   *…共 6 种* | `8`   `288`   `496`   *…共 6 种* |
+| 42 | `aclnnEmbedding_GatherV2AiCore_GatherV2` | GatherV2 | 224 | 0.21% | `19360,6144; 8; 1`   `19360,6144; 288; 1`   `19360,6144; 496; 1`   *…共 6 种* | `8,6144`   `288,6144`   `496,6144`   *…共 6 种* |
+| 43 | `aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill` | MaskedFill | 224 | 0.21% | `8,6144; 8,1`   `288,6144; 288,1`   `496,6144; 496,1`   *…共 6 种* | `8,6144`   `288,6144`   `496,6144`   *…共 6 种* |
+| 44 | `aclnnEqScalar_EqualAiCore_Equal` | Equal | 168 | 0.16% | `1,1`   `36,1`   `62,1`   *…共 6 种* | `1,1`   `36,1`   `62,1`   *…共 6 种* |
+| 45 | `aclnnCat_ConcatD_ConcatD` | ConcatD | 168 | 0.16% | `1,6144; 1,6144`   `36,6144; 36,6144`   `62,6144; 62,6144`   *…共 6 种* | `1,12288`   `36,12288`   `62,12288`   *…共 6 种* |
+| 46 | `aclnnInplaceCopy_TransposeAiCore_Transpose` | Transpose | 168 | 0.16% | `8,2,19360; 3`   `8,72,19360; 3`   `8,124,19360; 3`   *…共 6 种* | `2,8,19360`   `72,8,19360`   `124,8,19360`   *…共 6 种* |
+| 47 | `aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2` | ArgMaxV2 | 168 | 0.16% | `2,154880`   `72,154880`   `124,154880`   *…共 6 种* | `2`   `72`   `124`   *…共 6 种* |
+| 48 | `aclnnArgMax_CastAiCore_Cast` | Cast | 168 | 0.16% | `2`   `72`   `124`   *…共 6 种* | `2`   `72`   `124`   *…共 6 种* |
+| 49 | `aclnnInplaceCopy_BroadcastToAiCore_BroadcastTo` | BroadcastTo | 112 | 0.10% | `1; 1`   `1; 1`   `1; 1`   *…共 4 种* | `8`   `192`   `48`   *…共 4 种* |
+| 50 | `aclnnAdds_AddAiCore_Add` | Add | 112 | 0.10% | `2`   `72`   `124`   *…共 6 种* | `2`   `72`   `124`   *…共 6 种* |
+| 51 | `aclnnInplaceZero_ZerosLikeAiCore_ZerosLike` | ZerosLike | 56 | 0.05% | `3,2`   `3,72`   `3,124`   *…共 6 种* | `3,2`   `3,72`   `3,124`   *…共 6 种* |

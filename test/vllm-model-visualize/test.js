@@ -56,38 +56,6 @@ assert.strictEqual(graph.sections[1].to, 77);
 assert.strictEqual(graph.sections[1].li, 'some');
 assert.ok(!graph.sections[1].cycle, '后 75 层不逐层展开');
 
-var glm51Models = loadModel('models/glm51.js');
-assert.strictEqual(glm51Models.length, 1, 'GLM5.1 单独一个文件');
-var glm51 = glm51Models[0];
-assert.strictEqual(glm51.id, 'glm51');
-assert.strictEqual(glm51.label, 'GLM5.1');
-assert.strictEqual(glm51.versions[0].graph, 'dsa');
-var g51 = glm51.graphs.dsa;
-assert.notStrictEqual(g51, graph, '5.1 不引用 5.2 的图');
-assert.notStrictEqual(g51.modules, graph.modules);
-assert.strictEqual(g51.layers.length, 78);
-g51.layers.forEach(function (layer, i) {
-  assert.strictEqual(layer.attn, 'dsa', '5.1 L' + i + ' 每层都有 LI');
-  assert.strictEqual(layer.mlp, i < 3 ? 'ffn' : 'moe');
-});
-assert.strictEqual(g51.sections.length, 2);
-assert.strictEqual(g51.sections[0].li, 'all');
-assert.strictEqual(g51.sections[1].li, 'all');
-assert.ok(g51.sections[1].note.indexOf('每层都跑 LI') >= 0);
-assert.strictEqual(g51.sections[1].mlp, 'moe');
-assert.ok(g51.sections[1].note.indexOf('每四层') < 0);
-var g51Layers = g51.modules.moe.nodes.filter(function (n) { return n.id === 'fuse'; })[0].inner.nodes.filter(function (n) {
-  return n.kind === 'op' || n.kind === 'fusion';
-});
-assert.strictEqual(g51Layers.length, 5, 'GLM5.1 fused_experts 里的算子');
-assert.strictEqual(g51Layers[0].name, 'npu_moe_distribute_dispatch_v2');
-assert.strictEqual(g51Layers[1].name, 'npu_grouped_matmul');
-assert.strictEqual(g51Layers[2].name, 'npu_swiglu');
-assert.strictEqual(g51Layers[3].name, 'npu_grouped_matmul');
-assert.strictEqual(g51Layers[4].name, 'npu_moe_distribute_combine_v2');
-assert.strictEqual(g51Layers[0].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_permute');
-assert.strictEqual(g51Layers[4].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_unpermute');
-
 ['sfa', 'dsa', 'li', 'ffn', 'moe', 'embed', 'fnorm', 'lmhead', 'resid'].forEach(function (id) {
   var mod = graph.modules[id];
   assert.ok(mod && mod.nodes.length > 0, id);
@@ -152,6 +120,7 @@ assert.ok(has('moe', 'name', 'fused_experts'), 'MoE 含 fused_experts');
 assert.ok(has('ffn', 'name', 'npu_quant_matmul'), 'FFN 含 quant matmul');
 assert.ok(has('ffn', 'name', 'npu_swiglu'), 'FFN 含 swiglu');
 assert.ok(has('embed', 'name', 'GatherV2'), 'Embedding 含 GatherV2');
+sameNames(nodeBy('embed', 'emb').profile, ['aclnnEmbedding_EmbeddingAiCore_Embedding', 'aclnnEmbedding_GatherV2AiCore_GatherV2']);
 assert.ok(has('embed', 'name', 'GreaterEqual'), '前处理含词表掩码');
 assert.ok(!has('embed', 'name', 'reduceScatter'), 'Embedding 先不画通信算子');
 assert.ok(has('fnorm', 'name', 'npu_add_rms_norm_bias'), 'Final Norm 含 add rmsnorm');
@@ -193,7 +162,8 @@ assert.strictEqual(uk.name, 'npu_transpose_batchmatmul');
 assert.ok(hasProf(uk.profile, 'aclnnBatchMatMul_BatchMatMulNd_BatchMatMulV2'));
 assert.ok(hasProf(uk.profile, 'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'));
 assert.strictEqual(nodeBy('dsa', 'prolog').name, 'npu_mla_prolog_v3');
-assert.strictEqual(nodeBy('dsa', 'prolog').profile, undefined);
+sameNames(nodeBy('dsa', 'prolog').profile, ['MlaPrologV3']);
+sameNames(nodeBy('sfa', 'prolog').profile, ['MlaPrologV3']);
 assert.strictEqual(nodeBy('dsa', 'oq').name, 'npu_dynamic_mx_quant');
 assert.ok(hasProf(nodeBy('sfa', 'oq').profile, 'AscendQuantV2'));
 assert.ok(hasProf(nodeBy('sfa', 'oq').profile, 'DynamicMxQuant'));
@@ -240,8 +210,17 @@ sameNames(permOps[1].profile, ['aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRo
 assert.strictEqual(moeLayers[3].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].name, 'npu_moe_token_unpermute');
 assert.ok(!graph.modules.moe.nodes.some(function (n) { return n.id === 'gmm1'; }), '专家 GEMM 在 apply_moe_mlp 里面');
 sameNames(nodeBy('moe', 'fuse').profile, ['DispatchFFNCombine']);
-sameNames(nodeBy('moe', 'gmm1').profile, ['aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2']);
+sameNames(moeLayers[0].profile, ['MoeDistributeDispatchV3', 'MoeDistributeDispatchV2', 'MoeDistributeDispatchV2Mc2AicpuKernel']);
+sameNames(moeLayers[3].profile, ['MoeDistributeCombineV3', 'MoeDistributeCombineV2', 'MoeDistributeCombineV2Mc2AicpuKernel']);
+sameNames(nodeBy('moe', 'gmm1').profile, [
+  'aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2',
+  'aclnnGroupedMatmulSwigluQuantWeightNZ_GroupedMatmulSwigluQuant_GroupedMatmulSwigluQuant'
+]);
 sameNames(nodeBy('moe', 'gmm2').profile, ['aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul']);
+sameNames(moeLayers[3].inner.nodes.filter(function (n) { return n.kind === 'op'; })[0].profile, [
+  'aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2',
+  'MoeTokenUnpermute'
+]);
 assert.strictEqual(nodeBy('lmhead', 'am').name, 'ArgMaxV2');
 sameNames(nodeBy('lmhead', 'am').profile, ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
 assert.strictEqual(nodeBy('resid', 'nin').name, 'npu_add_rms_norm_bias');
@@ -345,8 +324,7 @@ assert.ok(view.indexOf('fusionScene') >= 0);
 assert.ok(view.indexOf('data-end') >= 0, '首尾可以点开');
 var html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.ok(html.indexOf('models/glm52.js') >= 0);
-assert.ok(html.indexOf('models/glm51.js') >= 0);
-assert.ok(html.indexOf('models/glm52.js') < html.indexOf('models/glm51.js'));
+assert.ok(html.indexOf('models/glm51.js') < 0);
 assert.ok(html.indexOf('models/deepseek_v4.js') >= 0);
 assert.ok(html.indexOf('models/qwen3_5_397B.js') >= 0);
 assert.ok(html.indexOf('models/qwen3_8_2.4T.js') >= 0);

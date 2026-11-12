@@ -1,5 +1,4 @@
 /* GLM5.2 / GLM5.3 是同一个模型，算子路径只写一份。
- * GLM5.1 见 models/glm51.js。
  * 对照源码：/root/vllm-ascend，按当前树的 vLLM 0.30 发布线
  * （vllm_version_is("0.30.0")，patch_deepseek_v2.py 里 “0.30+”）。
  * 入口：models/__init__.py 注册 GlmMoeDsaForCausalLM
@@ -48,7 +47,7 @@
   var sfaNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 0),
     node('w_mla', 'weight', 'MLA weights', '[hidden → q_lora, kv_lora]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '入口两段：weight_dq 是 [hidden → q_lora_rank]，weight_dkv_kr 是 [hidden → kv_lora_rank + qk_rope_head_dim]。weight_uq_qr、weight_uk 在融合内部，各自也是 [入 → 出]。外加 q/kv RMSNorm gamma。', 1, 0),
-    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。这份样本走 native：fused_qkv_a_proj 是一次 npu_quantize 加一次 npu_quant_matmul，q 和 kv 的拆分是 Slice，不单列。点开查看内部。', 0, 1),
+    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。GLM5.3 样本的外层核是 MlaPrologV3，一次写出 ql_nope、q_pe 和 packed KV。点开是同一次调用拆开后的内部。q 和 kv 的拆分是 Slice，不单列。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
     node('kv', 'cache', 'kv cache', '[blocks, block, 1, 656]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'A5 主 KV 是打包页：k_nope 512 + k_pe 128 + scale 16。ScatterPaCache 写入，KvQuantSparseFlashAttention 再按 topk 读。', 2, 2),
@@ -74,7 +73,7 @@
   var dsaNodes = [
     node('h', 'tensor', 'hidden_states', '[T, hidden]', SFA, 'AscendSparseFlashAttention.forward', '', 0, 0),
     node('w_mla', 'weight', 'MLA weights', '[hidden → q_lora, kv_lora]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '入口两段：weight_dq 是 [hidden → q_lora_rank]，weight_dkv_kr 是 [hidden → kv_lora_rank + qk_rope_head_dim]。weight_uq_qr、weight_uk 在融合内部，各自也是 [入 → 出]。', 1, 0),
-    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, q_c, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。query_norm 打开时分出 q_c。这份样本走 native：fused_qkv_a_proj 是一次 npu_quantize 加一次 npu_quant_matmul，q 和 kv 的拆分是 Slice，不单列。点开查看内部。', 0, 1),
+    node('prolog', 'fusion', 'npu_mla_prolog_v3', 'ql_nope, q_pe, q_c, kv cache', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', 'Q/KV 投影、RMSNorm、RoPE、W_UK 和 cache 写入收成这一次调用。query_norm 打开时分出 q_c。GLM5.3 样本的外层核是 MlaPrologV3。点开是同一次调用拆开后的内部。q 和 kv 的拆分是 Slice，不单列。', 0, 1),
     node('ql', 'tensor', 'ql_nope', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 0, 2),
     node('qtr', 'op', 'transpose', '[T, local_heads, kv_lora_rank]', SFA, 'AscendSparseFlashAttention._q_proj_and_k_up_proj', 'ql_nope 的转置。A5 的 TransposeBatchMatMul 自己带 perm，这份样本没有单独的 Transpose 核。', 0, 3),
     node('qpe', 'tensor', 'q_pe', '[T, local_heads, qk_rope_head_dim]', SFA, 'AscendSparseFlashAttention._sfa_preprocess_prolog_v3', '', 1, 2),
@@ -279,8 +278,8 @@
   attachInner(moeInner.nodes, 'comb', moeCombInner);
   attachInner(moeNodes, 'fuse', moeInner);
 
-  // profile 是 kernel_details 的 Name，一律写成数组。只有一个核名时数组里也只放这一项。
-  // 卡片 name 仍是代码里的算子名。这份样本没有单独核的算子不填。
+  // profile 是 kernel_details 的 Name，一律写成数组。同一算子在不同样本里名字略有差别时放进同一个数组，当前样本的名字放前面。
+  // 卡片 name 仍是代码里的算子名。样本里没有单独核的算子不填。
   var PROF_QMM = [
     'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
     'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
@@ -321,11 +320,16 @@
     'ReshapeAndCacheNdKernel',
     'ScatterPaCache'
   ];
-  var PROF_GMM1 = ['aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2'];
+  var PROF_GMM1 = [
+    'aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2',
+    'aclnnGroupedMatmulSwigluQuantWeightNZ_GroupedMatmulSwigluQuant_GroupedMatmulSwigluQuant'
+  ];
   var PROF_GMM2 = ['aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul'];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
+  setProfile(sfaNodes, 'prolog', ['MlaPrologV3']);
+  setProfile(dsaNodes, 'prolog', ['MlaPrologV3']);
   setProfile(sfaNodes, 'sfa', PROF_SFA);
   setProfile(sfaNodes, 'vup', PROF_TBMM);
   setProfile(sfaNodes, 'o', PROF_QMM);
@@ -381,9 +385,11 @@
   setProfile(prologInner.nodes, 'rcache', PROF_SCATTER);
   setProfile(moeDispInner.nodes, 'perm', ['aclnnMoeTokenPermute_MoeInitRoutingV2_MoeInitRoutingV2']);
   setProfile(moeDispInner.nodes, 'perm3', ['aclnnMoeInitRoutingV3_MoeInitRoutingV3_MoeInitRoutingV3']);
+  setProfile(moeInner.nodes, 'disp', ['MoeDistributeDispatchV3', 'MoeDistributeDispatchV2', 'MoeDistributeDispatchV2Mc2AicpuKernel']);
   setProfile(moeInner.nodes, 'gmm1', PROF_GMM1);
   setProfile(moeInner.nodes, 'gmm2', PROF_GMM2);
-  setProfile(moeCombInner.nodes, 'unperm', ['aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2']);
+  setProfile(moeInner.nodes, 'comb', ['MoeDistributeCombineV3', 'MoeDistributeCombineV2', 'MoeDistributeCombineV2Mc2AicpuKernel']);
+  setProfile(moeCombInner.nodes, 'unperm', ['aclnnMoeTokenUnpermute_MoeFinalizeRoutingV2_MoeFinalizeRoutingV2', 'MoeTokenUnpermute']);
   setProfile(sfaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
   setProfile(dsaNodes, 'qtr', ['aclnnContiguous_TransposeAiCore_Transpose']);
 
@@ -823,7 +829,7 @@
   setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
   setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
   setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
-  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_EmbeddingAiCore_Embedding', 'aclnnEmbedding_GatherV2AiCore_GatherV2']);
   setProfile(graph.modules.embed.nodes, 'lnot', ['aclnnBitwiseNot_LogicalNotAiCore_LogicalNot']);
   setProfile(graph.modules.embed.nodes, 'mfill', ['aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill']);
   setProfile(graph.modules.fnorm.nodes, 'nn', ['AddRmsNormBias']);

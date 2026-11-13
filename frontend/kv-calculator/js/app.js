@@ -225,6 +225,7 @@
     repoConfig: null,     // ModelScope 仓库的 config.json(目录模型用它替代拍平 config)
     deviceBeforeA5: null, // 选 FP8/FP4 仓库时临时切 950PR,换回时恢复
     epAuto: true,         // EP 未被手动修改时,跟随「总卡数」= DP×TP
+    dpAuto: true,         // DP 未被手动修改时,切设备后按「参考卡数×die ÷ TP」重算
     specCaps: { mtp: false, dspark: false }, // 当前权重里有没有 MTP / DSpark 张量
     promptTokens: null,   // 实际送进引擎的 prompt 长度(= 输入长度 + 模板增量)
     kvMemOverride: null,  // 手动指定的 KV Cache Memory(GiB/卡);null=按预算链
@@ -342,6 +343,13 @@
       const markManual = () => { state.epAuto = false; };
       epNode.addEventListener("input", markManual);
       epNode.addEventListener("change", markManual);
+    }
+    // 手动填过 DP → 不再随设备/模型自动重算(与 EP 同构:只提示不自纠)
+    const dpNode = el("f-dp");
+    if (dpNode) {
+      const markManual = () => { state.dpAuto = false; };
+      dpNode.addEventListener("input", markManual);
+      dpNode.addEventListener("change", markManual);
     }
     for (const f of [...BASIC_FIELDS, ...SERVING_FIELDS]) {
       const node = el("f-" + f.key);
@@ -485,6 +493,7 @@
     const v = (state.variantOptions || []).find((x) => variantKey(x) === key) || null;
     state.currentVariant = v;
     state.quantOverride = null;   // 手动换仓库即放弃外部预填的量化覆盖
+    state.checkpointWeightBytes = null;   // 换仓库 → 旧的实读权重不再适用
     applyVariantInfo(v, true);
     scheduleRecompute();
   }
@@ -513,6 +522,7 @@
     state.currentModel = (fam && fam.models.find((m) => m.name === name)) || null;
     state.prefillMiss = null;   // 手动选择即解决未命中
     state.quantOverride = null; // 换模型 = 量化重新跟仓库走
+    state.checkpointWeightBytes = null;   // 换模型 → 旧的实读权重不再适用
     fillVariantOptions(state.currentModel);
     fillFormFromModel();
     scheduleRecompute();
@@ -534,11 +544,29 @@
   }
 
   /** 芯片选择变化/模型切换时,把「芯片显存」重置为该芯片的标称显存。 */
+  /** 芯片选择变化时,芯片显存跟随该芯片的标称值(可再手改);
+   *  A3 每卡 2 die,DP 若仍是自动值则按「参考卡数×die ÷ TP」重算,
+   *  否则 world 会与卡数对不上(DP=1 + 1 卡 A3 → world=2)。 */
   function syncChipHbm() {
     const node = el("f-npu_hbm_gb");
-    if (!node) return;
-    const v = chipHbmGb(el("f-device_type").value);
-    if (v !== null) node.value = String(v);
+    if (node) {
+      const v = chipHbmGb(el("f-device_type").value);
+      if (v !== null) node.value = String(v);
+    }
+    if (state.dpAuto) syncDpFromRefCards();
+  }
+
+  /** DP = 参考卡数 × 每卡 die 数 ÷ TP(仅当 DP 未被手动修改)。 */
+  function syncDpFromRefCards() {
+    const m = state.currentModel;
+    const d = (m && m.defaults) || {};
+    const cards = Math.trunc(Number(d.num_npus) || 0);
+    if (cards <= 0) return;
+    const dies = KVC.device.diesPerCard(
+      KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
+    const tpNow = Math.trunc(Number(numFromForm("tp")) || 1);
+    const dp = (cards * dies) / tpNow;
+    if (dp >= 1 && Number.isInteger(dp)) el("f-dp").value = String(dp);
   }
 
   /** 模型 config(拍平 text_config 等嵌套)。 */
@@ -649,15 +677,9 @@
     updateSpecAvailability();
     // 并行字段:TP 取模型参考默认;DP 缺失时由参考卡数反推
     // (NPU 卡数不再输入,world = DP×TP,卡数 = world ÷ 每卡 die 数)
+    state.dpAuto = true;   // 换模型 = DP 回到自动口径
     if (serving.dp === undefined || serving.dp === null) {
-      const dies = KVC.device.diesPerCard(
-        KVC.device.normalizeDeviceFamily(el("f-device_type").value)) || 1;
-      const tpNow = Math.trunc(Number(serving.tp) || 1);
-      const cards = Math.trunc(Number(d.num_npus) || 0);
-      if (cards > 0) {
-        const dpFromCards = (cards * dies) / tpNow;
-        if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
-      }
+      syncDpFromRefCards();
     }
     // EP 默认 = 总卡数,且未手改时随 TP/DP 变化自动跟随
     state.epAuto = true;
@@ -822,6 +844,10 @@
       // 目录权重仓库的实测总量(GiB,全模型):引擎按自身分片比例缩放每卡权重
       weight_full_gb: (state.currentVariant && state.currentVariant.weightBytes)
         ? state.currentVariant.weightBytes / 1073741824 : null,
+      // checkpoint 实读的每卡权重(GiB):权重清单加载完成后回填,引擎用它替代结构推导,
+      // 保证「KV Cache Memory 预估」与「显存构成」的 weight_per_npu 是同一个数
+      checkpoint_weight_gb_per_npu: (state.checkpointWeightBytes > 0)
+        ? state.checkpointWeightBytes / 1073741824 : null,
     };
   }
 
@@ -896,7 +922,9 @@
 
   function beginWeightLoad(owner, repo) {
     state.activeRepo = owner && repo ? { owner: owner, repo: repo } : null;
-    state.checkpointWeightBytes = null;
+    // 注意:这里不清 state.checkpointWeightBytes。它是「上次实读到的每卡权重」,
+    // 本次重算开始时仍要用它撑住预算链(否则每次改参数都会闪一下 44.9 再变回来)。
+    // 只有仓库真正切换(onModelChange/选权重)时才清。
     state.weightLoading = { done: 0, total: 0 };
     setResultsLoading(true);
     renderWeightProgress();
@@ -918,12 +946,26 @@
     if (res && res.owner && res.repo) {
       state.activeRepo = { owner: res.owner, repo: res.repo };
     }
-    if (res && Number(res.perBytes) > 0) state.checkpointWeightBytes = Number(res.perBytes);
-    else if (res && res.error) state.checkpointWeightBytes = null;
+    // checkpoint 权重是预算链的输入(引擎的 checkpoint_actual 口径)。
+    // 只在「本次是真结果」时写:error=true 一律不动 —— 它可能来自
+    //   (a) 仓库无 checkpoint / 网络失败 → 保留上次实读值更接近真实部署;
+    //   (b) 重算过程中的临时占位渲染 → 绝不能覆盖。
+    // 值变化才触发重算,避免 renderWeightSplit ↔ recompute 无限递归。
+    let changed = false;
+    if (res && Number(res.perBytes) > 0) {
+      const next = Number(res.perBytes);
+      const prev = (state.checkpointWeightBytes === null
+        || state.checkpointWeightBytes === undefined) ? null : Number(state.checkpointWeightBytes);
+      state.checkpointWeightBytes = next;
+      changed = (prev === null || Math.abs(next - prev) > 1);
+    }
     setResultsLoading(false);
     renderWeightProgress();
     renderActiveModel();
     renderResultViews(state.result);
+    // 权重变化 → 用新权重重跑一次预算链。recompute 内部再次进入
+    // renderWeightSplit 时会读缓存同步出表,不会二次触发本函数。
+    if (changed) recompute();
   }
 
   // ---------- 重算 ----------
@@ -970,6 +1012,29 @@
     if (w) w.classList.toggle("is-disabled", !on);
   }
 
+  /** 按模型/分支禁用不生效的控件,避免「改了没反应」的误导。
+   *   - DSA CP:决定 V4 / V4.1 的 wq_b 并行类
+   *       (vllm-ascend models/deepseek_v41/model.py:407 与 deepseek_v4 同款判断);
+   *       GLM-DSA 与 legacy 没有 wq_b,禁用。
+   *   - async scheduling / KV 缓存精度:对所有模型生效,不禁用。
+   *  判定用模型的结构特征,与引擎分支选择同源。 */
+  function updateControlAvailability() {
+    const m = state.currentModel;
+    const cfg = modelInnerConfig(m);
+    const isV41 = Boolean(cfg.model_type && String(cfg.model_type).toLowerCase() === "deepseek_v41");
+    const isV4 = !isV41 && Array.isArray(cfg.compress_ratios) && cfg.compress_ratios.length > 0;
+    const gate = (id, enabled, why) => {
+      const node = el(id);
+      if (!node) return;
+      node.disabled = !enabled;
+      node.title = enabled ? "" : why;
+      const w = el("fw-" + id.slice(2));
+      if (w) w.classList.toggle("is-disabled", !enabled);
+    };
+    gate("f-enable_dsa_cp", isV4 || isV41,
+      "DSA CP 只影响 DSV4 系列的 wq_b 并行类;该模型没有 wq_b");
+  }
+
   /** thinking 开关只对 chat 请求方式生效:选「非 chat」时置灰(增量固定 0)。 */
   function updateThinkingAvailability() {
     const chat = el("f-chat_mode").value === "chat";
@@ -987,6 +1052,7 @@
     ensureSpecTokens();
     updateSpecAvailability();
     updateThinkingAvailability();
+    updateControlAvailability();
     const input = buildEffInput();
     const overrides = {};
     let result = null, error = null;
@@ -1150,6 +1216,7 @@
     if (dp > 0 && tp > 0) {
       // 外部 dp/tp 二元组:DP 回填,卡数由 DP×TP 推导
       el("f-dp").value = String(Math.trunc(dp));
+      state.dpAuto = false;   // 外部显式给 DP → 不再随设备/参考卡数自动重算
       // 带 ep → 视为手动指定;未带 ep → 恢复自动(跟随总卡数)
       if (Number(data.ep) > 0) { el("f-ep").value = String(Math.trunc(Number(data.ep))); state.epAuto = false; }
       else { state.epAuto = true; el("f-ep").value = ""; }
@@ -1157,7 +1224,10 @@
       // 只给卡数时反推 DP = 卡数×die ÷ TP;TP 用表单当前值
       const tpNow = tp > 0 ? Math.trunc(tp) : Math.trunc(Number(el("f-tp").value) || 1);
       const dpFromCards = (Math.trunc(Number(data.num_npus)) * diesNow()) / tpNow;
-      if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) el("f-dp").value = String(dpFromCards);
+      if (dpFromCards >= 1 && Number.isInteger(dpFromCards)) {
+        el("f-dp").value = String(dpFromCards);
+        state.dpAuto = false;
+      }
     }
     // 服务化日志/agent 显式给的量化格式:作为覆盖(仓库信息读不到时才生效)
     if (data.quantization && QUANT_OPTIONS.includes(String(data.quantization))) {

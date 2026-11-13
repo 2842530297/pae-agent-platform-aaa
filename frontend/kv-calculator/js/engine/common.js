@@ -40,18 +40,38 @@
     return s;
   }
 
+  /** KV 缓存精度的字节数:auto 按设备(dtypeB)解析;显式 fp8=1、bf16=2。
+   *  vLLM 的 --kv-cache-dtype 对所有模型统一生效(fp8 时 KV 元素减半),
+   *  因此这里不能只在 V4 分支用。 */
+  function kvDtypeBytes(kvCacheDtype, defaultBytes) {
+    const t = String(kvCacheDtype || "auto").toLowerCase();
+    if (t === "fp8" || t === "fp8_e4m3" || t === "fp8_e5m2") return 1;
+    if (t === "bf16" || t === "bfloat16" || t === "fp16" || t === "float16") return 2;
+    return defaultBytes;
+  }
+
   /** 单常数 per-token KV(字节),返回 { bpt, source }。
    *  per-token KV = 2(K,V) × (full_attention 层数 + MTP 层数[仅 runtime spec>0])
    *  × kv_heads × head_dim × dtype。linear/mamba 层持有固定 per-request state,
-   *  另走 block overhead 口径。 */
-  function kvBytesPerToken(profile, model, defaults, runtimeSpecTokens) {
+   *  另走 block overhead 口径。
+   *  kvCacheDtype: --kv-cache-dtype 的解析结果,对所有模型生效。 */
+  function kvBytesPerToken(profile, model, defaults, runtimeSpecTokens, kvCacheDtype) {
     if (runtimeSpecTokens === undefined) runtimeSpecTokens = 0;
     const overrides = dget(defaults, "mla_kv_bytes_per_token_overrides", null) || {};
+    const baseDtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", 2));
+    const dtypeB = kvDtypeBytes(kvCacheDtype, baseDtypeB);
     const key = normalizeModelKey(model);
     for (const alias of Object.keys(overrides)) {
       const val = overrides[alias];
       if (key.includes(alias) || key.startsWith(alias)) {
-        return { bpt: parseFloat(val), source: "mla_override:" + alias };
+        // override 表是按默认精度(16-bit)标定的常数:显式 fp8 时按比例减半,
+        // 否则会出现「选了 fp8 但 MLA 模型的 KV 一点没变」。
+        const scaled = (dtypeB === baseDtypeB) ? parseFloat(val)
+          : parseFloat(val) * (dtypeB / baseDtypeB);
+        return {
+          bpt: scaled,
+          source: "mla_override:" + alias + (dtypeB === baseDtypeB ? "" : `×${dtypeB}/${baseDtypeB}`),
+        };
       }
     }
 
@@ -61,7 +81,6 @@
     const effLayers = (baseLayers ? Math.trunc(baseLayers) : 0) + mtpLayers;
     const kvHeads = dget(profile, "num_key_value_heads", null);
     const headDim = dget(profile, "head_dim", null);
-    const dtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", 2));
     if (effLayers && kvHeads && headDim) {
       let bpt = 2 * Math.trunc(effLayers) * Math.trunc(kvHeads) * Math.trunc(headDim) * dtypeB;
       // hybrid(linear/mamba)的 page 对齐因子 TP 相关,由 evaluate_combo 内
@@ -74,6 +93,7 @@
       } else {
         src = mtpLayers ? "mha_formula_full_attn+mtp" : "mha_formula";
       }
+      if (dtypeB !== baseDtypeB) src += `×kv_cache_dtype(${dtypeB}B)`;
       return { bpt: parseFloat(bpt), source: src };
     }
 
@@ -81,5 +101,6 @@
     return { bpt: 131072.0, source: "fallback_default_128KiB" };
   }
 
-  KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
+  KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken,
+    kvDtypeBytes, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
 })(globalThis);

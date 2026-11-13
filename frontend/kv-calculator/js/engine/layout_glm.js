@@ -12,6 +12,7 @@
     const enableSparseSfaC8 = opts.enableSparseSfaC8 || false;
     const enableSparseLiC8 = opts.enableSparseLiC8 || false;
     const deviceFamily = opts.deviceFamily !== undefined ? opts.deviceFamily : null;
+    const kvCacheDtype = opts.kvCacheDtype !== undefined ? opts.kvCacheDtype : "auto";
 
     // A5 (Ascend950):sparse c8 + DSA-CP 不支持 —— 照抄 vllm-ascend platform.py 报错语义。
     if (String(deviceFamily || "").toUpperCase() === "A5" && (enableSparseSfaC8 || enableSparseLiC8)) {
@@ -45,7 +46,11 @@
     const mtpLayers = runtimeSpecTokens > 0
       ? Math.trunc(dget(profile, "mtp_num_layers", null) || 0) : 0;
 
-    const dtypeB = Math.trunc(dget(defaults, "kv_dtype_bytes_default", 2));
+    // KV 缓存精度:--kv-cache-dtype 对所有模型生效(fp8 时 KV 元素减半)。
+    const baseDtypeB = Math.trunc(dget(defaults, "kv_dtype_bytes_default", 2));
+    const dtypeB = KVC.common.kvDtypeBytes
+      ? KVC.common.kvDtypeBytes(kvCacheDtype, baseDtypeB)
+      : baseDtypeB;
     const c8KDtypeB = 1;    // int8 (A2)
     const c8ScaleDtypeB = 2; // fp16 (A2)
     const replicatedIndexerSize = 1;

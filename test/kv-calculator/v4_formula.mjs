@@ -116,6 +116,33 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(bs32.layout_pages_ok !== false, true, "block_size=32 可评估");
   eq(bs32.admission_required_blocks, 3387, "block_size=32 → 准入 3,387（515+1+11×261）");
   eq(bs32.running_held_blocks_per_request, 611, "block_size=32 → running 持有 611（547 + 64）");
+
+  // KV 缓存精度:--kv-cache-dtype 对 V4.1 也必须生效(A5 packed fp8 ↔ 未打包 bf16)
+  const dtAuto = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83, kv_cache_dtype: "auto",
+  }), {}).combinations[0];
+  const dtBf16 = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83, kv_cache_dtype: "bf16",
+  }), {}).combinations[0];
+  eq(dtAuto.bytes_per_block, 462848, "V4.1 auto/fp8 → packed 页 462,848 B");
+  eq(dtBf16.bytes_per_block, 589824, "V4.1 bf16 → 未打包页 589,824 B（SWA 页 128×512×2 主导）");
+  eq(dtBf16.num_blocks < dtAuto.num_blocks, true, "V4.1 bf16 页更大 → num_blocks 更少");
+
+  // async scheduling:对所有分支都改在飞批次深度
+  const asyncOn = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83,
+    serving: Object.assign({}, v41.defaults.serving, { async_scheduling: true }),
+  }), {}).combinations[0];
+  const asyncOff = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83,
+    serving: Object.assign({}, v41.defaults.serving, { async_scheduling: false }),
+  }), {}).combinations[0];
+  eq(asyncOn.max_concurrent_batches, 2, "V4.1 async 开 → max_concurrent_batches = 2");
+  eq(asyncOff.max_concurrent_batches, 1, "V4.1 async 关 → max_concurrent_batches = 1");
+  eq(asyncOn.in_flight_tokens, 8192, "V4.1 async 开 → in_flight_tokens = 2 × 4,096");
+  eq(asyncOff.in_flight_tokens, 4096, "V4.1 async 关 → in_flight_tokens = 1 × 4,096");
+  eq(asyncOff.admission_required_blocks < asyncOn.admission_required_blocks, true,
+    "V4.1 async 关 → 在飞窗口减半，SWA 准入 cap 变小");
 }
 
 // ---------- Flash：实测锚点 ----------
@@ -276,22 +303,32 @@ console.log("V4.1(1017) attention 分片:");
   if (!v41) {
     console.log("  [跳过] 无 V4.1 模型条目");
   } else {
-    const run = (tp, dp) => KVC.evaluate.evaluateFromConfig({
+    const run = (tp, dp, dsaCp) => KVC.evaluate.evaluateFromConfig({
       model: v41.name, quantization: "fp8", device_type: "950DT", num_npus: 8,
       input_len: 16384, output_len: 1024, chat_template: "none",
+      enable_dsa_cp: dsaCp,
       serving: { tp: tp, dp: dp, ep: 8, max_model_len: 500000,
         num_speculative_tokens: 5, block_size: 128 },
       model_config: v41.model_config, expert_dtype: "fp4",
     }, {}).combinations[0];
-    const at1 = run(1, 8);
-    const at4 = run(4, 2);
+    const at1 = run(1, 8, true);
+    const at4 = run(4, 2, true);
+    const at4NoCp = run(4, 2, false);
     const row = (c, name) => (c.weight_rows.rows || []).find((r) => r.module.indexOf(name) === 0);
     eq(row(at4, "wq_a").shard, "全量", "V4.1 wq_a 复制（fused_wqa_wkv disable_tp）");
     eq(row(at4, "wkv").shard, "全量", "V4.1 wkv 复制");
-    eq(row(at4, "wq_b").shard, "÷TP(4)", "V4.1 wq_b ÷TP4");
-    eq(row(at4, "wo_a").shard, "÷TP(4)", "V4.1 wo_a ÷TP4");
-    eq(row(at4, "wo_b").shard, "÷TP(4)", "V4.1 wo_b ÷TP4");
-    eq(row(at4, "wq_b").per_bytes, Math.round(row(at4, "wq_b").full_bytes / 4), "V4.1 wq_b 每卡 = 全量/4");
+    // DSA CP:vllm-ascend models/deepseek_v41/model.py:407
+    //   wq_b_cls = ReplicatedLinear if self.enable_dsa_cp else ColumnParallelLinear
+    // 默认 enable_dsa_cp=true → wq_b 复制（全量）
+    eq(row(at4, "wq_b").shard, "全量", "V4.1 DSA CP 开(默认) → wq_b 全量(复制)");
+    eq(row(at4, "wq_b").per_bytes, row(at4, "wq_b").full_bytes, "V4.1 CP 开 → wq_b 每卡 = 全量");
+    eq(row(at4NoCp, "wq_b").shard, "÷TP(4)", "V4.1 DSA CP 关 → wq_b ÷TP4");
+    eq(row(at4NoCp, "wq_b").per_bytes, Math.round(row(at4NoCp, "wq_b").full_bytes / 4),
+      "V4.1 CP 关 → wq_b 每卡 = 全量/4");
+    eq(at4NoCp.weight_per_npu_gb < at4.weight_per_npu_gb, true,
+      `V4.1 CP 关 → 每卡权重下降（${at4.weight_per_npu_gb} → ${at4NoCp.weight_per_npu_gb}）`);
+    eq(row(at4, "wo_a").shard, "÷TP(4)", "V4.1 wo_a 恒 ÷TP4（不受 DSA CP 影响）");
+    eq(row(at4, "wo_b").shard, "÷TP(4)", "V4.1 wo_b 恒 ÷TP4（不受 DSA CP 影响）");
     eq(at4.weight_rows.total_full_bytes, at1.weight_rows.total_full_bytes,
       "V4.1 TP 只改每卡，不改全模型合计");
     eq(at4.weight_rows.total_per_bytes < at1.weight_rows.total_per_bytes, true,

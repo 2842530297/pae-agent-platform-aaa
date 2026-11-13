@@ -68,7 +68,6 @@ load("js/format.js");
 load("js/app.js");
 load("js/views/kpi.js");
 load("js/views/kv_memory.js");
-load("js/views/deploy_config.js");
 load("js/views/structure.js");
 load("js/views/host_memory.js");
 

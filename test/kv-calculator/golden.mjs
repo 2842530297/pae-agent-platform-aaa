@@ -57,6 +57,11 @@ const SKIP_PATH_RES = [
   /a3-atlas16-qwen27b-tp8\.combinations\[\d+\]\.effective_concurrency/,
   // 2026-11: 权重分片表(JS-only 展示字段,Python fixture 无此键)。
   /\.weight_rows(\.|$)/,
+  // 2026-11: async scheduling 的可见影响(JS-only 口径,Python 引擎无这两个键)。
+  //   max_concurrent_batches = async ? pp+1 : pp
+  //   in_flight_tokens       = max_concurrent_batches × max_num_batched_tokens
+  // 由 test/kv-calculator/v4_formula.mjs 的 async 断言单独锁定。
+  /\.combinations\[\d+\]\.(max_concurrent_batches|in_flight_tokens)$/,
 ];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;

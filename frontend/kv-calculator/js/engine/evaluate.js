@@ -1,6 +1,7 @@
 /* evaluate.js — 移植自 kv-cache-analyse/scripts/kvcap/evaluate.py
-   evaluateCombo(三分支:V4 / GLM-DSA / legacy)+ evaluateFromParallelJson 编排
-   + evaluateFromConfig(preset input 直入,deploy-config.md 解析已前移至构建期)。 */
+   evaluateCombo(四分支:V4.1 / V4 / GLM-DSA / legacy)+ evaluateFromParallelJson 编排
+   + evaluateFromConfig(preset input 直入,deploy-config.md 解析已前移至构建期)。
+   (PP 分支仍保留:UI 已不提供 PP,但引擎/API 仍支持显式 pipeline_parallel_size。) */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
@@ -78,6 +79,9 @@
     const blockLayout = opts.blockLayout || null;
     const runtimeSpecTokens = opts.runtimeSpecTokens || 0;
     const asyncScheduling = opts.asyncScheduling !== undefined ? opts.asyncScheduling : null;
+    // async scheduling → 在飞批次深度(开=2,关=1)。所有分支共用。
+    const asyncDepth = (asyncScheduling === null || asyncScheduling === undefined
+      || Boolean(asyncScheduling)) ? 2 : 1;
     const pipelineParallelSize = opts.pipelineParallelSize !== undefined ? opts.pipelineParallelSize : null;
     let weightSplit = opts.weightSplit || null;
     const weightPerNpuSource = opts.weightPerNpuSource || "";
@@ -166,9 +170,10 @@
       weightPerNpu = opts.weightGb / tp;
       weightSrc = "weight_gb/TP";
     }
-    // V4 replicated-modules 校准项
+    // V4 replicated-modules 校准项(checkpoint 实读值时跳过:实读已含全部模块)
     if (!hasLogWeightAnchor && v4Layout && !(weightPerNpuSource || "").startsWith("cli_override")
-        && !(weightPerNpuSource || "").startsWith("v4_ckpt_analytic")) {
+        && !(weightPerNpuSource || "").startsWith("v4_ckpt_analytic")
+        && weightPerNpuSource !== "checkpoint_actual") {
       const v4RepMap = dget(defaults, "v4_replicated_modules_gb_by_device", null) || {};
       const devKey = String(dget(defaults, "device_hbm_key", null) || "");
       for (const alias of Object.keys(v4RepMap)) {
@@ -180,8 +185,10 @@
       }
     }
     // V4.1 结构权重（无实测锚点时使用）
-    if (!hasLogWeightAnchor && v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")) {
-      const sw = v41WeightPerRank(profile, tp, Math.trunc(dget(combo, "ep", null) || tp));
+    if (!hasLogWeightAnchor && v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")
+        && weightPerNpuSource !== "checkpoint_actual") {
+      const sw = v41WeightPerRank(profile, tp, Math.trunc(dget(combo, "ep", null) || tp),
+        { dsaCp: opts.enableDsaCp });
       if (sw) { weightPerNpu = sw[0]; weightSrc = "v41_ckpt_analytic"; weightSplit = sw[2]; }
     }
     // 量化格式 weight residual 钩子
@@ -205,7 +212,8 @@
       const wFull = parseFloat(dget(opts, "weightFullGb", null));
       // 只有"未定标"的权重口径才用目录总量缩放;v4/v41 的结构推导与日志锚点已校准,跳过
       const calibrated = /^(v4_ckpt_analytic|v41_ckpt_analytic|log_anchor)/.test(String(weightSrc || ""))
-        || String(weightPerNpuSource || "").startsWith("cli_override");
+        || String(weightPerNpuSource || "").startsWith("cli_override")
+        || weightPerNpuSource === "checkpoint_actual";
       if (Number.isFinite(wFull) && wFull > 0 && !calibrated) {
         let fullEst = 0;
         try {
@@ -215,7 +223,7 @@
               { expertDtype: opts.expertDtype, dsaCp: opts.enableDsaCp });
             fullEst = swFull ? swFull[0] : 0;
           } else if (v41Layout) {
-            const swFull = v41WeightPerRank(profile, 1, 1);
+            const swFull = v41WeightPerRank(profile, 1, 1, { dsaCp: opts.enableDsaCp });
             fullEst = swFull ? swFull[0] : 0;
           } else {
             const swFull = epAwareWeightPerNpu(profile, { tp: 1, ep: 1 });
@@ -346,9 +354,12 @@
         prefill_overlap_blocks: prefillOverlap,
         running_held_blocks_per_request: runningHeld,
         admission_required_blocks: required,
+        // async scheduling 的可见影响:在飞批次深度与在飞 token 窗口
+        max_concurrent_batches: asyncDepth,
+        in_flight_tokens: v41Layout.in_flight_tokens,
         effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
         weight_rows: v41WeightRows(profile, Math.trunc(combo.tp),
-          Math.trunc(dget(combo, "ep", null) || combo.tp)),
+          Math.trunc(dget(combo, "ep", null) || combo.tp), { dsaCp: opts.enableDsaCp }),
         v41_layout: v41Layout,
       });
     }
@@ -627,6 +638,9 @@
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: glmDsa.effective_bytes_per_token,
         kv_bytes_source: "glm_dsa_structural_layered",
+        max_concurrent_batches: asyncDepth,
+        in_flight_tokens: asyncDepth * (Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+          || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192),
         per_request_kv_gb: roundN(perReq, 6),
         max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
         block_size: blockSize,
@@ -750,6 +764,9 @@
       budget_per_npu_gb: roundN(budgetPerNpu, 4),
       available_kv_gb: roundN(availableKvDp, 4),
       kv_bytes_per_token: opts.kvBpt,
+      max_concurrent_batches: asyncDepth,
+      in_flight_tokens: asyncDepth * (Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+        || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192),
       per_request_kv_gb: roundN(perReq, 6),
       max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
       block_size: blockSize,
@@ -842,7 +859,8 @@
     const dsaCpRaw = dget(parallel, "enable_dsa_cp", null);
     const enableDsaCp = (dsaCpRaw === null || dsaCpRaw === undefined) ? true : Boolean(dsaCpRaw);
     const outputLen = Math.trunc(dget(parallel, "output_len", null) || 0);
-    const kvRes = kvBytesPerToken(profile, model, defaults, runtimeSpec);
+    // kv_cache_dtype 对所有模型生效(fp8 时 KV 元素字节减半),不只是 V4。
+    const kvRes = kvBytesPerToken(profile, model, defaults, runtimeSpec, kvCacheDtype);
     const kvBpt = kvRes.bpt, kvSource = kvRes.source;
 
     const prefixOn = enablePrefixCaching === null ? true : Boolean(enablePrefixCaching);
@@ -860,11 +878,20 @@
       || [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]).slice();
 
     const v4LaunchBs = dget(parallel, "launch_block_size", null);
+    // async scheduling 决定在飞批次深度(async depth = max_concurrent_batches):
+    // 开 = pp+1(默认一个 batch 在飞),关 = pp。它对所有分支的
+    // max_num_batched_tokens 窗口都生效(见各分支的 in_flight_tokens)。
+    const asyncOnAll = asyncScheduling === null || asyncScheduling === undefined
+      ? true : Boolean(asyncScheduling);
+    const asyncDepthAll = asyncOnAll ? 2 : 1;
     const v41Layout = isV41(profile) ? v41kvLayout(profile, defaults, v4LaunchBs, seqLen, {
       maxNumBatchedTokens: maxNumBatchedTokens,
       maxModelLen: resolvedMaxModelLen,
       runtimeSpecTokens: runtimeSpec,
       promptTokens: inputLen,
+      // KV 缓存精度:auto/fp8 → A5 packed 页;bf16 → 未打包(同 V4 口径)
+      kvCacheDtype: kvCacheDtype,
+      asyncDepth: asyncDepthAll,
     }) : null;
     const v4Layout = v41Layout ? null : v4kvLayout(profile, defaults, v4LaunchBs, seqLen, {
       maxNumBatchedTokens: maxNumBatchedTokens,
@@ -879,6 +906,7 @@
       enableSparseSfaC8: enableSparseSfaC8,
       enableSparseLiC8: enableSparseLiC8,
       deviceFamily: normalizeDeviceFamily(deviceType),
+      kvCacheDtype: kvCacheDtype,
     });
 
     const results = [];
@@ -1044,7 +1072,16 @@
       }
 
       let [epWeight, epSrc, epSplit] = epAwareWeightPerNpu(profile, combo);
-      if (v4Layout) {
+      // 权重仓库实读值(checkpoint safetensors header)优先于一切结构推导:
+      // 同一模型的不同量化仓库(如 Eco-Tech/...-w8a8)字节不同,结构推导只能给
+      // 官方 checkpoint 的值。UI 已实读时传进来,保证「KV Cache Memory 预估」的
+      // weight_per_npu 与「显存构成」用同一个数,预算链/num_blocks/并发一起跟着变。
+      const ckptWeightGb = parseFloat(dget(parallel, "checkpoint_weight_gb_per_npu", null));
+      if (Number.isFinite(ckptWeightGb) && ckptWeightGb > 0) {
+        epWeight = ckptWeightGb;
+        epSrc = "checkpoint_actual";
+      }
+      if (v4Layout && epSrc !== "checkpoint_actual") {
         const sw = v4WeightPerRankStructural(
           profile, Math.trunc(combo.tp),
           Math.trunc(dget(combo, "ep", null) || combo.tp),
@@ -1352,6 +1389,8 @@
       launch_block_size: dget(serving, "block_size", null),
       // 模型目录(visualizer)权重仓库的实测总量(GiB,全模型);引擎按自身分片比例缩放到每卡
       weight_full_gb: dget(input, "weight_full_gb", null),
+      // checkpoint 实读的每卡权重(GiB):UI 权重清单加载完后给出,直接替代结构推导
+      checkpoint_weight_gb_per_npu: dget(input, "checkpoint_weight_gb_per_npu", null),
       // DSA CP(默认开):关掉后 wq_b 从复制变成 ÷TP
       enable_dsa_cp: ("enable_dsa_cp" in input) ? input.enable_dsa_cp : null,
       profile: profile,

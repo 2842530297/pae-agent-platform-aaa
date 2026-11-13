@@ -1,7 +1,8 @@
 /* structure.js — 权重分片表(逐模块:模块/计算式/全模型 B/分片/每卡 B)。
-   V4/V4.1 用引擎 weight_rows(结构推导);其余模型从 ModelScope 读取 checkpoint 的
-   safetensors header,按模块汇总真实字节(see js/checkpoint.js),读取完成前先显示
-   引擎分片的同构模块表。Per Token Size / KV Cache Size 的逐步过程已按需求隐藏。 */
+   所有模型统一从 ModelScope 读取 checkpoint 的 safetensors header,按模块汇总真实字节
+   (see js/checkpoint.js);只有在没有仓库(自定义 config)或读取失败时才显示引擎分片的
+   同构模块表。相关约束:engram 记 host(每卡 0),实读结果经 endWeightLoad 回流到预算链,
+   保证「KV Cache Memory 预估」与「显存构成」的权重是同源值。 */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});

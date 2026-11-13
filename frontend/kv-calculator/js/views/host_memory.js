@@ -264,9 +264,13 @@
 
     // ---- KV + Index Cache:只对 visualizer 支持集合里的模型计算/展示 ----
     // 不支持(集合外)的模型彻底移除该分量的计算与展示。
-    const modelName = (KVC.app && KVC.app.state && KVC.app.state.currentModel
-      && KVC.app.state.currentModel.name) || "";
-    const kvSupported = Boolean(KVC.kvIndex && KVC.kvIndex.supports(modelName));
+    // 支持集合按「结构」判定:部分模型(如 DeepSeek-R1)的显示名不在集合里,
+    // 但 compute_name 指向同构模型(DeepSeek-V3),结构完全一致 → 用 compute_name 兜底。
+    const modelObj = (KVC.app && KVC.app.state && KVC.app.state.currentModel) || null;
+    const modelName = (modelObj && modelObj.name) || "";
+    const computeName = (modelObj && modelObj.compute_name) || "";
+    const kvSupported = Boolean(KVC.kvIndex
+      && (KVC.kvIndex.supports(modelName) || KVC.kvIndex.supports(computeName)));
     const kvDtypeNode = document.getElementById("f-kv_cache_dtype");
     const kvB = (kvDtypeNode && String(kvDtypeNode.value) === "bf16") ? 2 : 1;
     // DSA li_c8 已无 UI 开关,跟随模型参考默认(如 GLM-5.2 = int8 index)
@@ -277,7 +281,9 @@
     const kvIdx = (kvSupported && KVC.kvIndex)
       ? KVC.kvIndex.compute(cfg, {
         tokens: kvTokens, sequences: zero ? 0 : kvSeqs, tp: Math.max(1, tp),
-        kvBytesPerElem: kvB, indexBytesPerElem: idxB, modelName: modelName,
+        kvBytesPerElem: kvB, indexBytesPerElem: idxB,
+        // 用能命中支持集合的名字(R1→V3),保证分支选择与支持判定一致
+        modelName: KVC.kvIndex.supports(modelName) ? modelName : computeName,
       })
       : null;
     const kvIndex = kvIdx ? kvIdx.total / GIB : 0;
@@ -302,9 +308,10 @@
     const cann = mem.cann;
     const osReserved = mem.os;
 
-    // 权重:优先用权重分片表(实读 checkpoint)的每卡合计,保证两个面板一致
-    const ckW = (KVC.app && KVC.app.state && KVC.app.state.checkpointWeightBytes) || 0;
-    const weight = zero ? 0 : (ckW > 0 ? ckW / GIB : (num(c.weight_per_npu_gb) || 0));
+    // 权重:引擎已优先采用 checkpoint 实读值(evaluate.js 的 checkpoint_weight_gb_per_npu),
+    // 这里与「KV Cache Memory 预估」用同一个数,保证两个面板一致。
+    // 只有引擎没有该值(如加载失败)时才回退到 checkpoint 字节。
+    const weight = zero ? 0 : (num(c.weight_per_npu_gb) || 0);
     const total = weight + kvIndex + activation + hccl + graph + cann + osReserved;
     // 单并发可容纳最长 token:单请求可用满 KV 池,再受 max_model_len 限制
     const poolBlocks = num(c.num_blocks) || 0;

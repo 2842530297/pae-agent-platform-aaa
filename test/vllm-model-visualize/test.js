@@ -793,6 +793,19 @@ console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.laye
   assert.strictEqual(caches.length, 2);
   var kv = g.modules.full.nodes.filter(function (n) { return n.kind === 'cache'; });
   assert.strictEqual(kv.length, 1);
+  // 3K-512 W8A8 profiling 落点
+  sameNames(prof(g, 'full', 'qkv'), ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3']);
+  sameNames(prof(g, 'mlp', 'gu'), ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3']);
+  sameNames(prof(g, 'mlp', 'swiglu'), ['SwiGlu']);
+  sameNames(prof(g, 'full', 'fia'), ['FusedInferAttentionScore']);
+  sameNames(prof(g, 'resid', 'nin'), [
+    'aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant',
+    'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
+    'RmsNorm'
+  ]);
+  sameNames(prof(g, 'lmhead', 'lg'), ['aclnnMatmul_MatMulV3Common_MatMulV3']);
+  assert.ok(hasProf(core.profile, 'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'));
+  assert.ok(hasProf(core.profile, 'aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare'));
   console.log('通过 Qwen3.5/3.6/3.8-27B 检查（64 层，48 GDN + 16 Full，dense FFN）');
 })();
 

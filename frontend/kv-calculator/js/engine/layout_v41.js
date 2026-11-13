@@ -161,22 +161,32 @@
   }
 
   /** V4.1 页大小；block 32/64/128。state 页固定 32×1024×4。
-   *  kvCacheDtype: auto/fp8 → A5 packed(FP4/FP8 + scale 打包);bf16 → 未打包。
-   *  与 V4 的 dsv4BlockSizes 同口径:A5 上 bf16 不走 packed cache。 */
+   *  kvCacheDtype: auto/fp8 → A5 packed(FP4/FP8 + scale 打包);bf16 → 非 packed 分支。
+   *
+   *  非 packed(bf16)不是把 packed 尺寸翻倍,源码每个 make_* 有自己的 else 分支:
+   *    make_mla_cache_spec    else: dtype=bf16(2 B), head_size 保持 512, scale_dim=0
+   *    make_index_cache_spec  else: dtype=int8(1 B), scale_dim=1, scale_dtype=fp16(2 B),
+   *                                 head_size 保持 128
+   *    make_folded_index_cache_spec 无 packed 分支,恒 uint8 × 544
+   *    make_swa_cache_spec    else: dtype=kv_cache_dtype(bf16 → 2 B), head_size 保持 512
+   *  见 vllm-ascend/models/deepseek_v41/cache_config.py:42/62/85/110
+   *  与 kv_cache_interface.py:162/312 的 real_page_size_bytes。 */
   function v41Pages(blockSize, kvCacheDtype) {
     const bs = (blockSize === 32 || blockSize === 64 || blockSize === 128) ? blockSize : 128;
     const bf16 = String(kvCacheDtype || "auto").toLowerCase() === "bf16";
     if (bf16) {
-      // 未打包:main MLA 存完整 head_dim(512);indexer 存完整 128;SWA 存 512;
-      // folded 仍是 8 行 × 128。dtype 统一 bf16(2 B/elem)。
       return {
         block: bs,
-        mla2: Math.trunc(bs / 2) * 512 * 2,
-        mla1: bs * 512 * 2,
-        index2: Math.trunc(bs / 2) * 128 * 2,
-        index1: bs * 128 * 2,
-        folded: Math.trunc(bs / 8) * 8 * 128 * 2,
-        swa: bs * 512 * 2,
+        // head_size=512 × bf16(2 B), scale_dim=0 → 每 token 1,024 B
+        mla2: Math.trunc(bs / 2) * 1 * 512 * 2,
+        mla1: bs * 1 * 512 * 2,
+        // head_size=128 × int8(1 B) + scale_dim(1) × fp16(2 B) → 每 token 130 B
+        index2: Math.trunc(bs / 2) * 1 * (128 * 1 + 1 * 2),
+        index1: bs * 1 * (128 * 1 + 1 * 2),
+        // folded 恒 uint8、head_size = 8 × (64 + 4) = 544
+        folded: Math.trunc(bs / 8) * 544,
+        // SWA:dtype=bf16(2 B), head_size 保持 512
+        swa: bs * 1 * 512 * 2,
         state: 32 * 1024 * 4,
       };
     }

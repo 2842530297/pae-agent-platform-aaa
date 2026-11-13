@@ -125,7 +125,11 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
     kv_cache_memory_gb: 2.83, kv_cache_dtype: "bf16",
   }), {}).combinations[0];
   eq(dtAuto.bytes_per_block, 462848, "V4.1 auto/fp8 → packed 页 462,848 B");
-  eq(dtBf16.bytes_per_block, 589824, "V4.1 bf16 → 未打包页 589,824 B（SWA 页 128×512×2 主导）");
+  // 非 packed 分支不是 packed 翻倍:indexer 走 int8+fp16 scale(130 B/token),
+  // folded 仍 uint8。源码 cache_config.py:85/110 的 else 分支。
+  eq(dtBf16.bytes_per_block, 549632, "V4.1 bf16 → 非 packed 页 549,632 B");
+  eq(dtBf16.v41_layout.tuple_slots.map((s) => s.capacity).join(","),
+    "131072,131072,131072,156416", "V4.1 bf16 → slot3 = mla1(131,072)+idx1(16,640)+folded(8,704)");
   eq(dtBf16.num_blocks < dtAuto.num_blocks, true, "V4.1 bf16 页更大 → num_blocks 更少");
 
   // async scheduling:对所有分支都改在飞批次深度
@@ -141,6 +145,26 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(asyncOff.max_concurrent_batches, 1, "V4.1 async 关 → max_concurrent_batches = 1");
   eq(asyncOn.in_flight_tokens, 8192, "V4.1 async 开 → in_flight_tokens = 2 × 4,096");
   eq(asyncOff.in_flight_tokens, 4096, "V4.1 async 关 → in_flight_tokens = 1 × 4,096");
+
+  // runner 选择由权重精度决定:fp4/fp8/bf16(含 MX) → V2(pp+1);w8a8/w4a8 → V1(pp<=1?2:pp)
+  // 见 vllm/config/vllm.py:589-599;A5 上 V4.1 恒为 FP4/FP8 系,故恒走 V2。
+  const comboBase = {
+    contextLen: null, inputLen: 16384, outputLen: 1024,
+    defaults: KVC.common.loadMemoryDefaults(), kvBpt: 262144,
+    hitRates: [0], maxNumSeqs: 64, maxNumSeqsSource: "x", weightGb: 40,
+    profile: { num_hidden_layers: 64, num_key_value_heads: 8, head_dim: 128 },
+  };
+  const mcb = (quant, pp) => KVC.evaluate.evaluateCombo(
+    { dp: 1, tp: 1 },
+    Object.assign({}, comboBase, { quantization: quant, pipelineParallelSize: pp }),
+  ).max_concurrent_batches;
+  eq(mcb("bf16", 1), 2, "bf16 → V2: PP1 → mcb = pp+1 = 2");
+  eq(mcb("bf16", 2), 3, "bf16 → V2: PP2 → mcb = 3");
+  eq(mcb("fp8", 4), 5, "fp8 → V2: PP4 → mcb = 5");
+  eq(mcb("fp4", 2), 3, "fp4 → V2: PP2 → mcb = 3");
+  eq(mcb("w8a8", 4), 4, "w8a8 → V1: PP4 → mcb = pp = 4");
+  eq(mcb("w4a8", 2), 2, "w4a8 → V1: PP2 → mcb = pp = 2");
+  eq(mcb("w8a8", 1), 2, "w8a8 → V1: PP1 特例 mcb = 2");
   eq(asyncOff.admission_required_blocks < asyncOn.admission_required_blocks, true,
     "V4.1 async 关 → 在飞窗口减半，SWA 准入 cap 变小");
 }

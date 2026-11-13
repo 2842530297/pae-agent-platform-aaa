@@ -79,9 +79,31 @@
     const blockLayout = opts.blockLayout || null;
     const runtimeSpecTokens = opts.runtimeSpecTokens || 0;
     const asyncScheduling = opts.asyncScheduling !== undefined ? opts.asyncScheduling : null;
-    // async scheduling → 在飞批次深度(开=2,关=1)。所有分支共用。
-    const asyncDepth = (asyncScheduling === null || asyncScheduling === undefined
-      || Boolean(asyncScheduling)) ? 2 : 1;
+    // max_concurrent_batches(vllm/config/vllm.py:589-599):
+    //   async 开 → use_v2_model_runner ? pp+1 : (pp<=1 ? 2 : pp)
+    //   async 关 → pp
+    //
+    // Ascend 部署约定(用户口径,本例生效):**权重精度决定 runner** ——
+    //   fp4 / fp8 / bf16(含 mxfp4 / mxfp8 等 MX 变体) → Model Runner V2 → pp+1
+    //   其余(w8a8 / w4a8 等)                          → Model Runner V1 → pp<=1?2:pp
+    // 显式 opts.useV2ModelRunner 可覆盖(API 调用方用)。
+    // 旁证:A5 上 V4.1 强制 V2(vllm_ascend/platform.py:950-959),而其权重恒为
+    // FP4/FP8 系,与该约定一致。
+    const _qk = (KVC.profile && KVC.profile.normalizeQuantKey)
+      ? KVC.profile.normalizeQuantKey(opts.quantization || "")
+      : String(opts.quantization || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const useV2Default = opts.useV2ModelRunner !== undefined
+      ? Boolean(opts.useV2ModelRunner)
+      : /^(bf16|fp8|fp4|fp4fp8)$/.test(_qk) || /mxfp/.test(_qk);
+    const asyncOn_ = asyncScheduling === null || asyncScheduling === undefined
+      || Boolean(asyncScheduling);
+    const ppForBatches = Math.max(1, Math.trunc(
+      opts.pipelineParallelSize || 1));
+    const asyncDepth = asyncOn_
+      ? (useV2Default
+        ? ppForBatches + 1
+        : (ppForBatches <= 1 ? 2 : ppForBatches))
+      : ppForBatches;
     const pipelineParallelSize = opts.pipelineParallelSize !== undefined ? opts.pipelineParallelSize : null;
     let weightSplit = opts.weightSplit || null;
     const weightPerNpuSource = opts.weightPerNpuSource || "";
@@ -393,9 +415,8 @@
       const numBlocks = poolBpb ? Math.floor(poolBytes / poolBpb) : 0;
       const maxConc = nbpr ? Math.floor(numBlocks / nbpr) * dp : 0;
       const maxConcTyp = nbprTyp ? Math.floor(numBlocks / nbprTyp) * dp : 0;
-      const ppSize = Math.trunc(pipelineParallelSize || 1);
-      const asyncOn = asyncScheduling === null ? true : Boolean(asyncScheduling);
-      const maxConcurrentBatches = asyncOn ? ppSize + 1 : ppSize;
+      // max_concurrent_batches 统一在 evaluateCombo 顶部按源码三态算好
+      const maxConcurrentBatches = asyncDepth;
       // 并发口径以桌面推导文档(2026-10-30 v0.30.0 实测)为准:
       //   transient = Σ_g ⌈min(prompt, async_depth × mnbts) / 组 block_size⌉   （6 组，每请求）
       //   conc = 1 + ⌊(numBlocks − transient − shared) / steady(L')⌋          （+1 = 正在 prefill 的请求）
@@ -878,12 +899,21 @@
       || [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]).slice();
 
     const v4LaunchBs = dget(parallel, "launch_block_size", null);
-    // async scheduling 决定在飞批次深度(async depth = max_concurrent_batches):
-    // 开 = pp+1(默认一个 batch 在飞),关 = pp。它对所有分支的
-    // max_num_batched_tokens 窗口都生效(见各分支的 in_flight_tokens)。
+    // async scheduling 决定在飞批次深度(max_concurrent_batches),公式与
+    // evaluateCombo 顶部一致(vllm/config/vllm.py:589-599 + 权重精度决定 runner):
+    //   V2(fp4/fp8/bf16/MX 系)→ pp+1;V1(w8a8/w4a8 等)→ pp<=1?2:pp;async 关 → pp。
+    const _qkAll = (KVC.profile && KVC.profile.normalizeQuantKey)
+      ? KVC.profile.normalizeQuantKey(dget(parallel, "quantization", null) || "")
+      : String(dget(parallel, "quantization", null) || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const useV2ForBatches = opts.useV2ModelRunner !== undefined
+      ? Boolean(opts.useV2ModelRunner)
+      : /^(bf16|fp8|fp4|fp4fp8)$/.test(_qkAll) || /mxfp/.test(_qkAll);
     const asyncOnAll = asyncScheduling === null || asyncScheduling === undefined
       ? true : Boolean(asyncScheduling);
-    const asyncDepthAll = asyncOnAll ? 2 : 1;
+    const ppx = Math.max(1, Math.trunc(pipelineParallelSize || 1));
+    const asyncDepthAll = asyncOnAll
+      ? (useV2ForBatches ? ppx + 1 : (ppx <= 1 ? 2 : ppx))
+      : ppx;
     const v41Layout = isV41(profile) ? v41kvLayout(profile, defaults, v4LaunchBs, seqLen, {
       maxNumBatchedTokens: maxNumBatchedTokens,
       maxModelLen: resolvedMaxModelLen,
@@ -1024,6 +1054,7 @@
             peakActivationOverride: peakActivationOverride,
             asyncScheduling: asyncScheduling,
             pipelineParallelSize: pipelineParallelSize,
+            deviceType: deviceType,
           }));
         }
         // 聚合:binding stage = 可用 KV 最小级;并发/kvs = 各 stage 最小值
@@ -1147,6 +1178,7 @@
         peakActivationOverride: peakActivationOverride,
         asyncScheduling: asyncScheduling,
         pipelineParallelSize: pipelineParallelSize,
+        deviceType: deviceType,
       }));
     }
 

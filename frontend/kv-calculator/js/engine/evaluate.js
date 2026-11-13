@@ -270,6 +270,9 @@
       const required = Math.trunc(v41Layout.admission_required_blocks) || 0;
       const mml = Math.trunc(v41Layout.admission_length) || 0;
       const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
+      const runningHeld = Math.trunc(v41Layout.running_held_blocks_per_request) || steady;
+      const prefillChunk = Math.trunc(v41Layout.prefill_chunk_blocks_per_request) || 0;
+      const prefillOverlap = Math.trunc(v41Layout.prefill_overlap_blocks) || 0;
       const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
       // KV Cache Size 随当前 numBlocks / mml 计算(不再固定成某次实测值,参数变化要跟着变)
       const maxConcVllm = admAtMax ? numBlocks / admAtMax : 0;
@@ -291,14 +294,19 @@
             shared_prefix_blocks: 0,
             private_len: inputLen + outputLen,
             steady_blocks: steady,
+            running_held_blocks: runningHeld,
+            admission_required_blocks: required,
             raw_concurrency: kvBound,
             effective_concurrency: kvBound,
           }];
         })(),
-        formula: "v41_admission: 1+floor((N-required)/avg(steady,transient)), cap mns",
+        formula: "v41_admission: 1+floor((N-required)/running_held), cap mns",
         admission_required_blocks: required,
         steady_blocks_per_request: steady,
         transient_blocks_per_request: transient,
+        prefill_chunk_blocks_per_request: prefillChunk,
+        prefill_overlap_blocks: prefillOverlap,
+        running_held_blocks_per_request: runningHeld,
         admission_at_max_model_len: admAtMax,
       };
       return Object.assign({}, combo, {
@@ -334,6 +342,9 @@
         kv_cache_size_source: "v41_admission",
         steady_blocks_per_request: steady,
         transient_blocks_per_request: transient,
+        prefill_chunk_blocks_per_request: prefillChunk,
+        prefill_overlap_blocks: prefillOverlap,
+        running_held_blocks_per_request: runningHeld,
         admission_required_blocks: required,
         effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
         weight_rows: v41WeightRows(profile, Math.trunc(combo.tp),
@@ -705,6 +716,8 @@
           private_len: Lp,
           steady_blocks: st,
           raw_concurrency: roundN(raw, 4),
+          // 口径:命中率扫描不与 max_num_seqs 取 min(README「仅提示」),封顶只在
+          // 展示层(KPI / host_memory 的「实际最大并发」)做;golden 锁定此行为。
           effective_concurrency: st ? Math.floor(raw) : mns,
         });
       }

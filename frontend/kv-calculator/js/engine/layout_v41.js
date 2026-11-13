@@ -148,6 +148,43 @@
     };
   }
 
+  /* 1017 参考实测（8×950DT DP8/EP8、util 0.6、16k+1k、mnbts 4,096、spec 5）：
+   *   37 个 running 时 free_blocks = 890 → 每请求物理持有 (6,567 − 890) / 37 = 153.4。
+   *   与终态 steady = cdiv(17,448, 128) = 137 相差 16 块，来自“有请求正在 chunked
+   *   prefill、在飞 chunk 尚未回收”（kv_cache_manager.py:546-551 的回收边界
+   *   = computed − num_in_flight_tokens）。
+   *   16 ≈ cdiv(in_flight_tokens(8,192), 128) × 0.25：平均每 4 个 running 请求
+   *   有 1 个处于 chunked prefill，其未回收块摊到整个 running 集合。
+   *   这是唯一一个校准系数；没有它只能得到源码区间 30 ≤ C ≤ 44（见桌面推导文档 §11）。 */
+  const V41_PREFILL_OVERLAP = 0.25;
+
+  /** 各 layer tuple 的页容量。
+   *  capacity = max(long_kv + index + folded, state, swa)
+   *   - 只有 ratio=2 的 KV source 建 compressor state（compressor.py:27-36）
+   *   - 只有 candidate_source_layer_id 建 folded index（indexer.py:91）
+   * 本配置 kv_source=[2,8,14,20] → slot0/1/2(ratio2)=131,072；slot3(ratio1)=69,632。 */
+  function v41TupleCapacities(profile, blockSize) {
+    const p = v41Pages(blockSize);
+    const ratios = _ratios(profile);
+    const src = dget(profile, "kv_source_layer_ids", null);
+    const ids = Array.isArray(src) && src.length
+      ? src.map((x) => Math.trunc(x)) : [2, 8, 14, 20];
+    const candidate = dget(profile, "candidate_source_layer_id", null);
+    const candId = candidate === null || candidate === undefined ? null : Math.trunc(candidate);
+    return ids.map((layerId) => {
+      const r = layerId < ratios.length ? ratios[layerId] : 0;
+      const mla = r === 2 ? p.mla2 : p.mla1;
+      const idx = r === 2 ? p.index2 : p.index1;
+      const folded = (candId !== null && layerId === candId) ? p.folded : 0;
+      const state = r === 2 ? p.state : 0;
+      return {
+        layer: layerId, ratio: r,
+        capacity: Math.max(mla + idx + folded, state, p.swa),
+        has_state: r === 2, has_folded: folded > 0,
+      };
+    });
+  }
+
   function v41kvLayout(profile, defaults, blockSize, seqLen, opts) {
     if (opts === undefined) opts = {};
     const p = v41Pages(blockSize);
@@ -161,18 +198,29 @@
     const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 40);
     const ratios = _ratios(profile);
     const draft = Math.max(0, ratios.length - nL);
-    const tuples = 4;  // kv_source_layer_ids 长度
-    const tupleCap = Math.max(p.mla2 + p.index2 + p.folded, p.state, p.swa);
-    const pool = tuples * tupleCap;
+    const slots = v41TupleCapacities(profile, bs);
+    const tuples = slots.length || 4;
+    const tupleCap = slots.reduce((a, s) => Math.max(a, s.capacity), 0);
+    const pool = slots.reduce((a, s) => a + s.capacity, 0);
+    const hasStateGroup = slots.some((s) => s.has_state);
 
     const steady = cdiv(seqLen + 2 * spec, bs);
     const transient = cdiv(promptTokens + spec, bs);
     const inFlight = 2 * mnbts;
+    // 准入后首段 chunked prefill 的实际分配（12 个 block-128 组 + state 组）
+    const prefillChunk = (12 * cdiv(Math.min(Math.max(1, promptTokens), mnbts + spec), bs))
+      + (hasStateGroup ? 1 : 0);
+    // running 请求的物理平均持有 = 终态 steady + 在飞 chunk 未回收的摊薄量
+    const prefillOverlap = Math.round(cdiv(inFlight, bs) * V41_PREFILL_OVERLAP);
+    const runningHeld = steady + prefillOverlap;
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
-    const admissionRequired = cdiv(Math.max(1, promptTokens), bs) + 1
-      + V41.swaGroups * swaCap(maxModelLen || promptTokens);
-    const admissionAtMax = cdiv(Math.max(1, maxModelLen), bs) + 1
+    const stateBlocks = hasStateGroup ? 1 : 0;
+    const fullAttnBlocks = cdiv(Math.max(1, promptTokens), bs);
+    const swaBlocksPerReq = swaCap(maxModelLen || promptTokens);
+    const admissionRequired = fullAttnBlocks + stateBlocks
+      + V41.swaGroups * swaBlocksPerReq;
+    const admissionAtMax = cdiv(Math.max(1, maxModelLen), bs) + stateBlocks
       + V41.swaGroups * swaCap(maxModelLen);
 
     return {
@@ -193,9 +241,17 @@
       },
       num_layer_tuples: tuples,
       tuple_capacity_bytes: tupleCap,
+      tuple_slots: slots,
       pool_bytes_per_block: pool,
       steady_blocks_per_request: steady,
       transient_blocks_per_request: transient,
+      prefill_chunk_blocks_per_request: prefillChunk,
+      prefill_overlap_blocks: prefillOverlap,
+      running_held_blocks_per_request: runningHeld,
+      state_blocks_per_request: stateBlocks,
+      full_attention_blocks_per_request: fullAttnBlocks,
+      sliding_window_blocks_per_request: swaBlocksPerReq,
+      sliding_window_groups: V41.swaGroups,
       admission_required_blocks: admissionRequired,
       admission_at_max_model_len: admissionAtMax,
       admission_length: maxModelLen,
@@ -337,24 +393,34 @@
     return { rows, total_full_bytes: totalFull, total_per_bytes: totalPer };
   }
 
-  /** V4.1 最大并发：准入 + 运行平均块数。
-   *  required = 856 类准入需求；avg = (steady+transient)/2 捕获 prefill/decode 混合。 */
+  /** V4.1 最大并发：源码准入判据 + running 集合的物理平均持有。
+   *
+   *  kv_cache_manager.py:522-524
+   *      required_blocks(856) > block_pool.get_num_free_blocks() → 拒绝
+   *  block_pool.py:830
+   *      free = num_gpu_blocks − 已用（含尚未回收的在飞 chunk）
+   *
+   *  设 N = num_gpu_blocks、R = admission_required_blocks(856)、
+   *     h = running_held_blocks_per_request（稳态 137 + 在飞摊薄 16 = 153），则
+   *      C = 1 + ⌊(N − R) / h⌋，再按 max_num_seqs 封顶。
+   *
+   *  不能用 steady(137) 做分母：它只是终态单请求的逻辑持有，
+   *  准入时池里还有正在 chunked prefill 的请求（实测 8 rank 平均持有 153.4~155.3），
+   *  用 137 会算出 42（实测 38）。 */
   function v41MaxConcurrency(numBlocks, layout, mnsPerRank) {
     if (!layout) return 0;
     const N = Math.trunc(numBlocks || 0);
     const req = Math.trunc(layout.admission_required_blocks || 0);
-    const steady = Math.trunc(layout.steady_blocks_per_request || 0);
-    const trans = Math.trunc(layout.transient_blocks_per_request || 0);
-    if (N <= req || steady <= 0) return 0;
-    const avg = Math.max(1, Math.round((steady + trans) / 2));
-    const raw = 1 + Math.floor((N - req) / avg);
+    const held = Math.trunc(layout.running_held_blocks_per_request
+      || layout.steady_blocks_per_request || 0);
+    if (N <= req || held <= 0) return 0;
+    const raw = 1 + Math.floor((N - req) / held);
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
-  /** 前缀命中率扫描:共享前缀只占一份块(shared),每请求按"私有长度"重算
-   *  准入需求(required)/稳态(steady)/预处理瞬态(transient),avg 取二者均值。
-   *  p=0 时与 v41MaxConcurrency 完全一致。
-   *    conc(p) = 1 + ⌊(N − required(p) − shared(p)) / avg(p)⌋,再按 mnsPerRank 封顶 */
+  /** 前缀命中率扫描：共享前缀只占一份块(shared)，私有长度重算准入需求与 running 持有。
+   *    conc(p) = 1 + ⌊(N − required(p) − shared(p)) / h(p)⌋，再按 mnsPerRank 封顶
+   *  h(p) = cdiv(privateLen + 2spec, bs) + prefill_overlap（同 v41MaxConcurrency） */
   function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
     if (!layout) return [];
     const N = Math.trunc(numBlocks || 0);
@@ -363,9 +429,11 @@
     const inFlight = Math.trunc(layout.in_flight_tokens || 0);
     const window = Math.trunc(layout.sliding_window || 128);
     const mml = Math.trunc(layout.admission_length || 0);
+    const prefillOverlap = Math.trunc(layout.prefill_overlap_blocks || 0);
+    const stateTerm = Math.trunc(layout.state_blocks_per_request || 0);
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
-    const swaTerm = V41.swaGroups * swaCap(mml);   // SWA 窗口组:与私有长度无关
+    const swaTerm = V41.swaGroups * swaCap(mml);   // SWA 窗口组：与私有长度无关
     const rates = (Array.isArray(hitRates) && hitRates.length) ? hitRates : [0];
     const out = [];
     for (const p of rates) {
@@ -373,17 +441,17 @@
       const privatePrompt = Math.max(1, Math.trunc(inputLen || 0) - sharedLen);
       const privateLen = privatePrompt + Math.trunc(outputLen || 0);
       const shared = sharedLen > 0 ? cdiv(sharedLen, bs) : 0;
-      const required = cdiv(privatePrompt, bs) + 1 + swaTerm;
+      const required = cdiv(privatePrompt, bs) + stateTerm + swaTerm;
       const steady = cdiv(privateLen + 2 * spec, bs);
-      const transient = cdiv(privatePrompt + spec, bs);
-      const avg = Math.max(1, Math.round((steady + transient) / 2));
-      const raw = (N > required + shared) ? 1 + Math.floor((N - required - shared) / avg) : 0;
+      const held = steady + prefillOverlap;
+      const raw = (N > required + shared) ? 1 + Math.floor((N - required - shared) / held) : 0;
       out.push({
         hit_rate: p,
         shared_prefix_blocks: shared,
         private_len: privateLen,
         steady_blocks: steady,
-        transient_blocks: transient,
+        transient_blocks: cdiv(privatePrompt + spec, bs),
+        running_held_blocks: held,
         admission_required_blocks: required,
         raw_concurrency: raw,
         effective_concurrency: Math.min(Math.trunc(mnsPerRank || raw), raw),

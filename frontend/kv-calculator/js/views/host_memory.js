@@ -61,6 +61,13 @@
     else host.innerHTML += cards;
   }
 
+  /** V4.1 每 rank 能容纳的并发:1 + ⌊(N − required − shared) / running_held⌋。
+   *  与引擎 layout_v41.v41MaxConcurrency 同一式子。 */
+  function byBlocksV41(nb, required, shared, held) {
+    if (!(held > 0)) return 0;
+    return Math.max(0, 1 + Math.floor(Math.max(0, nb - required - shared) / held));
+  }
+
   /** 最大并发预估(步骤表)。zero=true 时沿用同一套结构、所有数值置 0(加载中占位)。 */
   function renderConcurrency(kv, c, zero) {
     const cc = document.getElementById("concurrency");
@@ -68,6 +75,8 @@
     const ec = dget(c, "effective_concurrency", null);
     const sw0 = ec && ec.sweep && ec.sweep.length ? ec.sweep[0] : null;
     const isV4 = Boolean(c.v4_layout);
+    // V4.1 走 full-sequence 准入：required(856) + running 集合物理平均持有(153)
+    const isV41 = Boolean(c.v41_layout);
     const dpEff = Math.max(1, Math.trunc(c.dp || 1));
     const nb = zero ? 0 : (num(c.num_blocks) || 0);
     const mns = zero ? 0
@@ -83,7 +92,10 @@
       : (sw0 && sw0.private_len != null ? Number(sw0.private_len)
         : ((num(kv.input_len) || 0) + (num(kv.output_len) || 0)));
     const byBlocks = zero ? 0 : (steady > 0
-      ? (isV4 ? 1 + Math.floor(Math.max(0, nb - trans - shared) / steady) : Math.floor(nb / steady))
+      ? (isV41
+        ? byBlocksV41(nb, num(c.admission_required_blocks) || 0, shared,
+          num(c.running_held_blocks_per_request) || steady)
+        : (isV4 ? 1 + Math.floor(Math.max(0, nb - trans - shared) / steady) : Math.floor(nb / steady)))
       : 0);
     const fnum = (id, fb) => {
       const node = document.getElementById(id);
@@ -104,7 +116,47 @@
       `available_kv_gb(${F.fmtNum(zero ? 0 : (num(c.available_kv_gb) || 0), 2)})`
       + ` ÷ bytes_per_block(${F.fmtNum(bpb / (1024 * 1024), 2)} MiB)`,
       `${numTxt(nb)} 块`));
-    if (isV4) {
+    if (isV41) {
+      const v41 = c.v41_layout || {};
+      const admReq = zero ? 0 : (num(c.admission_required_blocks) || 0);
+      const held = zero ? 0 : (num(c.running_held_blocks_per_request)
+        || num(sw0 && sw0.running_held_blocks) || steady);
+      const prefillChunk = zero ? 0 : (num(c.prefill_chunk_blocks_per_request) || 0);
+      const overlap = zero ? 0 : (num(c.prefill_overlap_blocks) || 0);
+      const stateTerm = zero ? 0 : (num(v41.state_blocks_per_request) || 0);
+      const fullAttn = zero ? 0 : (num(v41.full_attention_blocks_per_request) || steady);
+      const swaGroups = zero ? 0 : (num(v41.sliding_window_groups) || 11);
+      const swaCap = zero ? 0 : (num(v41.sliding_window_blocks_per_request) || 66);
+      const prefillNeed = zero ? 0
+        : Math.min(inputLen || 0, mnbts) + Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      rows.push(step("FullAttention 组 block数",
+        `cdiv(full_num_tokens(prompt_tokens ${numTxt(inputLen)}), block_size(${bs}))`,
+        `${numTxt(fullAttn)} 块`));
+      rows.push(step("SlidingWindow 组 block数(每组)",
+        `cdiv(min(sliding_window(${zero ? 0 : (num(v41.sliding_window) || 128)}) − 1`
+        + ` + max_in_flight_tokens(${zero ? 0 : (num(v41.in_flight_tokens) || 0)}),`
+        + ` max_model_len(${numTxt(num(kv.max_model_len) || 0)})),`
+        + ` block_size(${bs})) + 1`,
+        `${numTxt(swaCap)} 块 × ${numTxt(swaGroups)} 组`));
+      rows.push(step("准入需求 block数",
+        `FullAttention(${numTxt(fullAttn)}) + state_blocks_per_request(${numTxt(stateTerm)})`
+        + ` + ${numTxt(swaGroups)} × SlidingWindow(${numTxt(swaCap)})`,
+        `${numTxt(admReq)} 块`));
+      rows.push(step("每请求prefill分块block数",
+        `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}))`
+        + ` + lookahead(${numTxt(Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0)))}),`
+        + ` block_size(${bs})) × 12 + state_blocks_per_request(${numTxt(stateTerm)})`,
+        `${numTxt(prefillChunk)} 块`));
+      rows.push(step("每请求decode占用block数",
+        `cdiv(final_context_tokens(${numTxt(promptLen)}), block_size(${bs}))`
+        + ` + prefill_overlap_blocks(${numTxt(overlap)})`,
+        `${numTxt(held)} 块`));
+      rows.push(step("KV Cache限制最大并发",
+        `1 + ⌊(num_blocks(${numTxt(nb)}) − admission_required_blocks(${numTxt(admReq)})`
+        + ` − shared_prefix_blocks(${numTxt(shared)}))`
+        + ` ÷ running_held_blocks_per_request(${numTxt(held)})⌋`,
+        `${numTxt(byBlocksV41(nb, admReq, shared, held))} 个`));
+    } else if (isV4) {
       const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
       const inFlight = specTok > 0 ? 1 + specTok : 0;
       rows.push(step("每请求decode占用block数",
@@ -147,8 +199,11 @@
     const capExpr = dpEff > 1
       ? `min(blocks_fit_per_rank(${numTxt(byBlocks)}) × DP(${dpEff}), max_num_seqs(${mnsTxt}))`
       : `min(blocks_fit_per_rank(${numTxt(byBlocks)}), max_num_seqs(${mnsTxt}))`;
+    // GLM / legacy 分支的 sweep[0].effective_concurrency 未按 max_num_seqs 封顶(只在 KPI 封),
+    // 这里统一封一次,保证「实际最大并发」的值与计算式一致。
+    const concCapped = (conc != null && mns != null) ? Math.min(conc, mns) : conc;
     rows.push(step("实际最大并发", capExpr,
-      `${conc != null ? numTxt(conc) : "—"} 个` + (dpEff > 1 && !zero ? "（整机）" : "")));
+      `${concCapped != null ? numTxt(concCapped) : "—"} 个` + (dpEff > 1 && !zero ? "（整机）" : "")));
 
     cc.innerHTML =
       `<table class="data budget-table conc-table"><colgroup><col style="width:21%"><col style="width:57%">` +

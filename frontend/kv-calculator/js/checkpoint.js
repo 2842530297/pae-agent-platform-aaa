@@ -14,7 +14,10 @@
   const KVC = (global.KVC = global.KVC || {});
 
   const REF = "master";
-  const CONCURRENCY = 8;
+  const CONCURRENCY = 8;             // 分片起始并发
+  const CONCURRENCY_MAX = 16;        // 自适应上限(HTTP/2 可承受更多)
+  const CONCURRENCY_MIN = 4;         // 被限流(429/503/超时)时的下限
+  const INITIAL_HEADER_BYTES = 64 * 1024;  // 首包 Range:8 B 长度 + header;超长再补拉
   const REQ_TIMEOUT_MS = 30000;      // 分片 header(小请求)
   const INDEX_TIMEOUT_MS = 180000;   // index.json 可达 30 MB+(Kimi-K2.5 34 MB),慢链路要放宽
   const RETRIES = 2;                 // 失败重试次数(索引/分片)
@@ -54,21 +57,69 @@
     } finally { clearTimeout(timer); }
   }
 
-  /** 带重试的请求:网络抖动/超时不再让整张表退回粗粒度分片。 */
-  async function reqRetry(url, headers, timeoutMs, tries) {
+  /** 带重试的请求:网络抖动/超时不再让整张表退回粗粒度分片。
+   *  onThrottle:遇到 429/503/超时回调,用于调低分片并发。 */
+  async function reqRetry(url, headers, timeoutMs, tries, onThrottle) {
     let lastErr = null;
     const n = tries === undefined ? RETRIES + 1 : tries;
     for (let i = 0; i < n; i++) {
       try {
         const res = await req(url, headers, timeoutMs);
         if (res.ok || res.status === 404) return res;
+        if (res.status === 429 || res.status === 503) {
+          if (onThrottle) onThrottle();
+        }
         lastErr = new Error(`HTTP ${res.status}`);
       } catch (e) {
+        if (onThrottle) onThrottle();
         lastErr = e;
       }
       if (i < n - 1) await new Promise((r) => setTimeout(r, 400 * (i + 1)));
     }
     throw lastErr || new Error("请求失败");
+  }
+
+  /** 分片并发控制器:连续成功时逐步升到上限,被限流时减半。 */
+  function makeShardLimiter() {
+    let limit = CONCURRENCY;
+    let streak = 0;
+    return {
+      get limit() { return limit; },
+      success() {
+        if (limit >= CONCURRENCY_MAX) return;
+        streak += 1;
+        if (streak >= 8) { limit += 1; streak = 0; }
+      },
+      throttle() {
+        limit = Math.max(CONCURRENCY_MIN, Math.floor(limit / 2));
+        streak = 0;
+      },
+    };
+  }
+
+  /** 动态并发的 map:每完成一个任务按 limiter.limit 继续补位。 */
+  async function mapWithConcurrencyDynamic(items, limiter, fn) {
+    const out = new Array(items.length);
+    let cursor = 0, active = 0;
+    return new Promise((resolve, reject) => {
+      function pump() {
+        while (active < limiter.limit && cursor < items.length) {
+          const i = cursor++;
+          active += 1;
+          Promise.resolve().then(() => fn(items[i], i)).then((res) => {
+            active -= 1;
+            out[i] = res;
+            limiter.success();
+            pump();
+          }, (err) => {
+            active -= 1;
+            reject(err);
+          });
+        }
+        if (active === 0 && cursor >= items.length) resolve(out);
+      }
+      pump();
+    });
   }
 
   async function mapWithConcurrency(items, limit, fn) {
@@ -127,19 +178,34 @@
   }
 
   // ---------- header 解析 ----------
-  async function fetchShardTensors(owner, repo, file) {
+  async function fetchShardTensors(owner, repo, file, onThrottle) {
     const url = resolveUrl(owner, repo, file);
-    let res = await reqRetry(url, { Range: "bytes=0-7" });
+    // 一次 Range 预取 64 KiB:前 8 B 是 header 长度,其余是 header JSON。
+    // 绝大多数分片的 header < 64 KiB,可省掉第二次 Range;超长时才补拉剩余部分。
+    let res = await reqRetry(url, { Range: `bytes=0-${INITIAL_HEADER_BYTES - 1}` },
+      REQ_TIMEOUT_MS, RETRIES + 1, onThrottle);
     if (!res.ok) throw new Error(`header 长度读取失败: HTTP ${res.status}`);
-    const head = await res.arrayBuffer();
-    if (head.byteLength < 8) throw new Error("safetensors header 长度字段不足 8 字节");
-    const len = readULong(head);
+    const first = await res.arrayBuffer();
+    if (first.byteLength < 8) throw new Error("safetensors header 长度字段不足 8 字节");
+    const len = readULong(first);
     if (!(len > 0 && len < 64 * 1024 * 1024)) throw new Error(`safetensors header 长度异常: ${len}`);
-    res = await reqRetry(url, { Range: `bytes=8-${8 + len - 1}` });
-    if (!res.ok) throw new Error(`header 读取失败: HTTP ${res.status}`);
-    const body = await res.arrayBuffer();
-    if (body.byteLength < len) throw new Error("safetensors header 被截断");
-    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(body, 0, len)));
+    const total = 8 + len;
+    let header;
+    if (first.byteLength >= total) {
+      header = new Uint8Array(first, 8, len);
+    } else {
+      // header 超过首包(64 KiB):从首包末尾继续补拉
+      const restRes = await reqRetry(url, { Range: `bytes=${first.byteLength}-${total - 1}` },
+        REQ_TIMEOUT_MS, RETRIES + 1, onThrottle);
+      if (!restRes.ok) throw new Error(`header 读取失败: HTTP ${restRes.status}`);
+      const rest = new Uint8Array(await restRes.arrayBuffer());
+      const copied = first.byteLength - 8;
+      if (copied + rest.length < len) throw new Error("safetensors header 被截断");
+      header = new Uint8Array(len);
+      header.set(new Uint8Array(first, 8, copied), 0);
+      header.set(rest.subarray(0, len - copied), copied);
+    }
+    const json = JSON.parse(new TextDecoder().decode(header));
     const out = [];
     for (const name of Object.keys(json)) {
       if (name === "__metadata__") continue;
@@ -160,13 +226,17 @@
   }
 
   async function fetchTensors(owner, repo, onProgress) {
-    const manifest = await fetchManifest(owner, repo);
-    const optional = await fetchOptionalShards(owner, repo);
+    // index.json 与 optional 权重探测互不依赖,并行发出省 RTT
+    const [manifest, optional] = await Promise.all([
+      fetchManifest(owner, repo),
+      fetchOptionalShards(owner, repo),
+    ]);
     const shards = manifest.shards.concat(optional.filter((f) => manifest.shards.indexOf(f) < 0));
     let done = 0;
     emitProgress(owner, repo, { done: 0, total: shards.length });
-    const lists = await mapWithConcurrency(shards, CONCURRENCY, async (shard) => {
-      const tensors = await fetchShardTensors(owner, repo, shard);
+    const limiter = makeShardLimiter();
+    const lists = await mapWithConcurrencyDynamic(shards, limiter, async (shard) => {
+      const tensors = await fetchShardTensors(owner, repo, shard, () => limiter.throttle());
       done += 1;
       emitProgress(owner, repo, { done: done, total: shards.length });
       if (manifest.weightMap && manifest.shards.indexOf(shard) >= 0) {

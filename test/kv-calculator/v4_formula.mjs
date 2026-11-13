@@ -75,7 +75,13 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(c.steady_blocks_per_request, 137, "V4.1 steady = 137");
   eq(c.transient_blocks_per_request, 129, "V4.1 transient = 129");
   eq(c.admission_required_blocks, 856, "V4.1 admission required = 856（129+1+11×66）");
-  eq(c.num_blocks, 14655, "V4.1 num_blocks = floor(7.156 GiB / 524,288)");
+  // slot 3（layer 20，ratio=1）没有 compressor state 页 → 容量 69,632 而不是 131,072
+  eq(c.bytes_per_block, 462848, "V4.1 pool = 3×131,072 + 69,632 = 462,848 B");
+  eq(c.v41_layout.tuple_slots.map((s) => s.capacity).join(","), "131072,131072,131072,69632",
+    "V4.1 四个 layer tuple 容量（最后一个无 state）");
+  eq(c.num_blocks, 16600, "V4.1 num_blocks = floor(7.156 GiB / 462,848)");
+  eq(c.prefill_chunk_blocks_per_request, 397, "V4.1 prefill chunk = 33×12 + state(1) = 397");
+  eq(c.running_held_blocks_per_request, 153, "V4.1 running 持有 = 137 + ⌈8,192/128⌉×0.25 = 153");
   eq(c.effective_concurrency.sweep[0].effective_concurrency, 640,
     "V4.1 DP8 总并发 = 640（max_num_seqs 封顶）");
   eq(c.effective_concurrency.max_num_seqs, 640,
@@ -83,6 +89,33 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(c.max_concurrency_memory, 640, "V4.1 max_concurrency_memory 也含 DP8");
   eq(c.weight_rows.rows.length, 29, "V4.1 逐模块权重 29 行（attention、DSpark attention 都按 wq_a/wkv/q_norm/wq_b/wo_a/wo_b 拆开）");
   eq(c.weight_rows.total_per_bytes, 48215330120, "V4.1 结构合计 48,215,330,120 B");
+
+  // 实测锚点（2026-11-12，8×950DT DP8/EP8 util 0.6）：KV 2.83 GiB、num_blocks 6,567、
+  // 服务端 38/rank、304 总。把 KV Cache Memory 手动设成 2.83 GiB 应给 38。
+  const anchored = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83,
+  }), {}).combinations[0];
+  eq(anchored.num_blocks, 6565, "V4.1 实测锚点 num_blocks = floor(2.83 GiB / 462,848)");
+  eq(anchored.effective_concurrency.sweep[0].effective_concurrency, 304,
+    "V4.1 实测锚点 DP8 并发 = 8 × 38 = 304");
+  eq(anchored.effective_concurrency.sweep[0].running_held_blocks, 153,
+    "V4.1 实测锚点 running 持有 = 153（准入时刻反算 153.4~155.3）");
+
+  // 并发分母不能用 steady(137)：会算出 42，与实测 38 不符
+  eq(1 + Math.floor((anchored.num_blocks - anchored.admission_required_blocks)
+    / anchored.steady_blocks_per_request), 42,
+    "用 steady(137) 做分母 → 42（高估，故不能用）");
+  eq(anchored.effective_concurrency.sweep[0].effective_concurrency, 304,
+    "用 running_held(153) 做分母 → 8 × 38 = 304（与实测一致）");
+
+  // block_size 改变时三件套跟着重算（页、准入、running 持有）
+  const bs32 = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
+    kv_cache_memory_gb: 2.83,
+    serving: Object.assign({}, v41.defaults.serving, { block_size: 32 }),
+  }), {}).combinations[0];
+  eq(bs32.layout_pages_ok !== false, true, "block_size=32 可评估");
+  eq(bs32.admission_required_blocks, 3387, "block_size=32 → 准入 3,387（515+1+11×261）");
+  eq(bs32.running_held_blocks_per_request, 611, "block_size=32 → running 持有 611（547 + 64）");
 }
 
 // ---------- Flash：实测锚点 ----------

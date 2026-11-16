@@ -521,6 +521,7 @@
 
   KVC.checkpoint = {
     moduleRowsFor: moduleRowsFor,
+    // dtype → 字节数(CHECKPOINT 的 E8M0/F4 表;测试与外部核对用)
     dtypeBytes: (d) => DTYPE_BYTES[String(d || "").toUpperCase()] || 0,
     rowsFromTensors: rowsFromTensors,
     rowsFromCache: rowsFromCache,

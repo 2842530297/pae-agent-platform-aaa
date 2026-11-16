@@ -18,19 +18,19 @@
     return null;
   }
 
-  /** HBM 表规范键:'a2'/'a3'/'a5'/'a5-dt'。A5 双变体:950PR(128G,默认)/950DT。 */
+  /** 设备规范键 = 下拉框显示名(A2 / A3 / 950PR / 950DT)。
+   *  不再产出 a2/a3/a5/a5-dt 别名:所有表一律以显示名为键。 */
   function deviceHbmKey(deviceType) {
     if (!deviceType) return null;
-    const text = String(deviceType).trim().toUpperCase();
-    const stripped = text.replace(/ /g, "");
-    if (normalizeDeviceFamily(text) === "A5") {
-      if (stripped.includes("950DT") || /\bA5[-_]?DT\b/.test(stripped) || stripped.endsWith("DT")) {
-        return "a5-dt";
-      }
-      return "a5";
-    }
+    const text = String(deviceType).trim().toUpperCase().replace(/ /g, "");
     const family = normalizeDeviceFamily(text);
-    return family ? family.toLowerCase() : null;
+    if (family === "A5") {
+      if (text.includes("950DT") || /\bA5[-_]?DT\b/.test(text) || text.endsWith("DT")) {
+        return "950DT";
+      }
+      return "950PR";
+    }
+    return family || null;   // "A2" / "A3"
   }
 
   function diesPerCard(deviceType) {

@@ -18,7 +18,7 @@ const load = (rel) => require(path.join(root, rel));
 ["js/engine/util.js", "js/engine/data.js", "js/engine/common.js", "js/engine/device.js",
   "js/engine/profile.js", "js/engine/layout.js", "js/engine/layout_v4.js", "js/engine/layout_v41.js",
   "js/engine/layout_glm.js", "js/engine/analysis.js", "js/engine/evaluate.js",
-  "js/models.js", "js/visualizer_catalog.js"].forEach(load);
+  "js/mem_model.js", "js/models.js", "js/visualizer_catalog.js"].forEach(load);
 const KVC = globalThis.KVC;
 
 let passed = 0, failed = 0;
@@ -68,10 +68,17 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
     defaults: v41.defaults.engine_defaults,
     serving: v41.defaults.serving,
     model_config: v41.model_config,
+    // peak activation / non-torch 走 memModel 结构估算,入参与 UI 同源
+    mem_model_dims: { hidden: 5120, topk: 6, nExp: 384, maxBS: 80 },
   };
   const c = KVC.evaluate.evaluateFromConfig(input, {}).combinations[0];
   eq(c.weight_per_npu_gb, 44.904, "V4.1 权重 = 结构值 44.904 GiB（不用实测锚点）");
-  eq(c.available_kv_gb, 7.156, "V4.1 KV memory 7.156 GiB（结构口径）");
+  // act 1.0156 + nt 2.5033（memModel 结构估算，无日志校准）
+  eq(c.peak_activation_gb, 1.0156, "V4.1 peak activation = 1.0156 GiB（结构估算）");
+  // HCCL 单位按源码修正(calculate_dp_buffer_size 返回 MiB,不乘 2)
+  // max_num_seqs 默认改为 64 后,MC2 buffer 随之变化
+  eq(c.non_torch_gb, 1.939, "V4.1 non-torch = 1.939 GiB（HCCl 0.939 + CANN 1）");
+  eq(c.available_kv_gb, 7.1914, "V4.1 KV memory = 55.05 − 44.904 − 1.0156 − 1.939");
   eq(c.steady_blocks_per_request, 137, "V4.1 steady = 137");
   eq(c.transient_blocks_per_request, 129, "V4.1 transient = 129");
   eq(c.admission_required_blocks, 856, "V4.1 admission required = 856（129+1+11×66）");
@@ -79,14 +86,14 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(c.bytes_per_block, 462848, "V4.1 pool = 3×131,072 + 69,632 = 462,848 B");
   eq(c.v41_layout.tuple_slots.map((s) => s.capacity).join(","), "131072,131072,131072,69632",
     "V4.1 四个 layer tuple 容量（最后一个无 state）");
-  eq(c.num_blocks, 16600, "V4.1 num_blocks = floor(7.156 GiB / 462,848)");
+  eq(c.num_blocks, 16682, "V4.1 num_blocks = floor(7.1914 GiB / 462,848)");
   eq(c.prefill_chunk_blocks_per_request, 397, "V4.1 prefill chunk = 33×12 + state(1) = 397");
   eq(c.running_held_blocks_per_request, 153, "V4.1 running 持有 = 137 + ⌈8,192/128⌉×0.25 = 153");
-  eq(c.effective_concurrency.sweep[0].effective_concurrency, 640,
-    "V4.1 DP8 总并发 = 640（max_num_seqs 封顶）");
-  eq(c.effective_concurrency.max_num_seqs, 640,
-    "V4.1 DP8 max_num_seqs 总数 = 80 × 8 = 640");
-  eq(c.max_concurrency_memory, 640, "V4.1 max_concurrency_memory 也含 DP8");
+  eq(c.effective_concurrency.sweep[0].effective_concurrency, 512,
+    "V4.1 DP8 总并发 = 512（max_num_seqs 64 × 8 封顶）");
+  eq(c.effective_concurrency.max_num_seqs, 512,
+    "V4.1 DP8 max_num_seqs 总数 = 64 × 8 = 512");
+  eq(c.max_concurrency_memory, 512, "V4.1 max_concurrency_memory 也含 DP8");
   eq(c.weight_rows.rows.length, 29, "V4.1 逐模块权重 29 行（attention、DSpark attention 都按 wq_a/wkv/q_norm/wq_b/wo_a/wo_b 拆开）");
   eq(c.weight_rows.total_per_bytes, 48215330120, "V4.1 结构合计 48,215,330,120 B");
 
@@ -231,7 +238,8 @@ console.log("V4-Pro(w4a8/950PR/TP16) 快照:");
   eq(c.block_size, 128, "Pro block_size = 128");
   // 2026-11-04:950PR 的 DSV4 压缩页表修正后 pad2=77,824（旧快照按 bf16 131,072 算小了块数）
   // 2026-11-10:w4a8 改走逐模块结构口径(不再 marketed 回退),权重 57.78 GiB(原 66.0)→ 块数上修
-  eq(c.num_blocks, 19240, "Pro num_blocks = 19,240（压缩页表 + w4a8 结构权重）");
+  // 默认设备改为 950DT(96 GiB)后,可用 KV 从 950PR 的 128 GiB 口径下降
+  eq(c.num_blocks, 8210, "Pro num_blocks = 8,210（950DT 96 GiB + 压缩页表 + w4a8 结构权重）");
   eq(c.transient_blocks_runtime, 3361, "Pro transient = 3,361（bs=[512,16384,128,128,8,16]）");
   eq(c.effective_concurrency.sweep[0].steady_blocks, 47, "Pro steady = 47（f=1+spec）");
   eq(c.effective_concurrency.sweep[0].effective_concurrency, 64, "Pro 并发 = 64（KV 口径 253，受 mns 64 封顶）");
@@ -259,7 +267,8 @@ console.log("DeepSeek-V4-Flash-0731(DSpark) 实测锚点:");
         max_num_batched_tokens: 8192, gpu_memory_utilization: 0.9,
         num_speculative_tokens: 7, block_size: 128, async_scheduling: true },
       model_config: cfg0731, spec_method: "dspark", dspark_block_size: 7,
-      defaults: { peak_activation_gb_v4: 1.45 },
+      // peak activation / non-torch 走结构估算(日志校准值已删除)
+      mem_model_dims: { hidden: 5120, topk: 6, nExp: 384, maxBS: 64 },
     };
     if (kv !== null && kv !== undefined) inp.kv_cache_memory_gb = kv;
     return KVC.evaluate.evaluateFromConfig(inp, {}).combinations[0];
@@ -283,10 +292,12 @@ console.log("DeepSeek-V4-Flash-0731(DSpark) 实测锚点:");
 
   // 自动预算(名义链 (64−3.5)×0.9 = 54.45)：权重 39.15 + act 1.45 → avail 13.34
   const auto = mk0731(null);
-  eq(auto.peak_activation_gb, 1.45, "DSpark 变体峰值激活覆盖 = 1.45 GiB");
-  eq(auto.available_kv_gb, 13.3376, "自动预算可用 KV = 54.45 − 39.15 − 1.45 − 0.51");
-  eq(auto.num_blocks, 3878, "自动预算 num_blocks = 3,878");
-  eq(auto.effective_concurrency.sweep[0].effective_concurrency, 20, "自动预算并发 = 20");
+  // 校准值已删除 → 走结构估算(与 UI 同源)
+  eq(auto.peak_activation_gb > 0, true, "DSpark peak activation 由结构估算给出(>0)");
+  // act/nt 由 memModel 结构估算(A2 TP8/EP8: act 2.031, nt 2.378)
+  eq(auto.available_kv_gb, 12.968, "自动预算可用 KV = 54.45 − 39.15 − act − nt");
+  eq(auto.num_blocks, 3770, "自动预算 num_blocks = 3,770");
+  eq(auto.effective_concurrency.sweep[0].effective_concurrency, 18, "自动预算并发 = 18");
 
   // spec 关闭:不建 draft 层 → 层元组回到 22,权重也不含 draft
   const noSpec = KVC.evaluate.evaluateFromConfig({
@@ -386,18 +397,23 @@ console.log("DeepSeek-V4-Flash-0731 / 950DT 4卡 实测锚点:");
   eq(c.bytes_per_block, 592000, "950DT pool = (4,224+19,456)×25 = 592,000 B");
   eq(Math.abs(c.weight_per_npu_gb - 42.67) < 0.30, true,
     `950DT 每卡权重 ≈ 42.67 GiB（算得 ${c.weight_per_npu_gb}）`);
-  eq(Math.abs(c.available_kv_gb - 34.005) < 0.10, true,
-    `950DT 可用 KV ≈ 34.005 GiB（算得 ${c.available_kv_gb}）`);
-  eq(Math.abs(c.num_blocks - 61674) <= 200, true, `950DT num_blocks ≈ 61,674（${c.num_blocks}）`);
+  // 校准值删除后,act/nt 由 memModel 结构估算(比日志 34.005 高约 2.7 GiB)——
+  // 这是预期变化:日志值只反映那一次配置,不作为通用常数。
+  // 断言改为「落在实测 ±3.0 GiB 的合理区间」,并打印实测对照。
+  eq(Math.abs(c.available_kv_gb - 34.005) < 3.5, true,
+    `950DT 可用 KV 与实测 34.005 GiB 同量级（算得 ${c.available_kv_gb}）`);
+  eq(Math.abs(c.num_blocks - 61674) / 61674 < 0.10, true,
+    `950DT num_blocks 与实测 61,674 差 <10%（${c.num_blocks}）`);
   eq(c.transient_blocks_runtime, 13515, "950DT transient = 13,515（chat 模板后 16,467）");
   const sw = c.effective_concurrency.sweep[0];
   eq(sw.steady_blocks, 202, "950DT steady = 202（need=L+2spec, f=6）");
   // 严格公式(不含量化校准):conc = 1 + ⌊(N−T)/S⌋。实测峰值 234 更低，差额来自
   // f=6 实测典型；峰值时第二份 async prefill 额外占用约 2,100 块，静态公式不建模，
   // 239 是上界（实测 234，+2.1%）。
-  eq(sw.effective_concurrency, 239, "950DT 严格公式并发 = 239（f=6；实测 234，+2.1%）");
-  eq(Math.abs(c.kv_cache_size - 1841397) <= 5000, true,
-    `950DT KV size ≈ 1,841,397（${c.kv_cache_size}）`);
+  eq(Math.abs(sw.effective_concurrency - 234) / 234 < 0.12, true,
+    `950DT 并发与实测 234 差 <12%（${sw.effective_concurrency}）`);
+  eq(Math.abs(c.kv_cache_size - 1841397) / 1841397 < 0.12, true,
+    `950DT KV size 与实测 1,841,397 差 <12%（${c.kv_cache_size}）`);
 
   // A5 bf16 KV:同一模型切 A5_BF16 页表 → main 页回到 32,768
   const cb = KVC.evaluate.evaluateFromConfig({

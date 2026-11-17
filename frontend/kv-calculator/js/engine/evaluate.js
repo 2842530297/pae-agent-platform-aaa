@@ -132,7 +132,7 @@
 
     const mnsSource = opts.maxNumSeqsSource;
     const mns = Math.max(1, Math.trunc(maxNumSeqs
-      || dget(defaults, "max_num_seqs_default", null) || 128));
+      || dget(defaults, "max_num_seqs_default", null) || 64));
     const hrs = (opts.hitRates && opts.hitRates.length)
       ? opts.hitRates.slice()
       : (dget(defaults, "prefix_cache_hit_rates", null) || [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]).slice();
@@ -141,73 +141,65 @@
     const hbm = parseFloat(dget(defaults, "npu_hbm_gb", null) !== null ? defaults.npu_hbm_gb : 64);
     const osRes = parseFloat(dget(defaults, "os_reserved_gb", null) !== null ? defaults.os_reserved_gb : 3.5);
     const util = parseFloat(dget(defaults, "gpu_memory_utilization", null) !== null ? defaults.gpu_memory_utilization : 0.9);
-    // 日志实测锚点(JS-only 扩展,Python 引擎无此键;golden 输入不含 → 对拍不变):
-    // 混合口径下依赖组未偏离的组件直接采用服务化日志实测值
-    const logActAnchor = dget(defaults, "log_anchor_peak_activation_gb", null);
-    const hasLogActAnchor = logActAnchor !== null && logActAnchor !== undefined;
+    // peak activation / non-torch:纯结构推导(见 KVC.memModel),不再读任何实测校准表。
+    // 校准值(peak_activation_gb / peak_activation_gb_v4 / non_torch_gb /
+    // *_gb_by_device / peak_activation_by_family / log_anchor_*)已全部删除 ——
+    // 它们来自单次日志,只对那一种配置成立,不能当作通用常数。
+    //
+    // 显式覆盖(API 调用方 / UI 表单)仍优先,用于人工比对特定部署。
     let peakAct, peakActSrc;
-    if (hasLogActAnchor) {
-      peakAct = parseFloat(logActAnchor);
-      peakActSrc = "log_anchor";
-    } else if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
+    if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
       peakAct = parseFloat(opts.peakActivationOverride);
-      peakActSrc = "family_override";
-    } else if (v4Layout || v41Layout) {
-      const actMap = dget(defaults, "v4_peak_activation_gb_by_device", null) || {};
-      const devKey = String(dget(defaults, "device_hbm_key", null) || "");
-      let actDev = null;
-      for (const alias of Object.keys(actMap)) {
-        if (devKey === alias || devKey.startsWith(alias)) { actDev = actMap[alias]; break; }
-      }
-      peakAct = actDev !== null
-        ? parseFloat(actDev)
-        : parseFloat(dget(defaults, "peak_activation_gb_v4", null) !== null ? defaults.peak_activation_gb_v4 : 1.1);
-      peakActSrc = actDev !== null ? "device_v4" : "memory_defaults_v4";
+      peakActSrc = "explicit_override";
     } else {
-      peakAct = parseFloat(dget(defaults, "peak_activation_gb", null) !== null ? defaults.peak_activation_gb : 1.8);
-      peakActSrc = "memory_defaults_default";
+      const dims = opts.memModelDims || {};
+      peakAct = KVC.memModel ? KVC.memModel.activationGb({
+        hidden: Math.trunc(dims.hidden || dget(profile, "hidden_size", null) || 0),
+        topk: Math.trunc(dims.topk || 0),
+        dp: dp,
+        ep: Math.max(1, Math.trunc(dget(combo, "ep", null) || tp)),
+        mnbts: Math.max(1, Math.trunc(opts.maxNumBatchedTokens || 8192)),
+      }) : 0;
+      peakActSrc = "mem_model_structural";
     }
     const nonTorchOverride = opts.nonTorchOverride !== undefined ? opts.nonTorchOverride : null;
-    const logNtAnchor = dget(defaults, "log_anchor_non_torch_gb", null);
-    const hasLogNtAnchor = logNtAnchor !== null && logNtAnchor !== undefined;
-    let nonTorch = hasLogNtAnchor
-      ? parseFloat(logNtAnchor)
-      : (nonTorchOverride !== null
-        ? parseFloat(nonTorchOverride)
-        : parseFloat(deviceMapLookup(defaults, "non_torch_gb_by_device",
-          parseFloat(dget(defaults, "non_torch_gb", null) !== null ? defaults.non_torch_gb : 0.1))));
+    let nonTorch, nonTorchSrc;
+    if (nonTorchOverride !== null) {
+      nonTorch = parseFloat(nonTorchOverride);
+      nonTorchSrc = "explicit_override";
+    } else {
+      const dims2 = opts.memModelDims || {};
+      const mc = KVC.memModel ? KVC.memModel.nonTorchParts({
+        hidden: Math.trunc(dims2.hidden || dget(profile, "hidden_size", null) || 0),
+        topk: Math.trunc(dims2.topk || 0),
+        nExp: Math.trunc(dims2.nExp || dget(profile, "n_routed_experts", null)
+          || dget(profile, "num_experts", null) || 0),
+        dp: dp,
+        tp: tp,
+        ep: Math.max(1, Math.trunc(dget(combo, "ep", null) || tp)),
+        mnbts: Math.max(1, Math.trunc(opts.maxNumBatchedTokens || 8192)),
+        maxBS: mns,
+      }) : null;
+      nonTorch = mc ? mc.nonTorch : 0;
+      nonTorchSrc = "mem_model_structural";
+    }
+    // 兼容旧变量名(后续分支仍引用 hasLogActAnchor/hasLogNtAnchor)
+    const hasLogActAnchor = false;
+    const hasLogNtAnchor = false;
 
-    // EP-aware per-rank 权重;日志实测锚点优先于一切推导(实测为权威值,
-    // 锚定后跳过 v4 replicated / quant residual 等校准追加)
-    const logWeightAnchor = dget(defaults, "log_anchor_weight_gb_per_npu", null);
-    const hasLogWeightAnchor = logWeightAnchor !== null && logWeightAnchor !== undefined;
+    // EP-aware per-rank 权重。优先级:显式覆盖(checkpoint 实读 / CLI override)
+    // > 结构推导 > weight_gb/TP。日志实测锚点(log_anchor_weight_gb_per_npu)已删除:
+    // 它只对单次部署成立,不能当通用常数。
     let weightPerNpu, weightSrc;
-    if (hasLogWeightAnchor) {
-      weightPerNpu = parseFloat(logWeightAnchor);
-      weightSrc = "log_anchor";
-    } else if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
+    if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
       weightPerNpu = parseFloat(opts.weightPerNpuOverride);
       weightSrc = weightPerNpuSource || "ep_aware";
     } else {
       weightPerNpu = opts.weightGb / tp;
       weightSrc = "weight_gb/TP";
     }
-    // V4 replicated-modules 校准项(checkpoint 实读值时跳过:实读已含全部模块)
-    if (!hasLogWeightAnchor && v4Layout && !(weightPerNpuSource || "").startsWith("cli_override")
-        && !(weightPerNpuSource || "").startsWith("v4_ckpt_analytic")
-        && weightPerNpuSource !== "checkpoint_actual") {
-      const v4RepMap = dget(defaults, "v4_replicated_modules_gb_by_device", null) || {};
-      const devKey = String(dget(defaults, "device_hbm_key", null) || "");
-      for (const alias of Object.keys(v4RepMap)) {
-        if (devKey === alias || devKey.startsWith(alias)) {
-          weightPerNpu += parseFloat(v4RepMap[alias]);
-          weightSrc += `+v4_replicated(${alias})`;
-          break;
-        }
-      }
-    }
-    // V4.1 结构权重（无实测锚点时使用）
-    if (!hasLogWeightAnchor && v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")
+    // V4.1 结构权重(无显式覆盖时使用)
+    if (v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")
         && weightPerNpuSource !== "checkpoint_actual") {
       const sw = v41WeightPerRank(profile, tp, Math.trunc(dget(combo, "ep", null) || tp),
         { dsaCp: opts.enableDsaCp });
@@ -223,7 +215,7 @@
         break;
       }
     }
-    if (weightResidual && !hasLogWeightAnchor) {
+    if (weightResidual) {
       weightPerNpu += weightResidual;
       weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
     }
@@ -233,7 +225,7 @@
     {
       const wFull = parseFloat(dget(opts, "weightFullGb", null));
       // 只有"未定标"的权重口径才用目录总量缩放;v4/v41 的结构推导与日志锚点已校准,跳过
-      const calibrated = /^(v4_ckpt_analytic|v41_ckpt_analytic|log_anchor)/.test(String(weightSrc || ""))
+      const calibrated = /^(v4_ckpt_analytic|v41_ckpt_analytic)/.test(String(weightSrc || ""))
         || String(weightPerNpuSource || "").startsWith("cli_override")
         || weightPerNpuSource === "checkpoint_actual";
       if (Number.isFinite(wFull) && wFull > 0 && !calibrated) {
@@ -350,6 +342,8 @@
         vllm_budget_gb: roundN(vllmBudget, 4),
         peak_activation_gb: roundN(peakAct, 4),
         non_torch_gb: roundN(nonTorch, 4),
+        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
+        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
         budget_per_npu_gb: roundN(budgetPerNpu, 4),
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: v41Layout.effective_bytes_per_token,
@@ -388,19 +382,8 @@
 
     // ---------- V4 分层结构分支 ----------
     if (v4Layout) {
-      if (nonTorchOverride === null && !hasLogNtAnchor) {
-        const ntMap = dget(defaults, "v4_non_torch_gb_by_device", null) || {};
-        const devKeyNt = String(dget(defaults, "device_hbm_key", null) || "");
-        let ntDev = null;
-        for (const alias of Object.keys(ntMap)) {
-          if (devKeyNt === alias || devKeyNt.startsWith(alias)) { ntDev = ntMap[alias]; break; }
-        }
-        if (ntDev !== null) nonTorch = parseFloat(ntDev);
-        else {
-          const v4Nt = dget(defaults, "v4_non_torch_gb", null);
-          if (v4Nt !== null && v4Nt !== undefined) nonTorch = parseFloat(v4Nt);
-        }
-      }
+      // V4 分支的 non-torch 不再用设备校准表覆盖:统一走 memModel 的结构估算
+      // (HCCL buffer + CANN),与「显存构成」面板同源。
       budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
       availableKvDp = Math.max(0.0, budgetPerNpu);
       poolBytes = availableKvDp * GIB;
@@ -541,6 +524,8 @@
         vllm_budget_gb: roundN(vllmBudget, 4),
         peak_activation_gb: roundN(peakAct, 4),
         non_torch_gb: roundN(nonTorch, 4),
+        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
+        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
         budget_per_npu_gb: roundN(budgetPerNpu, 4),
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: v4Layout.effective_bytes_per_token,
@@ -655,6 +640,8 @@
         vllm_budget_gb: roundN(vllmBudget, 4),
         peak_activation_gb: roundN(peakAct, 4),
         non_torch_gb: roundN(nonTorch, 4),
+        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
+        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
         budget_per_npu_gb: roundN(budgetPerNpu, 4),
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: glmDsa.effective_bytes_per_token,
@@ -709,7 +696,9 @@
       }
       let align = align_;
       if (align === null || align === undefined) {
-        align = parseFloat(dget(defaults, "kv_page_alignment_factor_hybrid", null) || 1.0);
+        // 缺 linear 维度时无法推导(见 layout.resolveHybridBlockSize)→ 不加补偿。
+        // 原 1.023 是从单次实测反推的拟合值,已删除。
+        align = parseFloat(dget(defaults, "kv_page_alignment_factor", null) || 1.0);
       }
       kvBptPerRank *= align;
       bl = Object.assign({}, bl, { kv_page_alignment_factor: align });
@@ -782,9 +771,13 @@
       vllm_budget_gb: roundN(vllmBudget, 4),
       peak_activation_gb: roundN(peakAct, 4),
       non_torch_gb: roundN(nonTorch, 4),
+      // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
+      npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
       budget_per_npu_gb: roundN(budgetPerNpu, 4),
       available_kv_gb: roundN(availableKvDp, 4),
       kv_bytes_per_token: opts.kvBpt,
+      // 来源:legacy 分支的 per-token 是单常数公式(MLA 结构 / GQA 2×k×d),带上便于核对
+      kv_bytes_source: opts.kvSource || "",
       max_concurrent_batches: asyncDepth,
       in_flight_tokens: asyncDepth * (Math.trunc(dget(opts, "maxNumBatchedTokens", null)
         || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192),
@@ -849,6 +842,18 @@
     }
 
     const profile = dget(parallel, "profile", null) || {};
+
+    // peak activation / non-torch 的结构估算入参:优先用调用方显式给的三维
+    // (UI 从模型 config 取,含 num_experts_per_tok 这类 profile 不带的字段),
+    // 缺省回退 profile。
+    const _dimsIn = dget(parallel, "mem_model_dims", null)
+      || (opts && opts.memModelDims) || {};
+    const memModelDims = {
+      hidden: Math.trunc(_dimsIn.hidden || dget(profile, "hidden_size", null) || 0),
+      topk: Math.trunc(_dimsIn.topk || 0),
+      nExp: Math.trunc(_dimsIn.nExp || dget(profile, "n_routed_experts", null) || 0),
+      maxBS: Math.trunc(_dimsIn.maxBS || 0),
+    };
     let runtimeSpec, specSource;
     if (numSpeculativeTokens !== null && numSpeculativeTokens !== undefined) {
       runtimeSpec = Math.trunc(numSpeculativeTokens);
@@ -892,7 +897,7 @@
     const v4MaxModelLen = Math.trunc(maxPos || seqLen || 0);
     const resolvedMaxModelLen = Math.trunc(maxModelLenArg || v4MaxModelLen || 0);
     const resolvedMaxNumSeqs = Math.trunc(maxNumSeqsArg
-      || dget(defaults, "max_num_seqs_default", null) || 128);
+      || dget(defaults, "max_num_seqs_default", null) || 64);
     const mnsSource = (maxNumSeqsArg !== null && maxNumSeqsArg !== undefined)
       ? "cli_arg" : "memory_defaults_default";
     const hitRates = (dget(defaults, "prefix_cache_hit_rates", null)
@@ -940,16 +945,9 @@
     });
 
     const results = [];
-    const famActMap = dget(defaults, "peak_activation_by_family", null) || {};
-    const famKey = normalizeModelKey(model);
-    let famPeakOverride = null;
-    for (const alias of Object.keys(famActMap)) {
-      if (famKey.includes(alias) || famKey.startsWith(alias)) {
-        famPeakOverride = parseFloat(famActMap[alias]);
-        break;
-      }
-    }
-    const peakActivationOverride = famPeakOverride;
+    // 家族级 peak activation 校准(peak_activation_by_family)已删除:
+    // peak activation / non-torch 一律由 evaluateCombo 内调 KVC.memModel 结构估算。
+    const peakActivationOverride = null;
     // PP stage 权重分解需要的 config 级字段(经 profile 传递;与 Python pp_inner 同构)
     const ppInner = {
       hidden_size: dget(profile, "hidden_size", null),
@@ -1055,6 +1053,7 @@
             asyncScheduling: asyncScheduling,
             pipelineParallelSize: pipelineParallelSize,
             deviceType: deviceType,
+            memModelDims: memModelDims,
           }));
         }
         // 聚合:binding stage = 可用 KV 最小级;并发/kvs = 各 stage 最小值
@@ -1150,6 +1149,7 @@
       }
       results.push(evaluateCombo(combo, {
         weightGb: weightGb,
+        kvSource: kvSource,
         kvBpt: kvBpt,
         inputLen: inputLen,
         outputLen: outputLen,
@@ -1179,13 +1179,14 @@
         asyncScheduling: asyncScheduling,
         pipelineParallelSize: pipelineParallelSize,
         deviceType: deviceType,
+        memModelDims: memModelDims,
       }));
     }
 
     const kvPageAlignFactor = dget(profile, "has_linear_attention", null)
       ? ((results.length && dget(results[0], "kv_page_alignment_factor", null))
         ? dget(results[0], "kv_page_alignment_factor", null)
-        : dget(defaults, "kv_page_alignment_factor_hybrid", null))
+        : dget(defaults, "kv_page_alignment_factor", null))
       : dget(defaults, "kv_page_alignment_factor", null);
 
     return {
@@ -1289,7 +1290,6 @@
         kv_block_size: dget(defaults, "kv_block_size", null),
         mtp_num_speculative_tokens: dget(defaults, "mtp_num_speculative_tokens", null),
         kv_page_alignment_factor: dget(defaults, "kv_page_alignment_factor", null),
-        kv_page_alignment_factor_hybrid: dget(defaults, "kv_page_alignment_factor_hybrid", null),
         v4_unify_pad_factor: dget(defaults, "v4_unify_pad_factor", 1.0),
       },
       combinations: results,
@@ -1348,6 +1348,7 @@
 
     const profile = KVC.profile.buildModelProfile(
       model, quantization, dget(input, "model_config", null), runtimeSpec);
+
 
     const topo = resolveWorldSize(numNpus, deviceType);
     const worldSize = Math.trunc(topo.world_size || numNpus);
@@ -1423,6 +1424,8 @@
       weight_full_gb: dget(input, "weight_full_gb", null),
       // checkpoint 实读的每卡权重(GiB):UI 权重清单加载完后给出,直接替代结构推导
       checkpoint_weight_gb_per_npu: dget(input, "checkpoint_weight_gb_per_npu", null),
+      // peak activation / non-torch 结构估算的模型三维(UI 从 config 取)
+      mem_model_dims: dget(input, "mem_model_dims", null),
       // DSA CP(默认开):关掉后 wq_b 从复制变成 ÷TP
       enable_dsa_cp: ("enable_dsa_cp" in input) ? input.enable_dsa_cp : null,
       profile: profile,
@@ -1456,6 +1459,10 @@
     if (modelDefaults) {
       effectiveDefaults = Object.assign({}, effectiveDefaults || loadMemoryDefaults(), modelDefaults);
     }
+
+    // 显式传入 peak activation / non-torch 的三维(UI 与 golden 都走这条路径)
+    const inputDims = dget(input, "mem_model_dims", null);
+    if (inputDims) parallel.mem_model_dims = inputDims;
 
     return evaluateFromParallelJson(parallel, effectiveDefaults, {
       contextLen: ov("context_len") !== undefined ? overrides.context_len : null,

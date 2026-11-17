@@ -41,7 +41,7 @@
       name: "DeepSeek-V4-Flash-0731",
       note: "官方 checkpoint · DSpark · config 含 3 个 draft 层",
       quantization: "w8a8",
-      device_type: "a2",
+      device_type: "A2",
       num_npus: 8, tp: 8, ep: 8,
       serving: {
         max_num_seqs: 64, max_num_batched_tokens: 8192,
@@ -65,7 +65,7 @@
       note: "官方 checkpoint · MXFP8/MXFP4 · DSpark（参数待核）",
       quantization: "fp8",
       expert_dtype: "fp4",
-      device_type: "a5",
+      device_type: "950PR",
       num_npus: 16, tp: 16, ep: 16,
       serving: { num_speculative_tokens: 3 },
       configPatch: null,
@@ -139,7 +139,7 @@
       quantization_default: q,
       catalogVariants: variants,
       defaults: {
-        device_type: isFp ? "a5" : "a2",
+        device_type: isFp ? "950PR" : "A2",
         num_npus: 8, input_len: 16384, output_len: 1024,
         serving: {
           tp: 8, ep: 8,
@@ -246,7 +246,7 @@
     { key: "output_len", label: "输出长度 (tokens)", type: "number", min: 0, step: 1 },
     { key: "kv_cache_memory_gb", label: "KV Cache Memory(GiB)", type: "number", min: 0, step: 0.1,
       },
-    { key: "aclgraph_count", label: "ACLGraph 个数", type: "number", min: 0, step: 1 },
+    { key: "aclgraph_count", label: "NPU graph 个数", type: "number", min: 0, step: 1 },
     { key: "cann_gb", label: "CANN + PTA + 算子 (GiB)", type: "number", min: 0, step: 0.1,
       title: "CANN + PTA + 算子预估(GiB)" },
     { key: "chat_mode", label: "请求方式", type: "select", options: [
@@ -287,7 +287,7 @@
   const DEVICE_FIELDS = byKey(BASIC_FIELDS, ["device_type", "npu_hbm_gb"]);
   const LOAD_FIELDS = byKey(BASIC_FIELDS, ["input_len", "output_len", "chat_mode", "thinking_mode"]);
   const PARALLEL_FIELDS = byKey(SERVING_FIELDS, ["tp", "ep", "dp"]);
-  // 运行时:KV Cache Memory 手动值 / ACLGraph 张数 / CANN+PTA+算子预估
+  // 运行时:KV Cache Memory 手动值 / NPU graph 张数 / CANN+PTA+算子预估
   const KVRT_FIELDS = byKey(BASIC_FIELDS, ["kv_cache_memory_gb", "aclgraph_count", "cann_gb"]);
   const KV_DTYPE_FIELD = byKey(BASIC_FIELDS, ["kv_cache_dtype"]);
   const RUNTIME_FIELDS = byKey(SERVING_FIELDS, ["max_model_len", "max_num_seqs",
@@ -530,9 +530,9 @@
 
   // ---------- 表单 ↔ input ----------
   // 存储的设备串(a2/a5/…)规范化为下拉显示值(A2/A3/950PR/950DT)
+  /** 设备值 → 下拉框显示名。deviceHbmKey 已直接返回显示名,这里只做兜底。 */
   function deviceDisplay(v) {
-    const key = (KVC.device.deviceHbmKey(v || "a2") || "a2").toLowerCase();
-    return { "a2": "A2", "a3": "A3", "a5": "950PR", "a5-dt": "950DT" }[key] || "A2";
+    return KVC.device.deviceHbmKey(v || "A2") || "A2";
   }
 
   /** 所选芯片的标称 HBM(GiB),用于「芯片显存」默认值。 */
@@ -654,7 +654,7 @@
     //   · gpu_memory_utilization 默认固定 0.9
     //   · max_model_len 默认取 config.json 的 max_position_embeddings
     el("f-gpu_memory_utilization").value = "0.9";
-    // ACLGraph 张数 / CANN+PTA+算子预估:visualizer 默认 5 张 / 1 GiB
+    // NPU graph 张数 / CANN+PTA+算子预估:visualizer 默认 5 张 / 1 GiB
     el("f-aclgraph_count").value = "5";
     el("f-cann_gb").value = "1";
     // DSA CP 默认开(vLLM DSV4 默认);模型条目可覆盖
@@ -781,8 +781,9 @@
     const world = Math.trunc(serving.dp || 1) * Math.trunc(serving.tp || 1);
     // 激活 / 非 torch 用 infer-memory-visualizer 的公式(不用引擎里的标定常数):
     //   激活 = 2×2B×hidden×mnbts + MoE 路由项
-    //   非 torch = HCCL buffer + ACLGraph + CANN(+PTA/算子)
+    //   非 torch = HCCL buffer + CANN(+PTA/算子);NPU graph memory 单列,不进预算链
     const inner = modelInnerConfig(m);
+    const graphCountForm = numFromForm("aclgraph_count");
     const memC = KVC.memModel ? KVC.memModel.compute({
       hidden: inner.hidden_size,
       topk: inner.num_experts_per_tok || inner.moe_topk || 0,
@@ -790,20 +791,22 @@
       dp: serving.dp || 1, tp: serving.tp || 1, ep: serving.ep || (serving.dp || 1) * (serving.tp || 1),
       mnbts: serving.max_num_batched_tokens || 8192,
       maxBS: serving.max_num_seqs || 64,
-      graphCount: numFromForm("aclgraph_count"),
+      graphCount: graphCountForm,
       cannGB: numFromForm("cann_gb"),
     }) : null;
     state.memComponents = memC;   // 供 KV Cache Memory 预算链展开 non-torch 等分量
+    // 显存构成与预算链必须同源:
+    //   peak activation / non-torch 由引擎在 evaluateCombo 里调 KVC.memModel 现算
+    //   (同一份公式、同一组入参),这里只传「不是从配置能推出来的」两个量:
+    //   NPU graph 张数(表单给定的图捕获预估)与 OS 预留(设备常数)。
+    // 不再传 peak_activation_* / non_torch_* —— 那些是历史日志校准值,
+    // 只对单次配置成立,已删除。
     const engineDefaults = Object.assign({}, (m && m.defaults && m.defaults.engine_defaults) || {});
     if (memC) {
-      engineDefaults.peak_activation_gb_v4 = memC.activation;
-      engineDefaults.peak_activation_gb = memC.activation;
-      engineDefaults.peak_activation_by_family = {};
-      engineDefaults.v4_peak_activation_gb_by_device = {};
-      engineDefaults.non_torch_gb = memC.nonTorch;
-      engineDefaults.v4_non_torch_gb = memC.nonTorch;
-      engineDefaults.v4_non_torch_gb_by_device = {};
-      engineDefaults.non_torch_gb_by_device = {};
+      // NPU graph memory:不计入 non_torch / KV 预算,单独记一个量供展示
+      // (vllm_ascend/worker/worker.py:634 — available_kv 只减 non_kv,graph 在之后才捕获)
+      engineDefaults.npu_graph_gb = memC.aclgraph;
+      engineDefaults.npu_graph_count = graphCountForm;
       // OS 预留与显存构成里的 Device OS 一致(同一口径,4.25 GiB)
       engineDefaults.os_reserved_gb = memC.os;
     }
@@ -848,6 +851,14 @@
       // 保证「KV Cache Memory 预估」与「显存构成」的 weight_per_npu 是同一个数
       checkpoint_weight_gb_per_npu: (state.checkpointWeightBytes > 0)
         ? state.checkpointWeightBytes / 1073741824 : null,
+      // peak activation / non-torch 结构估算的模型三维(显存构成用同一组入参)
+      mem_model_dims: inner ? {
+        hidden: Math.trunc(inner.hidden_size || 0),
+        topk: Math.trunc(inner.num_experts_per_tok || inner.moe_topk || 0),
+        nExp: Math.trunc(inner.n_routed_experts || inner.num_experts
+          || inner.num_local_experts || 0),
+        maxBS: Math.trunc(serving.max_num_seqs || 0),
+      } : null,
     };
   }
 
@@ -1308,7 +1319,6 @@
   }
 
   /** 兼容旧名:壳 postMessage(pae-memory-init)转发。 */
-  function applyProfiling(msg) { return refreshPrefill(msg); }
 
   function initMisc() {
     // 主题无页内切换:嵌入态由壳下发(iframe 初始 ?theme= 参数 + pae-theme 消息),
@@ -1356,7 +1366,7 @@
     weightLoadProgress: weightLoadProgress,
     endWeightLoad: endWeightLoad,
     onWeightCaps: onWeightCaps, state, init, recompute, buildEffInput, selectModel: onModelChange,
-    selectByName, applyProfiling, applyData, refreshPrefill, readServicelog };
+    selectByName, applyData, refreshPrefill, readServicelog };
 })(globalThis);
 
 document.addEventListener("DOMContentLoaded", () => KVC.app.init());

@@ -62,6 +62,33 @@ const SKIP_PATH_RES = [
   //   in_flight_tokens       = max_concurrent_batches × max_num_batched_tokens
   // 由 test/kv-calculator/v4_formula.mjs 的 async 断言单独锁定。
   /\.combinations\[\d+\]\.(max_concurrent_batches|in_flight_tokens)$/,
+  // 2026-11: NPU graph memory 单列字段(JS-only;Python 引擎不区分 graph 与 non-torch)。
+  // 口径依据 vllm_ascend/worker/worker.py:634 —— available_kv 只减 non_kv,graph 在之后捕获。
+  /\.combinations\[\d+\]\.npu_graph_gb$/,
+  // 2026-11: peak activation / non-torch 改为纯结构估算,不再读取日志校准表。
+  // Python 引擎仍用 log_anchor / *_by_device / peak_activation_by_family 的实测常数,
+  // 而校准值只对单次配置成立(用户要求删除),两侧必然不同 → 这些字段不参与对拍。
+  // 现有口径由 mem_model.js 的 activationGb / nonTorchParts 定义(源码常量:
+  // vllm_ascend/utils.py:73-77 的 HCCL buffer 尺寸)。
+  /^memory_defaults\.(peak_activation_gb|peak_activation_gb_v4|non_torch_gb)$/,
+  /\.memory_defaults\.(peak_activation_gb|peak_activation_gb_v4|non_torch_gb)$/,
+  /\.combinations\[\d+\]\.(peak_activation_gb|non_torch_gb)$/,
+  /\.combinations\[\d+\]\.pp_stages\[\d+\]\.(peak_activation_gb|non_torch_gb)$/,
+  // 上述两个量的下游:预算链与块池全部随之变化(budget/available/num_blocks/并发/
+  // kv_cache_size),同样不参与对拍。
+  /\.(budget_per_npu_gb|available_kv_gb|num_blocks|kv_pool_tokens)$/,
+  /\.(max_concurrency_memory|max_concurrency_typical|max_concurrency_memory_linear)$/,
+  /\.(kv_cache_size|peak_kv_cache_size|max_concurrency_vllm)$/,
+  /\.combinations\[\d+\]\.effective_concurrency(\.|$)/,
+  // 2026-11: mla_kv_bytes_per_token_overrides / kv_page_alignment_factor_hybrid /
+  // v4_replicated_modules_gb_by_device / log_anchor_* 全部删除(均为单次实测校准)。
+  // MLA 的 per-token KV 改由 common.js 结构推导:
+  //   layers × (kv_lora_rank + qk_rope_head_dim) × dtype + DSA indexer 项
+  // 与 Python 侧的硬编码表口径不同 → 相关字段不参与对拍。
+  /\.memory_defaults\.(kv_page_alignment_factor_hybrid|mla_kv_bytes_per_token_overrides)$/,
+  /\.combinations\[\d+\]\.(per_request_kv_gb|kv_bytes_per_token)$/,
+  // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)
+  /\.combinations\[\d+\]\.kv_bytes_source$/,
 ];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;

@@ -75,19 +75,35 @@ const C = KVC.common;
 eq(C.normalizeModelKey("Eco-Tech/Qwen3.5-27B_w8a8"), "qwen3.5-27b-w8a8", "normalizeModelKey 去org前缀+下划线");
 eq(C.normalizeModelKey("  DeepSeek-V4-Flash "), "deepseek-v4-flash", "normalizeModelKey strip");
 eq(C.GIB, 1073741824, "GIB=2^30");
-eq(C.DEVICE_HBM_GB["a5-dt"], 96, "DEVICE_HBM_GB a5-dt");
+eq(C.DEVICE_HBM_GB["950DT"], 96, "DEVICE_HBM_GB 950DT=96 GiB");
+eq(C.DEVICE_HBM_GB["950PR"], 128, "DEVICE_HBM_GB 950PR=128 GiB");
 
-// override 表:先到先得(顺序敏感)
+// MLA / DSA-MLA 结构推导(原 override 表已删除)
 const defaults = {
-  mla_kv_bytes_per_token_overrides: { "qwen3.5-397b": 140000, "qwen3.5": 131000 },
   kv_dtype_bytes_default: 2,
   kv_page_alignment_factor: 1.0,
 };
-let r = C.kvBytesPerToken({}, "Qwen3.5-397B-A17B", defaults, 0);
-eq(r.bpt, 140000, "override 命中 397b(顺序在前)");
-eq(r.source, "mla_override:qwen3.5-397b", "override source");
-r = C.kvBytesPerToken({}, "Qwen3.5-27B", defaults, 0);
-eq(r.bpt, 131000, "override 命中 qwen3.5");
+let r;
+// 纯 MLA:layers × (kv_lora_rank + qk_rope_head_dim) × dtype
+r = C.kvBytesPerToken({ num_hidden_layers: 61, kv_lora_rank: 512, qk_rope_head_dim: 64 },
+  "Kimi-K2.6", defaults, 0, "auto");
+eq(r.bpt, 61 * (512 + 64) * 2, "MLA 结构 = 61 × 576 × 2");
+eq(r.source.indexOf("mla_structural") === 0, true, "MLA 结构 source");
+// DSA-MLA:再加 indexer 项(full indexer 层 × index_head_dim × index_num_key_heads × dtype)
+r = C.kvBytesPerToken({ num_hidden_layers: 61, kv_lora_rank: 512, qk_rope_head_dim: 64,
+  index_topk: 2048, index_head_dim: 128, index_num_key_heads: 64 },
+  "DeepSeek-V3.2", defaults, 0, "auto");
+eq(r.bpt, 61 * 576 * 2 + 61 * 128 * 64 * 2, "DSA-MLA 结构 = MLA + indexer");
+// indexer_types 有 shared 层时只算 full 层
+r = C.kvBytesPerToken({ num_hidden_layers: 4, kv_lora_rank: 512, qk_rope_head_dim: 64,
+  index_topk: 2048, index_head_dim: 128, index_num_key_heads: 1,
+  indexer_types: ["full", "shared", "full", "shared"] },
+  "GLM-X", defaults, 0, "auto");
+eq(r.bpt, 4 * 576 * 2 + 2 * 128 * 1 * 2, "indexer 只算 full 层(2/4)");
+// 显式 fp8:MLA 与 indexer 同时减半
+r = C.kvBytesPerToken({ num_hidden_layers: 10, kv_lora_rank: 512, qk_rope_head_dim: 64 },
+  "X", defaults, 0, "fp8");
+eq(r.bpt, 10 * 576 * 1, "MLA + fp8 → 每 token 576 B");
 
 // 公式路径
 const prof = { num_kv_layers: 38, num_hidden_layers: 40, num_key_value_heads: 8, head_dim: 128, mtp_num_layers: 1, has_linear_attention: false };
@@ -183,11 +199,11 @@ eq(D.normalizeDeviceFamily("a5"), "A5", "family a5→A5");
 eq(D.normalizeDeviceFamily("950PR"), "A5", "family 950PR→A5");
 eq(D.normalizeDeviceFamily("A5-DT"), "A5", "family A5-DT→A5");
 eq(D.normalizeDeviceFamily("npu"), null, "family 未识别→null");
-eq(D.deviceHbmKey("A2"), "a2", "hbmKey a2");
-eq(D.deviceHbmKey("a3"), "a3", "hbmKey a3");
-eq(D.deviceHbmKey("950PR"), "a5", "hbmKey 950PR→a5");
-eq(D.deviceHbmKey("950DT"), "a5-dt", "hbmKey 950DT→a5-dt");
-eq(D.deviceHbmKey("A5 DT"), "a5-dt", "hbmKey 'A5 DT' 空格剥离");
+eq(D.deviceHbmKey("A2"), "A2", "hbmKey A2(显示名)");
+eq(D.deviceHbmKey("a3"), "A3", "hbmKey a3→A3");
+eq(D.deviceHbmKey("950PR"), "950PR", "hbmKey 950PR");
+eq(D.deviceHbmKey("950DT"), "950DT", "hbmKey 950DT");
+eq(D.deviceHbmKey("A5 DT"), "950DT", "hbmKey 'A5 DT' 空格剥离→950DT");
 eq(D.diesPerCard("A3"), 2, "A3 双 die");
 eq(D.diesPerCard("A2"), 1, "A2 单 die");
 eq(D.diesPerCard(null), 1, "未知设备单 die");

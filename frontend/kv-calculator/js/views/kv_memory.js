@@ -35,9 +35,10 @@
     const parts = [
       { label: "权重(每卡)", value: c.weight_per_npu_gb, color: "var(--pie-weight)" },
       { label: "KV Cache Memory", value: c.available_kv_gb, color: "var(--pie-kv)" },
-      { label: "峰值激活", value: c.peak_activation_gb, color: "var(--pie-act)" },
+      { label: "peak activation", value: c.peak_activation_gb, color: "var(--pie-act)" },
       { label: "non-torch", value: c.non_torch_gb, color: "var(--pie-nontorch)" },
-      { label: "OS 预留", value: c.os_reserved_gb, color: "var(--pie-os)" },
+      { label: "NPU graph memory", value: c.npu_graph_gb, color: "var(--pie-os)" },
+      { label: "OS 预留", value: c.os_reserved_gb, color: "var(--pie-rest)" },
     ];
     const sum = parts.reduce((a, p) => a + p.value, 0);
     const rest = (kv.npu_hbm_gb || 0) - sum;
@@ -97,7 +98,7 @@
       + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})</div>` +
       `<div class="bf-result">= ${g(v.kvAvail)}</div>` +
       `<div class="bf-note">其中 non_torch(${g(v.nt)}) = hccl(${g(v.memC.hccl)})`
-      + ` + aclgraph(${g(v.memC.aclgraph)}) + cann(${g(v.memC.cann)})</div>` +
+      + ` + cann(${g(v.memC.cann)})</div>` +
       `</div>`;
   }
 

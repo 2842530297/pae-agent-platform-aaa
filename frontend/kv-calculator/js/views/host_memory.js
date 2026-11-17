@@ -1,13 +1,13 @@
 /* host_memory.js — 单卡显存构成(移植 Eco-Sphere/infer-memory-visualizer 的显存台账)。
  *
- * 原工具口径:权重(safetensors header 求和)+ KV 需求(tokens×并发)+ 激活 + HCCL
- *   + ACLGraph + CANN + Device OS。
+ * 原工具口径:权重(safetensors header 求和)+ KV 需求(tokens×并发)+ peak activation + HCCL
+ *   + NPU graph memory + CANN + Device OS。
  * 本页按 vLLM worker 的实际记账口径修正:
  *   权重      → 逐模块结构推导(vLLM-Ascend 并行类),不用通用 ÷TP;
  *   KV        → vLLM 块池(num_gpu_blocks × 每 block 字节),不用 tokens×并发需求;
- *   激活      → 引擎实测校准值(原公式漏 attention workspace / draft);
+ *   peak activation → 引擎实测校准值(原公式漏 attention workspace / draft);
  *   非 torch  → 引擎 non-torch(已含 CANN/HCCL/torch 非托管),HCCL 各项作参考明细;
- *   ACLGraph  → V4 用实测 1.11 GiB,其余按 graph_count÷5×0.27 GB;
+ *   NPU graph → 按 npu_graph_count÷5×0.27 GB(实测 950DT 8 卡 ≈3.89 GiB);
  *   Device OS → 引擎 OS 预留(名义 HBM − 设备可见);
  * 并在末尾给出 prefix cache = 0 的最大并发推导(原工具没有并发预估)。 */
 ;(function (global) {
@@ -288,8 +288,8 @@
       : null;
     const kvIndex = kvIdx ? kvIdx.total / GIB : 0;
 
-    // 激活 / HCCL / ACLGraph / CANN 与引擎预算链共用 infer-memory-visualizer 公式;
-    // ACLGraph 张数与 CANN+PTA+算子预估来自「服务参数」表单。
+    // peak activation / HCCL / NPU graph / CANN 与引擎预算链共用 infer-memory-visualizer 公式;
+    // NPU graph 张数与 CANN+PTA+算子预估来自「服务参数」表单。
     const graphCount = zero ? 0 : formNum("f-aclgraph_count", 5);
     const cannGB = zero ? 0 : formNum("f-cann_gb", 1);
     // 上游经验值「5 张 ≈ 0.27 GB」换算成 GiB 展示(0.27 GB = 0.251 GiB)
@@ -342,7 +342,7 @@
         [r.k, r.expr, (r.bytes !== null && r.bytes !== undefined) ? B(r.bytes) : String(r.text)]);
       steps.push({ label: "KV + Index Cache", value: kvIndex, color: "var(--pie-kv)", steps: st });
     }
-    // ---- 激活占用 ----
+    // ---- peak activation ----
     {
       const actBase = 2 * 2 * hidden * mnbts;
       const actMoe = topk > 0 ? 4 * 2 * dp * mnbts * topk / ep * hidden : 0;
@@ -356,7 +356,7 @@
           + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ EP(${ep}) × hidden_size(${hidden})`,
           B(actMoe)]);
       }
-      steps.push({ label: "激活占用", value: activation, color: "var(--pie-act)", steps: st });
+      steps.push({ label: "peak activation", value: activation, color: "var(--pie-act)", steps: st });
     }
     // ---- HCCL buffer ----
     {
@@ -386,11 +386,14 @@
       steps.push({ label: "HCCL buffer", value: hccl, color: "var(--pie-nontorch)", steps: st });
     }
     const gibv = (x) => `${F.fmtNum(x, 3)} GiB`;
-    steps.push({ label: "ACLGraph 占用", value: graph, color: "var(--pie-os)",
+    steps.push({ label: "NPU graph memory", value: graph, color: "var(--pie-os)",
       steps: [["① 图捕获",
-        `aclgraph_base_gib(${F.fmtNum(aclBaseGiB, 3)}) ÷ aclgraph_base_graphs(5 张)`
-        + ` × aclgraph_count(${graphCount})`,
-        gibv(graph)]] });
+        `npu_graph_base_gib(${F.fmtNum(aclBaseGiB, 3)}) ÷ npu_graph_base_graphs(5 张)`
+        + ` × npu_graph_count(${graphCount})`,
+        gibv(graph)],
+        ["② 计入 KV 预算？",
+          "否（在 available_kv 算完后才 capture_model；实际会挤压 KV 池）",
+          "不计入"]] });
     steps.push({ label: "CANN + PTA + 算子", value: cann, color: "var(--seq-2)",
       steps: [["① 常量项", `CANN context + PTA + 算子（预估 ${F.fmtNum(cannGB, 2)} GiB）`, gibv(cann)]] });
     steps.push({ label: "Device OS", value: osReserved, color: "var(--pie-rest)",
@@ -404,9 +407,9 @@
     const segs = [
       ["权重", weight, "var(--pie-weight)"],
       ...(kvIdx ? [["KV + Index", kvIndex, "var(--pie-kv)"]] : []),
-      ["激活", activation, "var(--pie-act)"],
+      ["peak activation", activation, "var(--pie-act)"],
       ["HCCL", hccl, "var(--pie-nontorch)"],
-      ["ACLGraph", graph, "var(--pie-os)"],
+      ["NPU graph", graph, "var(--pie-os)"],
       ["CANN", cann, "var(--seq-2)"],
       ["Device OS", osReserved, "var(--pie-rest)"],
     ].filter((s) => s[1] > 0 && total > 0);

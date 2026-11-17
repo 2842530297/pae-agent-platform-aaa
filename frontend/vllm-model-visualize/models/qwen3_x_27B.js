@@ -117,7 +117,7 @@
     node('gate', 'tensor', 'gate', '[T, 24 × 256]', PATCH, 'AscendQwen3NextAttention.forward', '融合核交出来的是 sigmoid 之前的门。', 3, 3),
     node('cacheop', 'op', 'npu_scatter_pa_kv_cache', 'kv cache', DEV, 'DeviceOperator.reshape_and_cache', 'torch_npu.npu_scatter_pa_kv_cache，cache_mode = Norm。写 K 和 V。', 0, 4),
     node('kv', 'cache', 'kv cache', 'k, v', ATT, 'AscendAttentionBackendImpl.reshape_and_cache', 'npu_scatter_pa_kv_cache 按 slot 写入的分页 KV。npu_fused_infer_attention_score 按 block table 读回来。', 1, 4),
-    node('fia', 'op', 'npu_fused_infer_attention_score', '[T, 24, 256]', DEV, 'DeviceOperator.npu_fused_infer_attention_score', '默认 AscendAttentionBackend。input_layout = TND。', 0, 5),
+    node('fia', 'op', 'npu_fused_infer_attention_score', '[T, 24, 256]', DEV, 'DeviceOperator.npu_fused_infer_attention_score', '默认 AscendAttentionBackend。input_layout = TND。这份样本开了 KV 量化，落 QuantFlashAttn，旁边还有一次 QuantFlashAttnMetadata。', 0, 5),
     node('ao', 'tensor', 'attn_out', '[T, 24 × 256]', ATT, 'AscendAttentionBackendImpl.forward', '', 0, 6),
     node('sig', 'op', 'Sigmoid', '[T, 24 × 256]', PATCH, 'AscendQwen3NextAttention.forward', 'torch.sigmoid(gate)。', 1, 6),
     node('mul', 'op', 'Mul', '[T, 24 × 256]', PATCH, 'AscendQwen3NextAttention.forward', 'attn_output * gate。', 0, 7),
@@ -211,8 +211,8 @@
   // split_qkv_rmsnorm_mrope_kernel 一个核里，不单独标。
   setProfile(fullNodes, 'qkv', PROF_QMM);
   setProfile(fullNodes, 'fuse', ['split_qkv_rmsnorm_mrope_kernel']);
-  setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache']);
-  setProfile(fullNodes, 'fia', ['FusedInferAttentionScore']);
+  setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache', '_scatter_k_scale_kernel']);
+  setProfile(fullNodes, 'fia', ['QuantFlashAttn', 'QuantFlashAttnMetadata']);
   setProfile(fullNodes, 'sig', PROF_SIG);
   setProfile(fullNodes, 'mul', ['aclnnMul_MulAiCore_Mul']);
   setProfile(fullNodes, 'o', PROF_QMM);
@@ -368,7 +368,7 @@
           node('lw', 'weight', 'lm_head', '[hidden → vocab]', VEMB, 'ParallelLMHead', '', 1, 0),
           node('lg', 'op', 'F.linear', '[T, vocab]', VEMB, 'AscendLogitsProcessor._apply_head', '默认 UnquantizedEmbeddingMethod.apply。量化 lm_head 才改走 npu_quant_matmul。', 0, 1),
           node('lo', 'tensor', 'logits', '[T, vocab]', VEMB, 'AscendLogitsProcessor._get_logits', '', 0, 2),
-          node('am', 'op', 'ArgMaxV2', '[T]', SAMP, 'AscendSampler.greedy_sample', 'logits.argmax。', 0, 3),
+          node('am', 'op', 'ArgMaxV2', '[T]', SAMP, 'AscendSampler.greedy_sample', 'greedy 时是 logits.argmax，落 ArgMaxV2。这份样本带 MTP 投机，主采样核是 _categorical_sample_kernel，前面一次 _categorical_prepare_mass_kernel。', 0, 3),
           node('tok', 'tensor', 'next_token', '[T]', SAMP, 'AscendSampler.greedy_sample', '', 0, 4)
         ],
         edges: [
@@ -571,7 +571,7 @@
   ]);
   // LM Head 样本里是普通 MatMulV3（词表分片后 124160），没走 QuantMatmul。
   setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
-  setProfile(graph.modules.lmhead.nodes, 'am', ['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2']);
+  setProfile(graph.modules.lmhead.nodes, 'am', ['_categorical_sample_kernel', '_categorical_prepare_mass_kernel']);
 
   var models = root.PAE_VLLM_MODELS || (root.PAE_VLLM_MODELS = []);
   models.push({

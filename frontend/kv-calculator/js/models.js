@@ -17,7 +17,7 @@
      "note": "~1.5T · 61 层/384 专家 · head_dim 512;官方基线 block 128",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a5",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -170,14 +170,14 @@
      "note": "",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 8,
        "max_model_len": 133120,
-       "max_num_seqs": 128,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "async_scheduling": true,
        "gpu_memory_utilization": 0.9,
@@ -296,7 +296,7 @@
  "note": "DSV4.1 · 与 -1017 同架构(40 层/384 专家 · hidden 5120 · ratio 0/1/2) · 950DT DP8/TP1/EP8",
  "quantization_default": "fp8",
  "defaults": {
-  "device_type": "A5-DT",
+  "device_type": "950DT",
   "num_npus": 8,
   "input_len": 16384,
   "output_len": 1024,
@@ -305,7 +305,7 @@
    "dp": 8,
    "ep": 8,
    "max_model_len": 500000,
-   "max_num_seqs": 80,
+   "max_num_seqs": 64,
    "max_num_batched_tokens": 4096,
    "gpu_memory_utilization": 0.6,
    "num_speculative_tokens": 5,
@@ -431,7 +431,7 @@
  "note": "DSV4.1 · 40 层/384 专家 · hidden 5120 · ratio 0/1/2 · kv_source [2,8,14,20] · 950DT DP8/TP1/EP8",
  "quantization_default": "fp8",
  "defaults": {
-  "device_type": "A5-DT",
+  "device_type": "950DT",
   "num_npus": 8,
   "input_len": 16384,
   "output_len": 1024,
@@ -440,7 +440,7 @@
    "dp": 8,
    "ep": 8,
    "max_model_len": 500000,
-   "max_num_seqs": 80,
+   "max_num_seqs": 64,
    "max_num_batched_tokens": 4096,
    "gpu_memory_utilization": 0.6,
    "num_speculative_tokens": 5,
@@ -566,7 +566,7 @@
      "note": "671B MLA MoE + DSA indexer(index_topk 2048)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -654,7 +654,7 @@
      "note": "671B MLA MoE(无 indexer)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -746,7 +746,7 @@
      "note": "与 V3 同架构(671B MLA MoE)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -843,14 +843,14 @@
      "note": "",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 8,
        "max_model_len": 16384,
-       "max_num_seqs": 12,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.97,
        "num_speculative_tokens": 3
@@ -1090,14 +1090,14 @@
      "note": "744B DSA;config 无 indexer_types → 按 all-full 保守计",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 8,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.97,
        "num_speculative_tokens": 0
@@ -1171,14 +1171,14 @@
      "note": "744B DSA;config 无 indexer_types → 按 all-full 保守计",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 8,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.97,
        "num_speculative_tokens": 0
@@ -1257,7 +1257,7 @@
      "note": "~1T MLA MoE;MLA 维度/层数与 K2 相同",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -1473,7 +1473,7 @@
      "note": "~1T MLA MoE;MLA 维度/层数与 K2 相同",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -1689,7 +1689,7 @@
      "note": "~1T MLA MoE(384 专家);config 取自 K2-Thinking(同架构)",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -1866,7 +1866,7 @@
      "note": "230B GQA MoE(256 专家)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
@@ -2002,7 +2002,7 @@
      "note": "230B GQA MoE(256 专家)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
@@ -2137,7 +2137,7 @@
      "note": "230B GQA MoE(256 专家);架构与 M2.5 相同",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
@@ -2272,7 +2272,7 @@
      "note": "230B GQA MoE(256 专家)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
@@ -2425,7 +2425,7 @@
      "note": "2.4T 混合 GDN MoE(512 专家,A95B)",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a5",
+      "device_type": "950DT",
       "num_npus": 16,
       "input_len": 16384,
       "output_len": 1024,
@@ -2589,14 +2589,14 @@
      "note": "35B 混合 GDN MoE(A3B)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -2730,14 +2730,14 @@
      "note": "27B 混合 GDN dense",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -2892,14 +2892,14 @@
      "note": "",
      "quantization_default": "w4a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 8,
        "max_model_len": 133000,
-       "max_num_seqs": 128,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 16384,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 3
@@ -3051,14 +3051,14 @@
      "note": "122B 混合 GDN MoE(A10B)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 4,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 4,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3196,14 +3196,14 @@
      "note": "35B 混合 GDN MoE(A3B)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3333,14 +3333,14 @@
      "note": "",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 133000,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 16384,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3492,14 +3492,14 @@
      "note": "9B 混合 GDN dense",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3617,14 +3617,14 @@
      "note": "4B 混合 GDN dense",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3743,14 +3743,14 @@
      "note": "2B 混合 GDN dense",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3861,14 +3861,14 @@
      "note": "0.8B 混合 GDN dense",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -3979,7 +3979,7 @@
      "note": "235B MoE(A22B,128 专家)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 8,
       "input_len": 16384,
       "output_len": 1024,
@@ -4039,14 +4039,14 @@
      "note": "dense GQA",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4091,14 +4091,14 @@
      "note": "30B MoE(A3B,128 专家)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4151,14 +4151,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4203,14 +4203,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4255,14 +4255,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4307,14 +4307,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4359,14 +4359,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4411,14 +4411,14 @@
      "note": "dense GQA",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4460,14 +4460,14 @@
      "note": "dense GQA · 代码模型",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4509,14 +4509,14 @@
      "note": "dense GQA",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4558,14 +4558,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4607,14 +4607,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 32768,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4662,14 +4662,14 @@
      "note": "dense GQA",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4721,14 +4721,14 @@
      "note": "dense GQA",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 2,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 2,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4781,14 +4781,14 @@
      "note": "dense GQA",
      "quantization_default": "bf16",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 8192,
       "output_len": 512,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0
@@ -4846,14 +4846,14 @@
      "note": "35B MHA(v01-2024)",
      "quantization_default": "w8a8",
      "defaults": {
-      "device_type": "a2",
+      "device_type": "950DT",
       "num_npus": 1,
       "input_len": 16384,
       "output_len": 1024,
       "serving": {
        "tp": 1,
        "max_model_len": 131072,
-       "max_num_seqs": 32,
+       "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.9,
        "num_speculative_tokens": 0

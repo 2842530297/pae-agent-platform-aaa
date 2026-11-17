@@ -11,7 +11,8 @@
 
   // Per-device HBM (GiB),budget 按 die/rank 口径。A2-280T=64G/卡(单 die);
   // A3-560T=128G/卡÷2 die=64G/die;A5 单 die:950PR=128G / 950DT=96G。
-  const DEVICE_HBM_GB = { a2: 64, a3: 64, a5: 128, "a5-dt": 96 };
+  // 键直接用下拉框的显示名(A2/A3/950PR/950DT),不再用 a2/a5-dt 这类别名
+  const DEVICE_HBM_GB = { A2: 64, A3: 64, "950PR": 128, "950DT": 96 };
 
   // chat 模板的固定 token 开销。取值来自 2026-10-30 在 vllm-ascend v0.30.0 +
   // DeepSeek-V4 上的实测（渲染空内容即得，与用户内容无关）：
@@ -27,6 +28,12 @@
     return Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, key)
       ? CHAT_TEMPLATE_TOKENS[key] : 0;
   }
+
+  const num = (v) => {
+    if (v === null || v === undefined || v === "") return null;
+    const x = Number(v);
+    return Number.isFinite(x) ? x : null;
+  };
 
   function loadMemoryDefaults() {
     return KVC.DATA.memoryDefaults;
@@ -57,21 +64,44 @@
    *  kvCacheDtype: --kv-cache-dtype 的解析结果,对所有模型生效。 */
   function kvBytesPerToken(profile, model, defaults, runtimeSpecTokens, kvCacheDtype) {
     if (runtimeSpecTokens === undefined) runtimeSpecTokens = 0;
-    const overrides = dget(defaults, "mla_kv_bytes_per_token_overrides", null) || {};
+    // MLA / DSA-MLA 结构推导(替代原 mla_kv_bytes_per_token_overrides 硬编码表):
+    //   per-token = num_layers × (kv_lora_rank + qk_rope_head_dim) × kv_dtype_bytes
+    //             + (DSA 时) indexer_layers × index_k_bytes_per_token
+    // indexer 只在 index_topk 存在的模型上分配(见 vllm_ascend/models/deepseek_v4/indexer.py
+    // 与 layout_glm.js 的 full_page = block × (mainPerTok + indexerKPerTok + indexerScalePerTok))。
     const baseDtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", 2));
     const dtypeB = kvDtypeBytes(kvCacheDtype, baseDtypeB);
-    const key = normalizeModelKey(model);
-    for (const alias of Object.keys(overrides)) {
-      const val = overrides[alias];
-      if (key.includes(alias) || key.startsWith(alias)) {
-        // override 表是按默认精度(16-bit)标定的常数:显式 fp8 时按比例减半,
-        // 否则会出现「选了 fp8 但 MLA 模型的 KV 一点没变」。
-        const scaled = (dtypeB === baseDtypeB) ? parseFloat(val)
-          : parseFloat(val) * (dtypeB / baseDtypeB);
-        return {
-          bpt: scaled,
-          source: "mla_override:" + alias + (dtypeB === baseDtypeB ? "" : `×${dtypeB}/${baseDtypeB}`),
-        };
+    {
+      const kvLora = num(dget(profile, "kv_lora_rank", null));
+      const ropeDim = num(dget(profile, "qk_rope_head_dim", null));
+      if (kvLora && ropeDim) {
+        const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 0)
+          || Math.trunc(dget(profile, "num_kv_layers", null) || 0);
+        const mtp = runtimeSpecTokens > 0
+          ? Math.trunc(dget(profile, "mtp_num_layers", null) || 0) : 0;
+        const layers = nL + mtp;
+        if (layers > 0) {
+          const main = layers * (kvLora + ropeDim) * dtypeB;
+          // DSA indexer:index_head_dim × index_num_key_heads × dtype,只在 full indexer 层
+          const idxDim = num(dget(profile, "index_head_dim", null));
+          const idxHeads = Math.trunc(num(dget(profile, "index_num_key_heads", null)) || 1);
+          const hasDsa = dget(profile, "index_topk", null) !== null
+            && dget(profile, "index_topk", null) !== undefined;
+          let idx = 0, idxLayers = 0;
+          if (hasDsa && idxDim) {
+            // indexer_types 里 full 的层才独立建 cache;缺省按全 full
+            const types = dget(profile, "indexer_types", null);
+            idxLayers = (Array.isArray(types) && types.length >= nL)
+              ? types.slice(0, nL).filter((t) => String(t).toLowerCase() === "full").length
+              : nL;
+            idx = idxLayers * idxDim * idxHeads * dtypeB;
+          }
+          return {
+            bpt: main + idx,
+            source: "mla_structural(kv_lora_rank+rope)×layers"
+              + (idx ? `+dsa_indexer(×${idxLayers})` : ""),
+          };
+        }
       }
     }
 

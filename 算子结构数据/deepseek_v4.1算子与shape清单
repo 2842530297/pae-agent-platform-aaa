@@ -1,0 +1,96 @@
+# DeepSeek-V4.1 Prefill 算子与 Shape 清单
+| # | 算子名称 | Type | 调用次数 | 占比 | 输入 Shape | 输出 Shape |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `InplacePartialRotaryMul` | InplacePartialRotaryMul | 39 | 6.62% | `2047,1,64,512; 2047,1,1,64; 2047,1,1,64`   *…数值变体 4 种* | `2047,1,64,512`   *…数值变体 4 种* |
+| 2 | `RmsNorm` | RmsNorm | 37 | 6.28% | `8188,512; 512`   *…数值变体 4 种* | `8188,512; 8188,1`   *…数值变体 4 种* |
+| 3 | `aclnnMatmul_MatMulCommon_MatMulV2` | MatMulV2 | 31 | 5.26% | `8188,5120; 512,5120`   *…数值变体 5 种* | `8188,512`   *…数值变体 5 种* |
+| 4 | `aclnnDynamicQuantV2_DynamicQuant_DynamicQuant` | DynamicQuant | 26 | 4.41% | `2047,1280`   *…数值变体 3 种* | `2047,1280; 2047`   *…数值变体 3 种* |
+| 5 | `allgatherAicpuKernel` | allgatherAicpuKernel | 26 | 4.41% | `N/A` | `N/A` |
+| 6 | `alltoallAicpuKernel` | alltoallAicpuKernel | 26 | 4.41% | `N/A` | `N/A` |
+| 7 | `reduce_scatterAicpuKernel` | reduce_scatterAicpuKernel | 26 | 4.41% | `N/A` | `N/A` |
+| 8 | `aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3` | QuantBatchMatmulV3 | 24 | 4.07% | `2047,1280; 1024,80,16,32; 32768; 2047`   *…数值变体 3 种* | `2047,32768`   *…数值变体 3 种* |
+| 9 | `aclnnMatmul_MatMulV3Common_MatMulV3` | MatMulV3 | 23 | 3.90% | `2047,5120; 1280,5120`   *…数值变体 3 种* | `2047,1280`   *…数值变体 3 种* |
+| 10 | `HcPost` | HcPost | 22 | 3.74% | `1,2047,5120; 1,2047,4,5120; 1,2047,4; 1,2047,4,4` | `1,2047,4,5120` |
+| 11 | `HcPre` | HcPre | 22 | 3.74% | `2047,4,5120; 24,20480; 3; 24; 2047,4` | `2047,5120; 2047,4; 2047,4,4; 2047,4` |
+| 12 | `aclnnScatterNdUpdateSk_ScatterNdUpdateSkAiCore_ScatterNdUpdateSk` | ScatterNdUpdateSk | 17 | 2.89% | `11485,128,512; 8188,2; 8188,512`   *…数值变体 4 种* | `11485,128,512`   *…数值变体 4 种* |
+| 13 | `aclnnInplaceCopy_TensorMoveAiCore_TensorMove` | TensorMove | 13 | 2.21% | `8188,5120`   *…数值变体 2 种* | `8188,5120`   *…数值变体 2 种* |
+| 14 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 12 | 2.04% | `2047,32`   *…数值变体 6 种* | `2047,32`   *…数值变体 6 种* |
+| 15 | `DequantSwigluQuant` | DequantSwigluQuant | 11 | 1.87% | `2047,4608; 4608; 2047; ∅; ∅; ∅; ∅` | `2047,2304; 2047` |
+| 16 | `DispatchFFNCombine` | DispatchFFNCombine | 11 | 1.87% | `2047,5120; 24,5120,4608; 24,2304,5120; 2047,6; 110592; 122880; 2047,6; 2047` | `2047,5120; 24` |
+| 17 | `MoeGatingTopKHash` | MoeGatingTopKHash | 11 | 1.87% | `2047,384; 384; 2047; ∅; 384` | `2047,6; 2047,6; 2047,384` |
+| 18 | `RmsNormCast` | RmsNormCast | 11 | 1.87% | `2047,5120; 5120` | `2047,5120; 2047,5120` |
+| 19 | `aclnnCat_TensorMoveAiCore_TensorMove` | TensorMove | 11 | 1.87% | `8188,5120` | `8188,5120` |
+| 20 | `aclnnEqScalar_EqualAiCore_Equal` | Equal | 11 | 1.87% | `2047; ∅` | `2047` |
+| 21 | `aclnnForeachAddListV2_ForeachAddListV2_ForeachAddList` | ForeachAddList | 11 | 1.87% | `2047,5120; 2047,5120; ∅` | `10480640` |
+| 22 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 11 | 1.87% | `2047` | `2047` |
+| 23 | `aclnnInplaceCopy_TransposeAiCore_Transpose` | Transpose | 11 | 1.87% | `2047,4,16,512; 4` | `4,2047,16,512` |
+| 24 | `aclnnInplaceFillScalar_FillAiCore_Fill` | Fill | 11 | 1.87% | `1; ∅` | `1` |
+| 25 | `aclnnNeg_NegAiCore_Neg` | Neg | 11 | 1.87% | `2047,1,1,64` | `2047,1,1,64` |
+| 26 | `aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3` | QuantBatchMatmulV3 | 11 | 1.87% | `2047,5120; 144,320,16,32; 4608` | `2047,4608` |
+| 27 | `aclnnSWhere_SelectV2AiCore_SelectV2` | SelectV2 | 11 | 1.87% | `2047; ∅; 2047` | `2047` |
+| 28 | `aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul` | TransposeBatchMatMul | 11 | 1.87% | `8188,2,4096; 2,4096,1024` | `8188,2,1024` |
+| 29 | `SparseFlashMla` | SparseFlashMla | 9 | 1.53% | `2047,64,512; 11485,128,1,512; 11485,64,1,512; ∅; 2047,1,512; 1,1172; 1,1172; 2; ∅; ∅; ∅; 1; 1; 1; ∅; ∅; 64; 1024` | `2047,64,512; ∅` |
+| 30 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 4 | 0.68% | `2047,4,5120` | `2047,4,5120` |
+| 31 | `aclnnMuls_MulAiCore_Mul` | Mul | 3 | 0.51% | `2047,32; ∅`   *…数值变体 2 种* | `2047,32`   *…数值变体 2 种* |
+| 32 | `QuantLightningIndexerV2` | QuantLightningIndexerV2 | 2 | 0.34% | `2047,32,128; 11485,64,1,128; 2047,32; 2047,32; 11485,64,1; 2; ∅; ∅; 1; 1; 1,1172; ∅; 1024; ∅` | `2047,1,512; ∅; ∅` |
+| 33 | `SparseFlashMla` | SparseFlashMla | 2 | 0.34% | `2047,64,512; 11485,128,1,512; ∅; ∅; ∅; 1,1172; ∅; 2; ∅; ∅; ∅; 1; ∅; ∅; ∅; ∅; 64; 1024` | `2047,64,512; ∅` |
+| 34 | `_cache_update_kernel` | _cache_update_kernel | 2 | 0.34% | `8188,512; 8188,512; 5,1; 1` | `11485,32,1024` |
+| 35 | `_pool_kernel` | _pool_kernel | 2 | 0.34% | `8188,512; 8188,512; 11485,32,1024; 8188,512` | `8188,512` |
+| 36 | `_prepare_indexer_indices_kernel` | _prepare_indexer_indices_kernel | 2 | 0.34% | `2047,512; 2047` | `2047,512` |
+| 37 | `_quantize_indexer_query_kernel` | _quantize_indexer_query_kernel | 2 | 0.34% | `2047,32,128` | `2047,32,128; 2047,32` |
+| 38 | `aclnnAdds_AddAiCore_Add` | Add | 2 | 0.34% | `2047,4; ∅` | `2047,4` |
+| 39 | `aclnnInplaceZero_ZerosLikeAiCore_ZerosLike` | ZerosLike | 2 | 0.34% | `8188,512` | `8188,512` |
+| 40 | `aclnnMean_ReduceMeanAiCore_ReduceMean` | ReduceMean | 2 | 0.34% | `2047,4,5120; 1` | `2047,4` |
+| 41 | `aclnnMul_MulAiCore_Mul` | Mul | 2 | 0.34% | `4,5120; 4,5120`   *…数值变体 2 种* | `4,5120`   *…数值变体 2 种* |
+| 42 | `aclnnMul_MulAiCore_Mul` | Mul | 2 | 0.34% | `2047,4,5120; 2047,4,5120`   *…数值变体 2 种* | `2047,4,5120`   *…数值变体 2 种* |
+| 43 | `aclnnPowTensorScalar_PowsAiCore_Pows` | Pows | 2 | 0.34% | `2047,4,5120; ∅` | `2047,4,5120` |
+| 44 | `aclnnRsqrt_RsqrtAiCore_Rsqrt` | Rsqrt | 2 | 0.34% | `2047,4` | `2047,4` |
+| 45 | `aclnnAbs_AbsAiCore_Abs` | Abs | 1 | 0.17% | `2047,4` | `2047,4` |
+| 46 | `aclnnAdd_AddAiCore_Add` | Add | 1 | 0.17% | `2047,4,5120; 2047,4,5120` | `2047,4,5120` |
+| 47 | `aclnnBitwiseNot_LogicalNotAiCore_LogicalNot` | LogicalNot | 1 | 0.17% | `2047,1` | `2047,1` |
+| 48 | `aclnnClampMin_ClipByValueV2AiCore_ClipByValueV2` | ClipByValueV2 | 1 | 0.17% | `2047,4; ∅; ∅` | `2047,4` |
+| 49 | `aclnnInplaceCopy_SliceAiCore_Slice` | Slice | 1 | 0.17% | `2047,5,5120; 3; 3` | `2047,4,5120` |
+| 50 | `aclnnInplaceCopy_SliceAiCore_Slice` | Slice | 1 | 0.17% | `2047,25600; 2; 2` | `2047,5120` |
+| 51 | `aclnnInplaceCopy_TensorMoveAiCore_TensorMove` | TensorMove | 1 | 0.17% | `2047,4,5120` | `2047,4,5120` |
+| 52 | `aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill` | MaskedFill | 1 | 0.17% | `2047,4; 2047,1; ∅` | `2047,4` |
+| 53 | `aclnnInplaceMul_MulAiCore_Mul` | Mul | 1 | 0.17% | `2047,4; 2047,4` | `2047,4` |
+| 54 | `aclnnMul_MulAiCore_Mul` | Mul | 1 | 0.17% | `2047,4,5120; 4,5120` | `2047,4,5120` |
+| 55 | `aclnnNeg_NegAiCore_Neg` | Neg | 1 | 0.17% | `2047,4` | `2047,4` |
+| 56 | `aclnnReduceSum_ReduceSumOpAiCore_ReduceSum` | ReduceSum | 1 | 0.17% | `2047,4,5120; 1` | `2047,4` |
+| 57 | `aclnnSWhere_SelectV2AiCore_SelectV2` | SelectV2 | 1 | 0.17% | `2047,4; 2047,4; 2047,4` | `2047,4` |
+| 58 | `aclnnSigmoid_SigmoidAiCore_Sigmoid` | Sigmoid | 1 | 0.17% | `2047,4` | `2047,4` |
+| 59 | `aclnnSignbit_LessAiCore_Less` | Less | 1 | 0.17% | `2047,4; 1` | `2047,4` |
+| 60 | `aclnnSqrt_SqrtAiCore_Sqrt` | Sqrt | 1 | 0.17% | `2047,4` | `2047,4` |
+| 61 | `hcom_allGather__503_190_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 62 | `hcom_allGather__503_193_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 63 | `hcom_allGather__503_196_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 64 | `hcom_allGather__503_199_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 65 | `hcom_allGather__503_202_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 66 | `hcom_allGather__503_205_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 67 | `hcom_allGather__503_208_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 68 | `hcom_allGather__503_211_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 69 | `hcom_allGather__503_214_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 70 | `hcom_allGather__503_217_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 71 | `hcom_allGather__503_220_1` | hcom_allGather_ | 1 | 0.17% | `N/A` | `N/A` |
+| 72 | `hcom_alltoall__503_191_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 73 | `hcom_alltoall__503_194_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 74 | `hcom_alltoall__503_197_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 75 | `hcom_alltoall__503_200_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 76 | `hcom_alltoall__503_203_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 77 | `hcom_alltoall__503_206_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 78 | `hcom_alltoall__503_209_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 79 | `hcom_alltoall__503_212_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 80 | `hcom_alltoall__503_215_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 81 | `hcom_alltoall__503_218_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 82 | `hcom_alltoall__503_221_1` | hcom_alltoall_ | 1 | 0.17% | `N/A` | `N/A` |
+| 83 | `hcom_reduceScatter__503_192_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 84 | `hcom_reduceScatter__503_195_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 85 | `hcom_reduceScatter__503_198_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 86 | `hcom_reduceScatter__503_201_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 87 | `hcom_reduceScatter__503_204_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 88 | `hcom_reduceScatter__503_207_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 89 | `hcom_reduceScatter__503_210_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 90 | `hcom_reduceScatter__503_213_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 91 | `hcom_reduceScatter__503_216_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 92 | `hcom_reduceScatter__503_219_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |
+| 93 | `hcom_reduceScatter__503_222_1` | hcom_reduceScatter_ | 1 | 0.17% | `N/A` | `N/A` |

@@ -8,7 +8,9 @@
  * Embedding 后 unsqueeze 成 [T, hc, hidden]（hc_mult=4）。
  * 每层：npu_hc_pre_v2 → input_layernorm → DSA attn → npu_hc_post
  *       → npu_hc_pre_v2 → npu_rms_norm_cast → MoE → npu_hc_post。
- * 卡片名以 0.30 代码仓 API 为准（同 GLM5 写法）；旧 profiling / shape 笔记仅作参考。
+ * 卡片名以 0.30 代码仓 API 为准（同 GLM5 写法）。profiling Name 以
+ * 算子结构数据/deepseek_v4_flash算子与shape清单、deepseek_v4_pro算子与shape清单
+ * 为准，同一功能写成数组，样本里出现的名字在前。
  * npu_hc_pre_v2 在 0.30 是融合单核；点开可看内部逻辑（inv_rms / linear / Sinkhorn）。
  * compress_ratios 长度 = num_hidden_layers + num_nextn_predict_layers（末条给 MTP 层）。
  *   0=SWA，4=C4/CSA（Indexer+Compressor），128=C128/HCA（仅 Compressor）。
@@ -52,7 +54,7 @@
   }
 
   // profile 是 kernel_details.csv 的 Name（自定义核常用 Type，与 Name 相同）。同一功能有多个接口时写成数组。
-  // 只给 fusion / op 填。对照 V4-Pro / V4-Flash kernel_details：SFA=SparseAttnSharedkv，不是 SparseFlashMla。
+  // 只给 fusion / op 填。Flash 清单：SparseAttnSharedkv / WeightNz / TBMM；Pro 清单：MixedQuantSparseFlashMla / V5 / TQ-BMM。
   var PROF_QMM = [
     'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
     'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
@@ -65,7 +67,17 @@
     'aclnnMatmul_MatMulV3Common_MatMulV3',
     'aclnnMatmul_MatMulCommon_MatMulV2'
   ];
-  var PROF_TBMM = ['aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul'];
+  var PROF_TBMM = [
+    'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul',
+    'aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul'
+  ];
+  var PROF_SFA = ['SparseAttnSharedkv', 'MixedQuantSparseFlashMla'];
+  var PROF_LI = [
+    'VllmQuantLightningIndexer',
+    'VllmAscendQuantLightningIndexerV2',
+    'QuantLightningIndexer'
+  ];
+  var PROF_MOE_FUSE = ['DispatchFFNCombine', 'MoeDistributeDispatchV3'];
   function setProfile(list, id, profile) {
     if (!list) return;
     for (var i = 0; i < list.length; i++) {
@@ -77,20 +89,20 @@
     setProfile(nodes, 'qb', PROF_QMM);
     setProfile(nodes, 'kvm', PROF_QMM);
     setProfile(nodes, 'ob', PROF_MM_V3);
-    setProfile(nodes, 'qn', ['RmsNormDynamicQuant']);
+    setProfile(nodes, 'qn', ['RmsNormDynamicQuant', 'DynamicMxQuant']);
     setProfile(nodes, 'kvn', ['RmsNorm']);
     setProfile(nodes, 'qrms', ['triton_rms_kernel']);
     setProfile(nodes, 'qrope', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'kvr', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'orope', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'oa', PROF_TBMM);
-    setProfile(nodes, 'sfa', ['SparseAttnSharedkv']);
+    setProfile(nodes, 'sfa', PROF_SFA);
     setProfile(nodes, 'acmp', ['Compressor']);
   }
   function profileMoe(nodes, hash) {
     setProfile(nodes, 'glinear', PROF_MM);
     setProfile(nodes, 'topk', hash ? ['MoeGatingTopKHash'] : ['MoeGatingTopK']);
-    setProfile(nodes, 'fuse', ['DispatchFFNCombine']);
+    setProfile(nodes, 'fuse', PROF_MOE_FUSE);
   }
   function profileBookends(mods) {
     setProfile(mods.resid.nodes, 'nin', ['RmsNorm']);
@@ -249,7 +261,7 @@
     node('kcache', 'cache', 'indexer k/scale cache', io('[N_blk, bl_s, H_kv, d_idx]; [T_cmp]; [T_cmp, d_idx]', '[N_blk, bl_s, H_kv, d_idx]; [N_blk, bl_s, H_kv, kd]'), IDX, 'AscendIndexerOps.quantize_key_and_update_cache', 'layout_k=PA_BBND；scale 约 [N_blk,bl_s,1,1]。', 1, 2),
     node('ww', 'weight', 'weights_proj', '[D → H_idx]', IDX, 'DeepseekV4Indexer.weights_proj', '', 2, 1),
     node('wts', 'op', 'F.linear', io('[T, D]; [H_idx, D]', '[T, H_idx]'), IDX, 'DeepseekV4Indexer._select_topk_serial', '再 × softmax_scale × H_idx^-0.5。', 2, 2),
-    node('li', 'op', 'npu_quant_lightning_indexer_v2', io('[T, H_idx, d_idx]; [N_blk, bl_s, H_kv, d_idx]; [T, H_idx]; [T, H_idx]; [N_blk, bl_s, H_kv, kd]; [B, m_bl]', '[T, G_li, topk]'), IDX, 'torch.ops._C_ascend.npu_quant_lightning_indexer_v2', '代码 API 带 v2 后缀；kernel Type 是 QuantLightningIndexer（Flash）或 VllmQuantLightningIndexer（Pro），没有 V2。', 0, 5),
+    node('li', 'op', 'npu_quant_lightning_indexer_v2', io('[T, H_idx, d_idx]; [N_blk, bl_s, H_kv, d_idx]; [T, H_idx]; [T, H_idx]; [N_blk, bl_s, H_kv, kd]; [B, m_bl]', '[T, G_li, topk]'), IDX, 'torch.ops._C_ascend.npu_quant_lightning_indexer_v2', '代码 API 带 v2 后缀。Flash 清单是 VllmQuantLightningIndexer，Pro 清单是 VllmAscendQuantLightningIndexerV2。', 0, 5),
     node('topk', 'tensor', 'topk_indices', '[T, G_li, topk]', IDX, 'DeepseekV4Indexer.forward', '写入 topk_indices_buffer；IndexCache 时可 skip_topk 复用。', 0, 6)
   ];
   var liEdges = [
@@ -261,7 +273,7 @@
   setProfile(liNodes, 'qli', PROF_QMM);
   setProfile(liNodes, 'qirope', ['InplacePartialRotaryMul']);
   setProfile(liNodes, 'wts', PROF_MM);
-  setProfile(liNodes, 'li', ['QuantLightningIndexer', 'VllmQuantLightningIndexer']);
+  setProfile(liNodes, 'li', PROF_LI);
   setProfile(liNodes, 'cmp', ['Compressor']);
 
   /* —— 三种注意力 —— */

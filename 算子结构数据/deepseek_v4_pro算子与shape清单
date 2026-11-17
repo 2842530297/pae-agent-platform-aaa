@@ -1,0 +1,63 @@
+# DeepSeek-V4-Pro Prefill 算子与 Shape 清单
+
+- 数据来源：`deepseek_v4_pro_prefill.txt`
+- 数据规模：340 条 kernel 记录，54 个「算子 × Shape 类型」组合
+- Shape 表示：`a,b,c` 为一个 tensor 的维度，多个入参用 `;` 分隔，`∅` 为空/可选入参，`N/A` 为未采集
+- 同一算子仅当 Shape **类型**（各 tensor 维数结构）不同时分行；具体数值不同合并为一行，表中给出出现次数最多的实例
+
+| # | 算子名称 | Type | 调用次数 | 占比 | 输入 Shape | 输出 Shape |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3` | QuantBatchMatmulV3 | 35 | 10.29% | `6,7168; 1536,7168; 1536,112,2; 6,112,2`   *…数值变体 7 种* | `6,1536`   *…数值变体 7 种* |
+| 2 | `RmsNorm` | RmsNorm | 23 | 6.76% | `6,7168; 7168`   *…数值变体 3 种* | `6,7168; 6,1`   *…数值变体 3 种* |
+| 3 | `DynamicMxQuant` | DynamicMxQuant | 22 | 6.47% | `6,7168`   *…数值变体 3 种* | `6,7168; 6,112,2`   *…数值变体 3 种* |
+| 4 | `InplacePartialRotaryMul` | InplacePartialRotaryMul | 20 | 5.88% | `6,1,128,512; 6,1,1,64; 6,1,1,64`   *…数值变体 3 种* | `6,1,128,512`   *…数值变体 3 种* |
+| 5 | `aclnnInplaceFillScalar_FillAiCore_Fill` | Fill | 19 | 5.59% | `1; ∅`   *…数值变体 3 种* | `1`   *…数值变体 3 种* |
+| 6 | `aclnnKvCompressEpilog_KvCompressEpilog_KvCompressEpilog` | KvCompressEpilog | 12 | 3.53% | `3412369664; 6,512; 6`   *…数值变体 9 种* | `3412369664`   *…数值变体 9 种* |
+| 7 | `HcPre` | HcPre | 11 | 3.24% | `6,4,7168; 24,28672; 3; 24; ∅` | `6,7168; 6,4; 6,4,4; 6,4` |
+| 8 | `aclnnMatmul_MatMulV3Common_MatMulV3` | MatMulV3 | 11 | 3.24% | `6,7168; 384,7168`   *…数值变体 4 种* | `6,384`   *…数值变体 4 种* |
+| 9 | `HcPost` | HcPost | 10 | 2.94% | `1,6,7168; 1,6,4,7168; 1,6,4; 1,6,4,4` | `1,6,4,7168` |
+| 10 | `aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul` | GroupedMatmul | 10 | 2.94% | `36864,7168; 12,224,384,16,32; ∅; ∅; ∅; 12,6144,112,2; ∅; 12; 36864,112,2`   *…数值变体 2 种* | `36864,6144`   *…数值变体 2 种* |
+| 11 | `aclnnRemainderTensorScalar_FloorModAiCore_FloorMod` | FloorMod | 10 | 2.94% | `1; ∅` | `1` |
+| 12 | `Compressor` | Compressor | 8 | 2.35% | `6,7168; 512,7168; 512,7168; 31074,4,1024; 128,512; 512; 1,64; 1,64; 1,262144; 2; ∅; 1`   *…数值变体 3 种* | `1,512; 31074,4,1024`   *…数值变体 3 种* |
+| 13 | `aclnnFloorDivides_FloorDivAiCore_FloorDiv` | FloorDiv | 8 | 2.35% | `1; ∅` | `1` |
+| 14 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 7 | 2.06% | `6`   *…数值变体 2 种* | `6`   *…数值变体 2 种* |
+| 15 | `aclnnInplaceCopy_CastAiCore_Cast` | Cast | 7 | 2.06% | `6,7168`   *…数值变体 2 种* | `6,7168`   *…数值变体 2 种* |
+| 16 | `DynamicMxQuant` | DynamicMxQuant | 6 | 1.76% | `6,16,4096` | `6,16,4096; 6,16,64,2` |
+| 17 | `RmsNorm` | RmsNorm | 6 | 1.76% | `6,128,512; 512` | `6,128,512; 6,128,1` |
+| 18 | `aclnnInplaceCopy_TensorMoveAiCore_TensorMove` | TensorMove | 6 | 1.76% | `6,128,512` | `6,128,512` |
+| 19 | `aclnnInplaceZero_ZerosLikeAiCore_ZerosLike` | ZerosLike | 6 | 1.76% | `1,32768`   *…数值变体 5 种* | `1,32768`   *…数值变体 5 种* |
+| 20 | `aclnnInplaceZero_ZerosLikeAiCore_ZerosLike` | ZerosLike | 6 | 1.76% | `6,128,512` | `6,128,512` |
+| 21 | `aclnnMuls_Muls_Muls` | Muls | 6 | 1.76% | `2,128`   *…数值变体 3 种* | `2,128`   *…数值变体 3 种* |
+| 22 | `aclnnNeg_NegAiCore_Neg` | Neg | 6 | 1.76% | `6,1,1,64` | `6,1,1,64` |
+| 23 | `aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul` | TransposeQuantBatchMatMul | 6 | 1.76% | `6,16,4096; 16,4096,1024; 6,16,64,2; 16,64,1024,2` | `6,16,1024` |
+| 24 | `MoeDistributeCombineV3` | MoeDistributeCombineV3 | 5 | 1.47% | `4100; 36864,7168; 6,6; 4718592; 384; 6,6; 1; ∅; ∅; ∅; ∅; 36864; ∅; ∅; ∅; ∅; ∅; ∅; ∅` | `6,7168` |
+| 25 | `MoeDistributeDispatchV3` | MoeDistributeDispatchV3 | 5 | 1.47% | `4100; 6,7168; 6,6; ∅; ∅; ∅; ∅; ∅` | `36864,7168; 36864,224; 4718592; 12; 384; 1; 36864` |
+| 26 | `SwigluGroupQuant` | SwigluGroupQuant | 5 | 1.47% | `6,6144; ∅; ∅` | `6,3072; 6,48,2; 6,3072` |
+| 27 | `SwigluGroupQuant` | SwigluGroupQuant | 5 | 1.47% | `36864,6144; ∅; 1` | `36864,3072; 36864,48,2; 36864,3072` |
+| 28 | `aclnnForeachAddListV2_ForeachAddListV2_ForeachAddList` | ForeachAddList | 5 | 1.47% | `6,7168; 6,7168; ∅` | `6,7168` |
+| 29 | `MixedQuantSparseFlashMla` | MixedQuantSparseFlashMla | 4 | 1.18% | `6,128,512; 31074,32,1,608; 31074,32,1,608; ∅; ∅; 1,32768; 1,256; 2; ∅; ∅; ∅; 1; 1; 1; ∅; ∅; 128; 1024` | `6,128,512; ∅` |
+| 30 | `aclnnGather_GatherElements_GatherElements` | GatherElements | 4 | 1.18% | `67108864; 512` | `6,1,1,64` |
+| 31 | `CompressorMetadata` | CompressorMetadata | 3 | 0.88% | `1048576,64; 1048576,64; 2; 1; 1,8192`   *…数值变体 2 种* | `2,1,1,64; 2,1,1,64; 2`   *…数值变体 2 种* |
+| 32 | `MoeGatingTopKHash` | MoeGatingTopKHash | 3 | 0.88% | `6,384; ∅; 6; 129280,6; ∅` | `6,6; 6,6; 6,384` |
+| 33 | `aclnnEqScalar_EqualAiCore_Equal` | Equal | 3 | 0.88% | `6; ∅` | `6` |
+| 34 | `aclnnInplaceCopy_BroadcastToAiCore_BroadcastTo` | BroadcastTo | 3 | 0.88% | `1; 1`   *…数值变体 3 种* | `31`   *…数值变体 3 种* |
+| 35 | `aclnnInplaceZero_ZerosLikeAiCore_ZerosLike` | ZerosLike | 3 | 0.88% | `6`   *…数值变体 2 种* | `6`   *…数值变体 2 种* |
+| 36 | `aclnnSWhere_SelectV2AiCore_SelectV2` | SelectV2 | 3 | 0.88% | `6; ∅; 6` | `6` |
+| 37 | `IndexerCompressEpilogV2` | IndexerCompressEpilogV2 | 2 | 0.59% | `31074,32,1,132; 2,128; 2` | `31074,32,1,132` |
+| 38 | `MixedQuantSparseFlashMla` | MixedQuantSparseFlashMla | 2 | 0.59% | `6,128,512; 31074,32,1,608; 31074,32,1,608; ∅; 6,1,1024; 1,32768; 1,8192; 2; ∅; ∅; ∅; 1; 1; 1; ∅; ∅; 128; 1024` | `6,128,512; ∅` |
+| 39 | `MoeGatingTopKHash` | MoeGatingTopKHash | 2 | 0.59% | `6,384; 384; ∅; ∅; ∅` | `6,6; 6,6; 6,384` |
+| 40 | `VllmAscendQuantLightningIndexerV2` | VllmAscendQuantLightningIndexerV2 | 2 | 0.59% | `6,64,128; 31074,32,1,128; 6,64; 6,64; 31074,32,1; 2; ∅; ∅; 1; 1; 1,8192; ∅; 1024; ∅` | `6,1,1024; ∅; ∅` |
+| 41 | `aclnnArange_ArangeAiCore_Range` | Range | 2 | 0.59% | `∅; ∅; ∅`   *…数值变体 2 种* | `1`   *…数值变体 2 种* |
+| 42 | `aclnnCumsum_CumsumAiCore_Cumsum` | Cumsum | 2 | 0.59% | `1; 1` | `1` |
+| 43 | `aclnnDivMods_FloorDivAiCore_FloorDiv` | FloorDiv | 2 | 0.59% | `1; ∅` | `1` |
+| 44 | `aclnnDynamicQuantV2_DynamicQuantV2_DynamicQuantV2` | DynamicQuantV2 | 2 | 0.59% | `6,64,128` | `6,64,128; 6,64; 6,64` |
+| 45 | `aclnnMixedQuantSparseFlashMlaMetadata_MixedQuantSparseFlashMlaMetadata_MixedQuantSparseFlashMlaMetadata` | MixedQuantSparseFlashMlaMetadata | 2 | 0.59% | `2; ∅; ∅; ∅; 1; 1; 1; ∅; ∅` | `1024` |
+| 46 | `aclnnSub_SubAiCore_Sub` | Sub | 2 | 0.59% | `1; 1` | `1` |
+| 47 | `aclnnCat_ConcatD_ConcatD` | ConcatD | 1 | 0.29% | `1; 1` | `2` |
+| 48 | `aclnnCumsum_CastAiCore_Cast` | Cast | 1 | 0.29% | `1` | `1` |
+| 49 | `aclnnEmbedding_EmbeddingAiCore_Embedding` | Embedding | 1 | 0.29% | `129280,7168; 6` | `6,7168` |
+| 50 | `aclnnInplaceFillScalar_FillAiCore_Fill` | Fill | 1 | 0.29% | `2; ∅` | `6,512` |
+| 51 | `aclnnMixedQuantSparseFlashMlaMetadata_MixedQuantSparseFlashMlaMetadata_MixedQuantSparseFlashMlaMetadata` | MixedQuantSparseFlashMlaMetadata | 1 | 0.29% | `2; ∅; ∅; ∅; 1; ∅; ∅; ∅; ∅` | `1024` |
+| 52 | `aclnnRepeat_TileAiCore_Tile` | Tile | 1 | 0.29% | `6,1,7168; 3` | `6,4,7168` |
+| 53 | `aclnnSubs_SubAiCore_Sub` | Sub | 1 | 0.29% | `1; ∅` | `1` |
+| 54 | `aclnnVllmAscendQuantLightningIndexerV2Metadata_QuantLightningIndexerV2Metadata_VllmAscendQuantLightningIndexerV2Metadata` | VllmAscendQuantLightningIndexerV2Metadata | 1 | 0.29% | `2; ∅; ∅; 1; 1` | `1024` |

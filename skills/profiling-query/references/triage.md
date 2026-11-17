@@ -22,7 +22,7 @@
 
 只在工具数字对得上时使用对应说法。
 
-**计算型慢卡。** 各卡 `commUs / totalUs` 接近，某一张卡 `totalUs` 更高。用两张卡的 `top`：同名算子 `count` 接近而 `avg` 更高，是单卡执行更慢；`count` 明显不同，是负载切分不同。再用这张卡的 `search_ops` 看 shape 是否分叉。
+**计算型慢卡。** 各卡 `commUs / totalUs` 接近，某一张卡 `totalUs` 更高。用两张卡的 `top`：同名算子 `count` 接近而 `avg` 更高，是单卡执行更慢；`count` 明显不同，是负载切分不同。再用这张卡的 `search_ops` 看 shape 是否分叉。要确认同一个位置的调用是不是变慢，用 `align_op` 的 `index`、`durUs` 和 `shape`。第 i 次对第 i 次，开始时间不同也算同一位置。不要拿合计 `avg` 当成这一次。某一侧次数更多时看 `unmatchedN`。
 
 **通信占比高。** 多张卡的 `commUs / totalUs` 都高，且 `commCount` 同量级。用 `get_comm` 列出耗时最高的集合通信名。某一张卡 `commUs` 单独高、其余卡接近，只说明这张卡的集合通信更长。没有 wait 与 transit，不能写成慢链路或带宽不足。名字里带 `Mc2AicpuKernel` 或 `AICPU` 时，写明通信展开出现在 AICPU 上，到此为止。
 

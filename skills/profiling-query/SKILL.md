@@ -19,7 +19,9 @@ description: "查询浏览器本地已导入的昇腾 Profiling：热算子、�
 - chunk 对比 → `compare_chunks`（其他卡传 `card`）
 - 卡列表 → `list_cards`。快照里的 `cards` / `defaultCard` 已够用时不必再调
 - 通信核 → `get_comm`（传 `card` 看指定卡）
-- 多卡对照 → `compare_cards`（传 `a`/`b` 或 `cards`；都不传时最多对比 8 张卡的总耗时、通信耗时和热算子）
+- 多卡对照 → `compare_cards`（传 `a`/`b` 或 `cards`；都不传时最多对比 8 张卡的总耗时、通信耗时和热算子）。这是整卡合计，不能代替同一次调用
+- 同一位置的同名算子 → `align_op`（传 `q`；可选 `cards`、`index`）。各卡按执行顺序的第 i 次是同一位置，开始时间可以不同。只看第几次时传 `index`（从 1 开始）
+- 某张卡上每次调用的开始时间 → `get_op_instances`（传 `q`；可选 `cards`、`t0`、`t1`）
 - 概览已在快照里，不要调用 `get_overview`
 
 `card` 可以用 label（如 `tp1·ep1·rank1`）、`rank1` 或卡的 key。不传 `card` 时结果属于默认卡。引用数字时带上卡名。

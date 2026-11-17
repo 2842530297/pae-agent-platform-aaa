@@ -24,7 +24,7 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
-  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。Host 线程时长仍只来自 get_host_context，和某张卡对照时两边数字分开引用，不要把 Host 时长说成这张卡的 device 耗时。' +
+  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。问不同卡上同一个位置的算子时用 align_op：各卡按执行顺序的第 i 次算同一位置，开始时间可以不同。要看某一张卡每次调用的序号和时间用 get_op_instances。指定第几次传 index（从 1 开始）。compare_cards 的合计和 avg 不能代替这一次调用。Host 线程时长仍只来自 get_host_context，和某张卡对照时两边数字分开引用，不要把 Host 时长说成这张卡的 device 耗时。' +
   '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、Host 下发时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
   '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
   '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
@@ -742,6 +742,73 @@ function makeTools() {
         return j(api.compare_cards, payload);
       },
       isEnabled: enabled('compare_cards'),
+    }),
+    tool({
+      name: 'get_op_instances',
+      description: '某算子在各卡上的每一次调用：完整名字、shape、绝对 startUs 和 durUs。时间是 CSV 的 Start Time，不按各卡 minStart 归零。传 q，可选 cards、t0、t1。每卡最多 30 条。',
+      parameters: z.object({
+        q: z.string().describe('算子名子串'),
+        cards: z.array(z.string()).max(8).optional().nullable(),
+        t0: z.number().optional().nullable().describe('绝对开始时间下界，微秒'),
+        t1: z.number().optional().nullable().describe('绝对开始时间上界，微秒'),
+        limit: z.number().int().min(1).max(30).optional().nullable(),
+      }),
+      execute: async (args) => {
+        const api = q();
+        const specs = [];
+        if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+        if (!specs.length && api && typeof api.list_cards === 'function') {
+          const listed = api.list_cards({});
+          (listed.cards || []).forEach((c) => {
+            if (c && !c.err && specs.length < 8) specs.push(c.key);
+          });
+        }
+        if (api && typeof api.ensureRank === 'function') {
+          for (let i = 0; i < specs.length; i++) {
+            try { await api.ensureRank(specs[i]); } catch (e) { /* 结果里带回错误 */ }
+          }
+        }
+        if (!api || typeof api.get_op_instances !== 'function') {
+          return JSON.stringify({ error: '当前数据组未挂载 Profiling' });
+        }
+        return j(api.get_op_instances, {
+          q: args.q, cards: specs.length ? specs : undefined, t0: args.t0, t1: args.t1, limit: args.limit,
+        });
+      },
+      isEnabled: enabled('get_op_instances'),
+    }),
+    tool({
+      name: 'align_op',
+      description: '按调用位置对比同名算子：各卡按开始时间排序后的第 i 次是同一位置，即使开始时间不同。传 q，可选 cards、index（从 1 开始，只看这一次）、offset。多出来的次数在 unmatchedN。',
+      parameters: z.object({
+        q: z.string().describe('算子名子串'),
+        cards: z.array(z.string()).max(8).optional().nullable(),
+        index: z.number().int().min(1).optional().nullable().describe('第几次调用，从 1 开始'),
+        offset: z.number().int().min(0).optional().nullable().describe('从第几次之后开始列，0 表示从第 1 次'),
+      }),
+      execute: async (args) => {
+        const api = q();
+        const specs = [];
+        if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+        if (!specs.length && api && typeof api.list_cards === 'function') {
+          const listed = api.list_cards({});
+          (listed.cards || []).forEach((c) => {
+            if (c && !c.err && specs.length < 8) specs.push(c.key);
+          });
+        }
+        if (api && typeof api.ensureRank === 'function') {
+          for (let i = 0; i < specs.length; i++) {
+            try { await api.ensureRank(specs[i]); } catch (e) { /* 结果里带回错误 */ }
+          }
+        }
+        if (!api || typeof api.align_op !== 'function') {
+          return JSON.stringify({ error: '当前数据组未挂载 Profiling' });
+        }
+        return j(api.align_op, {
+          q: args.q, cards: specs.length ? specs : undefined, index: args.index, offset: args.offset,
+        });
+      },
+      isEnabled: enabled('align_op'),
     }),
   ];
   const meta = [

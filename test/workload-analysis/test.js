@@ -3034,6 +3034,56 @@ sec('query: 分卡绑定', function () {
   ok(!!bad.error, '不存在的卡');
 });
 
+sec('query: 同时刻同名算子', function () {
+  function timed(minStart, hits) {
+    var rows = [['Name', 'Duration(us)', 'Start Time(us)', 'Input Shapes']];
+    hits.forEach(function (h) { rows.push([h.name, String(h.dur), String(h.start), h.shape || '']); });
+    var map = C.buildHeaderMap(rows[0], ST.headerWanted(SEM));
+    return { rows: rows, map: map, minStart: minStart, passes: [], windows: [] };
+  }
+  var rec = {
+    form: 'run', name: 'align',
+    ranks: [
+      { key: 'r0', dir: 'dp0_pp0_tp0_dcp0_ep0_rank0_x', pp: 0, tp: 0, ep: 0, rn: 0 },
+      { key: 'r1', dir: 'dp0_pp0_tp1_dcp0_ep1_rank1_x', pp: 0, tp: 1, ep: 1, rn: 1 }
+    ],
+    stages: [{ pp: 0, nRank: 2, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var segs = new Map();
+  segs.set('r0', timed(0, [
+    { name: 'MatMulV3', dur: 200, start: 0, shape: '1,8' },
+    { name: 'MatMulV3', dur: 500, start: 100000, shape: '4,8' }
+  ]));
+  segs.set('r1', timed(100000, [
+    { name: 'MatMulV3', dur: 800, start: 100000, shape: '4,16' }
+  ]));
+  var st = { rec: rec, segs: segs, sem: SEM, sel: { rk: 'r0', kind: 'file' }, label: '默认' };
+  var inst = query.get_op_instances({ q: 'MatMul', card: 'rank0' }, st);
+  eq(inst.cards.length, 1, '只查指定卡');
+  eq(inst.cards[0].n, 2, 'rank0 两次调用');
+  eq(inst.cards[0].instances[0].index, 1, '第 1 次');
+  eq(inst.cards[0].instances[0].startUs, 0, '绝对起点 0');
+  eq(inst.cards[0].instances[1].startUs, 100000, '绝对起点 100000');
+  eq(inst.cards[0].minStart, 0, '带回本卡 minStart');
+  var aligned = query.align_op({ q: 'MatMulV3' }, st);
+  eq(aligned.by, 'index', '按调用序号');
+  eq(aligned.names.length, 1, '一个完整名字');
+  eq(aligned.names[0].nGroups, 1, '第 1 次两边都有');
+  eq(aligned.names[0].groups[0].index, 1, '位置是 1');
+  eq(aligned.names[0].groups[0].cards.length, 2, '两张卡');
+  eq(aligned.names[0].groups[0].cards[0].startUs, 0, 'rank0 第 1 次更早');
+  eq(aligned.names[0].groups[0].cards[1].startUs, 100000, 'rank1 同一位置但不同时间');
+  eq(aligned.names[0].groups[0].cards[0].durUs, 200, 'rank0 第 1 次耗时');
+  eq(aligned.names[0].groups[0].cards[1].durUs, 800, 'rank1 第 1 次耗时');
+  eq(aligned.names[0].groups[0].cards[1].shape, '4,16', '各卡 shape');
+  eq(aligned.names[0].unmatchedN, 1, 'rank0 多出来的第 2 次');
+  var second = query.align_op({ q: 'MatMulV3', index: 2 }, st);
+  eq(second.names[0].groups[0].index, 2, '选中第 2 次');
+  eq(second.names[0].groups[0].n, 1, '只有 rank0 有第 2 次');
+  eq(second.names[0].groups[0].cards[0].startUs, 100000, '第 2 次的开始时间');
+  eq(second.names[0].groups[0].missing.length, 1, 'rank1 没有这个位置');
+});
+
 sec('md: 表格 / 加粗 / 转义', function () {
   var h = md.render('## 热算子\n\n**MoE** 最高\n\n| 算子 | 耗时 |\n| --- | --- |\n| `Add` | 1.2ms |\n');
   ok(h.indexOf('<h2>') >= 0, 'h2');

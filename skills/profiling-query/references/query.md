@@ -6,5 +6,5 @@
 - 快照 `cards` 列出每张卡的 label、pp/tp/ep、是否代表卡。`loaded=false` 只表示算子明细还没展开，传 `card` 后工具会按这张卡解析。
 - Prefill / Decode **段耗时**用 `devicePhases` / `overview.phases`（NPU chunk，不是请求 TTFT/TPOT）。混部 Prefill 标签可能含 decode。未传 `card` 时这是默认卡的段耗时。
 - 快照不够时再调工具：更多热算子 `get_hot_ops`（整体 `scope=file`）；按名/shape 搜 `search_ops`（整体同样 `scope=file`）；其它 chunk/层 `get_module_breakdown` 或 `get_hot_ops`；chunk 对比 `compare_chunks`。要另一张卡时都传 `card`。
-- 多卡对比用 `compare_cards`（含 `pp`、`totalUs`、`commUs`）。通信分析用 `get_comm`，每张关心的卡传一次 `card`。问慢卡或瓶颈时先读 `references/triage.md`。Host 对照时 Host 数字只来自 `get_host_context`，device 数字用来自对应卡的工具结果。
+- 多卡对比用 `compare_cards`（含 `pp`、`totalUs`、`commUs`）。通信分析用 `get_comm`，每张关心的卡传一次 `card`。问慢卡或瓶颈时先读 `references/triage.md`。同一位置的同名算子用 `align_op`（第 i 次对第 i 次，不要求开始时间相同）。单卡每次调用的序号和时间用 `get_op_instances`。Host 对照时 Host 数字只来自 `get_host_context`，device 数字用来自对应卡的工具结果。
 - 不要调用 `get_overview`。引用数字时带上范围（哪张卡 / 哪个 chunk / 层）。

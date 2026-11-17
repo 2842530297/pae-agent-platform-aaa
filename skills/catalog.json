@@ -14,7 +14,9 @@
         "compare_chunks",
         "list_cards",
         "get_comm",
-        "compare_cards"
+        "compare_cards",
+        "get_op_instances",
+        "align_op"
       ],
       "hint": "#workload-analysis"
     },

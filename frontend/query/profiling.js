@@ -751,6 +751,274 @@ function () {
     return clip({ n: items.length, cards: items });
   }
 
+  var INST_LIMIT = 30;
+  var ALIGN_LIMIT = 30;
+
+  function cardSpecs(st, args) {
+    var specs = [];
+    if (args.cards && args.cards.length) specs = args.cards.slice(0, 8);
+    else {
+      if (args.a) specs.push(args.a);
+      if (args.b) specs.push(args.b);
+      if (args.card && !specs.length) specs.push(args.card);
+    }
+    if (!specs.length) {
+      cardsOf(st).forEach(function (c) {
+        if (!c.err && specs.length < 8) specs.push(c.key);
+      });
+    }
+    var seen = {};
+    var out = [];
+    specs.forEach(function (s) {
+      var k = String(s);
+      if (seen[k]) return;
+      seen[k] = true;
+      out.push(s);
+    });
+    return out.slice(0, 8);
+  }
+
+  function numField(map, row, key) {
+    if (!map || !map.has || !map.has(key)) return null;
+    var csv = csvApi();
+    var raw = map.get(row, key);
+    var n = csv && csv.num ? csv.num(raw) : +raw;
+    return n === n ? n : null;
+  }
+
+  function openMany(st, args) {
+    var miss = needRec(st);
+    if (miss) return miss;
+    var specs = cardSpecs(st, args);
+    if (!specs.length) return { error: '当前数据集没有卡列表。' };
+    var opened = [];
+    specs.forEach(function (spec) {
+      var one = stateForCard(st, spec);
+      if (!one || one.error) {
+        opened.push({ card: String(spec), error: (one && one.error) || '无法解析卡', candidates: one && one.candidates });
+        return;
+      }
+      var seg = segGet(one.segs, one.cardKey);
+      if (!seg || !seg.rows) {
+        opened.push({ card: one.label, cardKey: one.cardKey, error: '这张卡的算子明细还没解析。' });
+        return;
+      }
+      var meta = cardOfKey(one, one.cardKey) || {};
+      opened.push({
+        card: one.label,
+        cardKey: one.cardKey,
+        pp: meta.pp,
+        tp: meta.tp,
+        ep: meta.ep,
+        minStart: seg.minStart || 0,
+        seg: seg
+      });
+    });
+    return { opened: opened };
+  }
+
+  function collectInstances(seg, q, t0, t1) {
+    var map = seg.map;
+    var rows = seg.rows || [];
+    var items = [];
+    if (!map || !map.has || !map.has('name')) return items;
+    var hasShape = map.has('shapes');
+    for (var i = 1; i < rows.length; i++) {
+      var row = rows[i];
+      if (!row) continue;
+      var name = map.getTrim ? map.getTrim(row, 'name') : map.get(row, 'name');
+      if (!name) continue;
+      if (String(name).toLowerCase().indexOf(q) < 0) continue;
+      var startUs = numField(map, row, 'start');
+      if (startUs == null) continue;
+      if (t0 != null && startUs < t0) continue;
+      if (t1 != null && startUs > t1) continue;
+      var durUs = numField(map, row, 'dur');
+      var shape = '';
+      if (hasShape) {
+        shape = map.getTrim ? (map.getTrim(row, 'shapes') || '') : String(map.get(row, 'shapes') || '');
+        if (shape.length > 200) shape = shape.slice(0, 200) + '…';
+      }
+      items.push({ name: String(name), shape: shape, startUs: startUs, durUs: durUs });
+    }
+    items.sort(function (a, b) { return a.startUs - b.startUs || a.durUs - b.durUs; });
+    return items;
+  }
+
+  function boundNum(v) {
+    if (v == null || v === '') return null;
+    var n = +v;
+    return n === n ? n : null;
+  }
+
+  function get_op_instances(args, stIn) {
+    args = args || {};
+    var q = String(args.q || args.name || '').trim().toLowerCase();
+    if (!q) return { error: '请提供 q（算子名子串）。' };
+    var many = openMany(stateOf(stIn), args);
+    if (many.error) return many;
+    var limit = Math.min(Math.max(+args.limit || INST_LIMIT, 1), INST_LIMIT);
+    var t0 = boundNum(args.t0);
+    var t1 = boundNum(args.t1);
+    var cards = many.opened.map(function (one) {
+      if (one.error) return { card: one.card, cardKey: one.cardKey, error: one.error, candidates: one.candidates };
+      var all = collectInstances(one.seg, q, t0, t1);
+      var shown = all.slice(0, limit);
+      var row = {
+        card: one.card,
+        cardKey: one.cardKey,
+        pp: one.pp,
+        tp: one.tp,
+        ep: one.ep,
+        minStart: one.minStart,
+        n: all.length,
+        instances: shown.map(function (it, idx) {
+          return { index: idx + 1, name: it.name, shape: it.shape, startUs: it.startUs, durUs: it.durUs };
+        })
+      };
+      if (all.length > shown.length) {
+        row.truncated = true;
+        row.omitted = all.length - shown.length;
+      }
+      return row;
+    });
+    return { q: q, t0: t0, t1: t1, cards: cards };
+  }
+
+  function alignByPosition(lists, offset, limit, onlyIndex) {
+    var maxN = 0;
+    var minN = lists.length ? Infinity : 0;
+    lists.forEach(function (list) {
+      if (list.items.length > maxN) maxN = list.items.length;
+      if (list.items.length < minN) minN = list.items.length;
+    });
+    if (!isFinite(minN)) minN = 0;
+    var from = onlyIndex != null ? onlyIndex - 1 : Math.max(offset || 0, 0);
+    var last = onlyIndex != null ? onlyIndex : maxN;
+    var groups = [];
+    var hidden = 0;
+    for (var i = from; i < last; i++) {
+      var cards = [];
+      var missing = [];
+      lists.forEach(function (list) {
+        var it = list.items[i];
+        var meta = list.meta;
+        if (!it) {
+          missing.push({ card: meta.card, cardKey: meta.cardKey });
+          return;
+        }
+        cards.push({
+          card: meta.card,
+          cardKey: meta.cardKey,
+          pp: meta.pp,
+          tp: meta.tp,
+          ep: meta.ep,
+          shape: it.shape,
+          startUs: it.startUs,
+          durUs: it.durUs
+        });
+      });
+      if (cards.length < 2 && onlyIndex == null) continue;
+      if (onlyIndex == null && groups.length >= limit) { hidden++; continue; }
+      groups.push({
+        index: i + 1,
+        n: cards.length,
+        cards: cards,
+        missing: missing.length ? missing : undefined
+      });
+    }
+    var unmatched = [];
+    var unmatchedN = 0;
+    lists.forEach(function (list) {
+      var n = Math.max(0, list.items.length - minN);
+      unmatchedN += n;
+      if (n) unmatched.push({ card: list.meta.card, cardKey: list.meta.cardKey, n: n });
+    });
+    var counts = lists.map(function (list) {
+      return { card: list.meta.card, cardKey: list.meta.cardKey, n: list.items.length };
+    });
+    return {
+      groups: groups,
+      counts: counts,
+      unmatchedN: unmatchedN,
+      unmatched: unmatched,
+      truncated: hidden > 0,
+      omitted: hidden
+    };
+  }
+
+  function align_op(args, stIn) {
+    args = args || {};
+    var q = String(args.q || args.name || '').trim().toLowerCase();
+    if (!q) return { error: '请提供 q（算子名子串）。' };
+    var many = openMany(stateOf(stIn), args);
+    if (many.error) return many;
+    var onlyIndex = boundNum(args.index);
+    if (onlyIndex != null) onlyIndex = Math.round(onlyIndex);
+    if (onlyIndex != null && onlyIndex < 1) return { error: 'index 从 1 开始，表示各卡上按执行顺序的第几次。' };
+    var offset = Math.max(Math.round(boundNum(args.offset) || 0), 0);
+    var byName = {};
+    var nameOrder = [];
+    var clocks = [];
+    many.opened.forEach(function (one) {
+      if (one.error) {
+        clocks.push({ card: one.card, cardKey: one.cardKey, error: one.error });
+        return;
+      }
+      clocks.push({ card: one.card, cardKey: one.cardKey, pp: one.pp, minStart: one.minStart });
+      var items = collectInstances(one.seg, q, null, null);
+      items.forEach(function (it) {
+        var bucket = byName[it.name];
+        if (!bucket) {
+          bucket = { name: it.name, n: 0, lists: [] };
+          byName[it.name] = bucket;
+          nameOrder.push(it.name);
+        }
+        var list = null;
+        for (var i = 0; i < bucket.lists.length; i++) {
+          if (bucket.lists[i].meta.cardKey === one.cardKey) { list = bucket.lists[i]; break; }
+        }
+        if (!list) {
+          list = { meta: one, items: [] };
+          bucket.lists.push(list);
+        }
+        list.items.push(it);
+        bucket.n++;
+      });
+    });
+    nameOrder.sort(function (a, b) { return byName[b].n - byName[a].n; });
+    var names = [];
+    var left = ALIGN_LIMIT;
+    var truncated = false;
+    nameOrder.forEach(function (name) {
+      var bucket = byName[name];
+      var aligned = alignByPosition(bucket.lists, offset, left, onlyIndex);
+      if (aligned.groups.length || aligned.unmatchedN) {
+        names.push({
+          name: name,
+          nGroups: aligned.groups.length,
+          counts: aligned.counts,
+          groups: aligned.groups,
+          unmatchedN: aligned.unmatchedN,
+          unmatched: aligned.unmatched,
+          truncated: aligned.truncated || undefined,
+          omitted: aligned.omitted || undefined
+        });
+      }
+      left -= aligned.groups.length;
+      if (aligned.truncated) truncated = true;
+    });
+    return {
+      q: q,
+      by: 'index',
+      index: onlyIndex,
+      offset: onlyIndex == null ? offset : undefined,
+      clocks: clocks,
+      names: names,
+      truncated: truncated || undefined
+    };
+  }
+
   function list_cards(args, stIn) {
     var st = stateOf(stIn);
     var miss = needRec(st);
@@ -817,7 +1085,9 @@ function () {
       compare_chunks: function (a) { return compare_chunks(a, st); },
       list_cards: function (a) { return list_cards(a, st); },
       get_comm: function (a) { return get_comm(a, st); },
-      compare_cards: function (a) { return compare_cards(a, st); }
+      compare_cards: function (a) { return compare_cards(a, st); },
+      get_op_instances: function (a) { return get_op_instances(a, st); },
+      align_op: function (a) { return align_op(a, st); }
     };
   }
 
@@ -833,6 +1103,8 @@ function () {
     list_cards: list_cards,
     get_comm: get_comm,
     compare_cards: compare_cards,
+    get_op_instances: get_op_instances,
+    align_op: align_op,
     resolveCard: resolveCard,
     MAX_BYTES: MAX_BYTES,
     HOT_MAX: HOT_MAX

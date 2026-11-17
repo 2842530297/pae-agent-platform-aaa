@@ -9,11 +9,10 @@
   const { GIB, DEVICE_HBM_GB, loadMemoryDefaults, kvBytesPerToken, normalizeModelKey } = KVC.common;
   const { normalizeDeviceFamily, resolveWorldSize, deviceHbmKey: resolveDeviceHbmKey } = KVC.device;
   const { resolveBlockLayout, resolveHybridBlockSize } = KVC.layout;
-  const { v4kvLayout, v4WeightPerRankStructural } = KVC.layoutV4;
-  const { isV41, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency,
-    v41ConcurrencySweep } = KVC.layoutV41;
+  const { v4kvLayout } = KVC.layoutV4;
+  const { isV41, v41kvLayout, v41MaxConcurrency, v41ConcurrencySweep } = KVC.layoutV41;
   const { glmDsaLayout } = KVC.layoutGlm;
-  const { effectiveConcurrency, epAwareWeightPerNpu } = KVC.analysis;
+  const { effectiveConcurrency } = KVC.analysis;
 
   // chat 模板 token 的常量与换算放在 common.js（纯函数，便于单测）；这里只做再导出。
   const { chatTemplateTokens, CHAT_TEMPLATE_TOKENS } = KVC.common;
@@ -198,13 +197,6 @@
       weightPerNpu = opts.weightGb / tp;
       weightSrc = "weight_gb/TP";
     }
-    // V4.1 结构权重(无显式覆盖时使用)
-    if (v41Layout && !(weightPerNpuSource || "").startsWith("cli_override")
-        && weightPerNpuSource !== "checkpoint_actual") {
-      const sw = v41WeightPerRank(profile, tp, Math.trunc(dget(combo, "ep", null) || tp),
-        { dsaCp: opts.enableDsaCp });
-      if (sw) { weightPerNpu = sw[0]; weightSrc = "v41_ckpt_analytic"; weightSplit = sw[2]; }
-    }
     // 量化格式 weight residual 钩子
     const residualMap = dget(defaults, "weight_residual_gb_per_rank_by_quant", null) || {};
     const quantKey = normalizeModelKey(quantization || "");
@@ -220,46 +212,6 @@
       weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
     }
 
-    // 模型目录(visualizer)权重仓库实测总量 → 每卡权重:
-    // 用引擎自身在 TP1/EP1 的"全模型权重"求分片比例,再乘目录总量(weight_full_gb,GIB)。
-    {
-      const wFull = parseFloat(dget(opts, "weightFullGb", null));
-      // 只有"未定标"的权重口径才用目录总量缩放;v4/v41 的结构推导与日志锚点已校准,跳过
-      const calibrated = /^(v4_ckpt_analytic|v41_ckpt_analytic)/.test(String(weightSrc || ""))
-        || String(weightPerNpuSource || "").startsWith("cli_override")
-        || weightPerNpuSource === "checkpoint_actual";
-      if (Number.isFinite(wFull) && wFull > 0 && !calibrated) {
-        let fullEst = 0;
-        try {
-          if (v4Layout) {
-            const swFull = v4WeightPerRankStructural(profile, 1, 1,
-              String(quantization || ""), true, true,
-              { expertDtype: opts.expertDtype, dsaCp: opts.enableDsaCp });
-            fullEst = swFull ? swFull[0] : 0;
-          } else if (v41Layout) {
-            const swFull = v41WeightPerRank(profile, 1, 1, { dsaCp: opts.enableDsaCp });
-            fullEst = swFull ? swFull[0] : 0;
-          } else {
-            const swFull = epAwareWeightPerNpu(profile, { tp: 1, ep: 1 });
-            fullEst = swFull ? swFull[0] : 0;
-          }
-        } catch (e) { fullEst = 0; }
-        if (fullEst > 0) {
-          const scaleK = wFull / fullEst;
-          weightPerNpu *= scaleK;
-          weightSrc += `+catalog_total(×${roundN(scaleK, 3)})`;
-          const split = opts.weightSplit;
-          if (split && typeof split === "object") {
-            for (const key of Object.keys(split)) {
-              const it = split[key];
-              if (!Array.isArray(it)) continue;
-              if (typeof it[0] === "number") it[0] = roundN(it[0] * scaleK, 4);
-              if (typeof it[2] === "number") it[2] = roundN(it[2] * scaleK, 4);
-            }
-          }
-        }
-      }
-    }
 
     const freeHbm = hbm - osRes;
     const vllmBudget = freeHbm * util;
@@ -294,7 +246,6 @@
       const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
       const runningHeld = Math.trunc(v41Layout.running_held_blocks_per_request) || steady;
       const prefillChunk = Math.trunc(v41Layout.prefill_chunk_blocks_per_request) || 0;
-      const prefillOverlap = Math.trunc(v41Layout.prefill_overlap_blocks) || 0;
       const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
       // KV Cache Size 随当前 numBlocks / mml 计算(不再固定成某次实测值,参数变化要跟着变)
       const maxConcVllm = admAtMax ? numBlocks / admAtMax : 0;
@@ -327,7 +278,6 @@
         steady_blocks_per_request: steady,
         transient_blocks_per_request: transient,
         prefill_chunk_blocks_per_request: prefillChunk,
-        prefill_overlap_blocks: prefillOverlap,
         running_held_blocks_per_request: runningHeld,
         admission_at_max_model_len: admAtMax,
       };
@@ -367,15 +317,12 @@
         steady_blocks_per_request: steady,
         transient_blocks_per_request: transient,
         prefill_chunk_blocks_per_request: prefillChunk,
-        prefill_overlap_blocks: prefillOverlap,
         running_held_blocks_per_request: runningHeld,
         admission_required_blocks: required,
         // async scheduling 的可见影响:在飞批次深度与在飞 token 窗口
         max_concurrent_batches: asyncDepth,
         in_flight_tokens: v41Layout.in_flight_tokens,
         effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
-        weight_rows: v41WeightRows(profile, Math.trunc(combo.tp),
-          Math.trunc(dget(combo, "ep", null) || combo.tp), { dsaCp: opts.enableDsaCp }),
         v41_layout: v41Layout,
       });
     }
@@ -530,13 +477,6 @@
         available_kv_gb: roundN(availableKvDp, 4),
         kv_bytes_per_token: v4Layout.effective_bytes_per_token,
         kv_bytes_source: "v4_structural_layered",
-        weight_rows: (function () {
-          const sw = v4WeightPerRankStructural(
-            profile, tp, Math.trunc(dget(combo, "ep", null) || tp),
-            quantization, undefined, undefined,
-            { expertDtype: opts.expertDtype, dsaCp: opts.enableDsaCp });
-          return sw && sw[2] ? sw[2] : null;
-        })(),
         per_request_kv_gb: roundN(perReq, 6),
         max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
         block_size: blockSize,
@@ -924,6 +864,7 @@
       maxModelLen: resolvedMaxModelLen,
       runtimeSpecTokens: runtimeSpec,
       promptTokens: inputLen,
+      outputTokens: outputLen,
       // KV 缓存精度:auto/fp8 → A5 packed 页;bf16 → 未打包(同 V4 口径)
       kvCacheDtype: kvCacheDtype,
       asyncDepth: asyncDepthAll,
@@ -973,43 +914,11 @@
           const viewBd = KVC.pp.stageWeightBreakdown(profile, view, ppInner);
           view.weight_breakdown = viewBd;
           view.weight_gb = dget(viewBd || {}, "weight_gb", weightGb);
-          let [sEpWeight, sEpSrc, sEpSplit] = epAwareWeightPerNpu(view, combo);
-          if (v4Layout) {
-            const sw = v4WeightPerRankStructural(
-              view, Math.trunc(combo.tp),
-              Math.trunc(dget(combo, "ep", null) || combo.tp),
-              String(dget(parallel, "quantization", null) || ""),
-              st.first, st.last, { expertDtype: expertDtype, dsaCp: enableDsaCp });
-            if (sw !== null) {
-              sEpWeight = sw[0];
-              sEpSrc = "v4_ckpt_analytic_structural";
-              const tpC = Math.trunc(combo.tp);
-              const epC = Math.trunc(dget(combo, "ep", null) || combo.tp);
-              const b4 = sw[1] || {};
-              if (Object.keys(b4).length > 0) {
-                sEpSplit = {
-                  "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer": [
-                    dget(b4, "replicated", null), "复制", dget(b4, "replicated_full", null)],
-                  ...(dget(b4, "attn_tp", 0) ? {
-                    [`wq_b（DSA CP 关 → ÷TP${tpC}）`]: [
-                      dget(b4, "attn_tp", null), `÷TP${tpC}`, dget(b4, "attn_tp_full", null)],
-                  } : {}),
-                  "routed experts（w8a8）": [
-                    dget(b4, "routed_ep", null), `÷EP${epC}`, dget(b4, "routed_full", null)],
-                  "shared experts": [
-                    dget(b4, "shared_replicated", null), "复制", dget(b4, "shared_full", null)],
-                  "wo_a/wo_b（BF16）": [
-                    dget(b4, "wo_tp", null), `÷TP${tpC}`, dget(b4, "wo_full", null)],
-                  "embed_tokens（BF16）+ lm_head（F32）": [
-                    dget(b4, "embed_lmhead_tp", null), `÷TP${tpC}`, dget(b4, "embed_lmhead_full", null)],
-                  "MTP draft（attn 复制 + experts ÷EP + e/h_proj 复制 + emb,head ÷TP）": [
-                    dget(b4, "mtp", null), "混合", dget(b4, "mtp_full", null)],
-                };
-              } else {
-                sEpSplit = {};
-              }
-            }
-          }
+          // 每 stage 权重同样只认实读值（按 stage 目录总量分摊）
+          const stageFull = parseFloat(dget(view, "weight_gb", null));
+          const sEpWeight = Number.isFinite(stageFull) && stageFull > 0 ? stageFull : 0;
+          const sEpSrc = "checkpoint_actual_stage";
+          const sEpSplit = null;
           const sKv = kvBytesPerToken(view, model, defaults, runtimeSpec);
           const sBl = resolveBlockLayout(view, defaults, runtimeSpec, prefixOn);
           const sV4 = v4Layout ? v4kvLayout(view, defaults, v4LaunchBs, seqLen, {
@@ -1101,52 +1010,20 @@
         continue;
       }
 
-      let [epWeight, epSrc, epSplit] = epAwareWeightPerNpu(profile, combo);
-      // 权重仓库实读值(checkpoint safetensors header)优先于一切结构推导:
-      // 同一模型的不同量化仓库(如 Eco-Tech/...-w8a8)字节不同,结构推导只能给
-      // 官方 checkpoint 的值。UI 已实读时传进来,保证「KV Cache Memory 预估」的
-      // weight_per_npu 与「显存构成」用同一个数,预算链/num_blocks/并发一起跟着变。
+      // 每卡权重只来自 checkpoint 实读（weight_full_gb 由目录仓库总量给出）。
+      // 结构推导已删除：它是按模型族硬编码的常量表，与真实 checkpoint 逐行不符
+      // （V4.1 缺 head、compressor/indexer 层数错），且会掩盖实读失败。
       const ckptWeightGb = parseFloat(dget(parallel, "checkpoint_weight_gb_per_npu", null));
-      if (Number.isFinite(ckptWeightGb) && ckptWeightGb > 0) {
-        epWeight = ckptWeightGb;
-        epSrc = "checkpoint_actual";
+      const fullGb = parseFloat(dget(parallel, "weight_full_gb", null));
+      if (!(Number.isFinite(ckptWeightGb) && ckptWeightGb > 0)) {
+        throw new Error(
+          "无法计算每卡权重：未取得 checkpoint 实读值。"
+          + "请等待左上角「权重清单」加载完成（会从 ModelScope 拉取 safetensors header 求和），"
+          + "或确认该模型的权重仓库可访问。");
       }
-      if (v4Layout && epSrc !== "checkpoint_actual") {
-        const sw = v4WeightPerRankStructural(
-          profile, Math.trunc(combo.tp),
-          Math.trunc(dget(combo, "ep", null) || combo.tp),
-          String(dget(parallel, "quantization", null) || ""),
-          undefined, undefined, { expertDtype: expertDtype, dsaCp: enableDsaCp });
-        if (sw !== null) {
-          epWeight = sw[0];
-          epSrc = "v4_ckpt_analytic_structural";
-          const tpC = Math.trunc(combo.tp);
-          const epC = Math.trunc(dget(combo, "ep", null) || combo.tp);
-          const b4 = sw[1] || {};
-          if (Object.keys(b4).length > 0) {
-            epSplit = {
-              "attention 侧投影（wq_a/wkv/wq_b）+ router gate + compressor/indexer":
-                [dget(b4, "replicated", null), "复制", dget(b4, "replicated_full", null)],
-              ...(dget(b4, "attn_tp", 0) ? {
-                [`wq_b（DSA CP 关 → ÷TP${tpC}）`]:
-                  [dget(b4, "attn_tp", null), `÷TP${tpC}`, dget(b4, "attn_tp_full", null)],
-              } : {}),
-              "routed experts（w8a8）":
-                [dget(b4, "routed_ep", null), `÷EP${epC}`, dget(b4, "routed_full", null)],
-              "shared experts":
-                [dget(b4, "shared_replicated", null), "复制", dget(b4, "shared_full", null)],
-              "wo_a/wo_b（BF16）":
-                [dget(b4, "wo_tp", null), `÷TP${tpC}`, dget(b4, "wo_full", null)],
-              "embed_tokens（BF16）+ lm_head（F32）":
-                [dget(b4, "embed_lmhead_tp", null), `÷TP${tpC}`, dget(b4, "embed_lmhead_full", null)],
-              "MTP draft（attn 复制 + experts ÷EP + e/h_proj 复制 + emb,head ÷TP）":
-                [dget(b4, "mtp", null), "混合", dget(b4, "mtp_full", null)],
-            };
-          } else {
-            epSplit = {};
-          }
-        }
-      }
+      const epWeight = ckptWeightGb;
+      const epSrc = "checkpoint_actual";
+      const epSplit = null;
       results.push(evaluateCombo(combo, {
         weightGb: weightGb,
         kvSource: kvSource,
@@ -1307,11 +1184,17 @@
     const numNpus = Math.trunc(dget(input, "num_npus", null) || 0);
     const deviceType = dget(input, "device_type", null) || "";
     // input_len 默认已是最终 prompt 长度(UI 会先把 chat 模板增量折算进去);
-    // API 调用方也可以传原始 input_len + chat_template,由引擎补固定增量
-    // (none=0 / chat-thinking=83 / chat-no-thinking=4;未知模式按 0)。
+    // API 调用方也可以传原始 input_len + chat_template,由引擎补固定增量。
+    // 增量按模型族查表(common.js CHAT_TEMPLATE_TOKENS);未校准的族返回 null → 按 0 计。
+    // model_type 直接取自 input.model_config（profile 在本函数更靠后才构建）。
     const chatMode = dget(input, "chat_template", null);
-    const inputLen = Math.trunc(dget(input, "input_len", null) || 0)
-      + (chatMode ? chatTemplateTokens(chatMode) : 0);
+    const chatModelType = dget(dget(input, "model_config", null), "model_type", null)
+      || dget(input, "model_type", null);
+    const chatTokenRaw = chatMode
+      ? chatTemplateTokens(chatMode, chatModelType) : 0;
+    const chatTokens = (chatTokenRaw === null) ? 0 : chatTokenRaw;
+    const chatTemplateCalibrated = (chatTokenRaw !== null);
+    const inputLen = Math.trunc(dget(input, "input_len", null) || 0) + chatTokens;
     const outputLen = Math.trunc(dget(input, "output_len", null) || 0);
     if (!(model && quantization && numNpus && deviceType)) {
       throw new Error(

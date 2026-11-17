@@ -1,8 +1,8 @@
 /* structure.js — 权重分片表(逐模块:模块/计算式/全模型 B/分片/每卡 B)。
    所有模型统一从 ModelScope 读取 checkpoint 的 safetensors header,按模块汇总真实字节
-   (see js/checkpoint.js);只有在没有仓库(自定义 config)或读取失败时才显示引擎分片的
-   同构模块表。相关约束:engram 记 host(每卡 0),实读结果经 endWeightLoad 回流到预算链,
-   保证「KV Cache Memory 预估」与「显存构成」的权重是同源值。 */
+   (see js/checkpoint.js)。结构推导已删除(方案 A,2026-11-17):读不到 checkpoint 时
+   直接显示失败原因,不再回退到硬编码常量表。engram 记 host(每卡 0),实读结果经
+   endWeightLoad 回流到预算链,保证「KV Cache Memory 预估」与「显存构成」同源。 */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
@@ -92,81 +92,15 @@
       block("Spec weight", specRows, "当前未启用 spec（spec tokens = 0）或权重中不含 draft 张量");
   }
 
-  /** 引擎分片(粗粒度)转成同构模块表,作为 checkpoint 读取前的占位。 */
-  function fallbackRows(kv, c) {
-    const split = dget(c, "weight_per_rank_split", null);
-    if (!split || !Object.keys(split).length) return null;
-    const bd = dget(kv, "weight_breakdown", null) || {};
-    const ruleMult = (rule) => {
-      let m = rule.match(/÷EP(\d+)/);
-      if (m) return parseInt(m[1], 10);
-      m = rule.match(/÷TP(\d+)/);
-      if (m) return parseInt(m[1], 10);
-      if (rule === "复制") return 1;
-      return null;
-    };
-    const rows = [];
-    let totalFull = 0;
-    for (const key of Object.keys(split)) {
-      const item = split[key];
-      const perGb = Number(item[0]) || 0;
-      const rule = String(item[1] || "");
-      const mult = ruleMult(rule);
-      const fullBytes = mult === null ? null : perGb * mult * GIB;
-      if (fullBytes !== null) totalFull += fullBytes;
-      rows.push({
-        module: key,
-        formula: splitFormula(key, bd),
-        full_bytes: fullBytes,
-        shard: rule,
-        per_bytes: perGb * GIB,
-      });
-    }
-    return { rows: rows, totalFullBytes: totalFull };
-  }
-
-  function splitFormula(key, bd) {
-    const num = (v) => (v === null || v === undefined ? "?" : Number(v));
-    const q = bd.quant_llm_gb, rf = bd.routed_fraction;
-    if (key === "routed experts" || key === "MTP routed") {
-      if (q !== undefined && rf !== undefined) {
-        return (key === "MTP routed" ? `mtp_gb(${num(bd.mtp_gb)})` : `quant_llm_gb(${num(q)})`)
-          + ` × routed_fraction(${num(rf)})`;
-      }
-      if (bd.routed_experts_params_b !== undefined) {
-        return `routed_experts_params_b(${num(bd.routed_experts_params_b)}) × quant_bytes(${num(bd.quant_bytes)})`;
-      }
-    }
-    if (key === "rest（attn/linear/shared）" || key === "MTP rest") {
-      if (q !== undefined && rf !== undefined) {
-        return (key === "MTP rest" ? `mtp_gb(${num(bd.mtp_gb)})` : `quant_llm_gb(${num(q)})`)
-          + ` × (1 − routed_fraction(${num(rf)}))`;
-      }
-    }
-    if (key === "embedding + lm_head") return `embedding_lm_head_gb(${num(bd.embedding_lm_head_gb)})`;
-    if (key === "MTP 头") return `mtp_gb(${num(bd.mtp_gb)})`;
-    if (key === "vision tower") return `vision_gb(${num(bd.vision_gb)})`;
-    if (key === "w4a8 scale/offset") return `w4a8_scale_offset_gb(${num(bd.w4a8_scale_offset_gb)})`;
-    if (key === "routed experts + scale") {
-      return `routed_experts_params_b(${num(bd.routed_experts_params_b)}) × quant_bytes(${num(bd.quant_bytes)}) + scale`;
-    }
-    if (key === "shared/dense_mlp + attn + linear + gate") {
-      return `shared(${num(bd.shared_expert_params_b)}) + dense_mlp(${num(bd.dense_mlp_params_b)})`
-        + ` + attn(${num(bd.full_attn_params_b)}) + linear + gate(${num(bd.router_gate_params_b)})`;
-    }
-    return "";
-  }
-
-  function renderFallback(host, kv, c) {
-    const fb = fallbackRows(kv, c);
-    if (!fb) { host.innerHTML = ""; return false; }
-    const target = (Number(c.weight_per_npu_gb) || 0) * GIB;
-    // 每卡合计与引擎保持一致:粗粒度行的每卡值按比例归一到 weight_per_npu_gb
-    const perSum = fb.rows.reduce((a, r) => a + r.per_bytes, 0);
-    const k = perSum > 0 && target > 0 ? target / perSum : 1;
-    if (Math.abs(k - 1) > 1e-9) for (const r of fb.rows) r.per_bytes *= k;
-    renderBlocks(host, fb.rows);
-    return true;
+  /** 权重读取失败时的错误提示（不再回退到结构推导——已删除）。 */
+  function renderError(host, reason) {
+    const msg = String(reason || "未知原因");
+    host.innerHTML = `<div class="weight-block-error">` +
+      `<div class="wb-error-title">无法读取权重</div>` +
+      `<div class="wb-error-body">${esc(msg)}</div>` +
+      `<div class="wb-error-hint">每卡权重只来自 checkpoint 实读（ModelScope safetensors header 求和）。` +
+      `请检查网络、模型仓库是否存在，或稍后重试。</div>` +
+      `</div>`;
   }
 
   // ---------- checkpoint 读取 ----------
@@ -179,12 +113,17 @@
 
   function checkpointOptions(kv, c) {
     const cfg = innerConfig() || {};
+    const st = (KVC.app && KVC.app.state) || {};
     return {
       tp: Number(c.tp) || 1,
       ep: Number(c.ep) || Number(c.tp) || 1,
       isMoe: isMoeFromConfig(cfg, kv),
       mainLayers: Math.trunc(Number(cfg.num_hidden_layers) || 0),
       enableMtp: Number(kv.num_speculative_tokens) > 0,
+      // attention 分片规则按模型族查表（checkpoint.js ATTENTION_SUBMODULE）
+      modelType: String(cfg.model_type || ""),
+      // DSA CP：开 = wq_b 复制，关 = ÷TP（deepseek_v41/model.py:407）
+      dsaCp: st.enableDsaCp !== false,
     };
   }
 
@@ -216,11 +155,12 @@
         app.endWeightLoad({ owner: owner, repo: repo, fullBytes: res.totalFullBytes,
           perBytes: totalPer(res.rows) });
       }
-    }).catch(() => {
+    }).catch((err) => {
       if (seq !== renderSeq) return;
-      // 读不到 checkpoint 时退回引擎分片(同构模块表),保证仍有数字可看
-      renderFallback(host, kv, c);
-      if (app.endWeightLoad) app.endWeightLoad({ error: true });
+      // 结构推导已删除：读不到 checkpoint 直接给原因，不再回退到硬编码常量表
+      const reason = (err && err.message) ? err.message : String(err);
+      renderError(host, reason);
+      if (app.endWeightLoad) app.endWeightLoad({ error: true, reason: reason });
     });
   }
 
@@ -237,12 +177,18 @@
     const owner = (variant && variant.owner) || "Eco-Tech";
     const repo = variant && variant.repo;
     if (!repo || !KVC.checkpoint) {
-      // 无目录仓库(自定义 config):直接用引擎分片的同构表
-      renderFallback(host, kv, c);
-      if (KVC.app && KVC.app.endWeightLoad) KVC.app.endWeightLoad({ error: true });
+      // 无仓库(自定义 config)：无法实读，直接报错
+      const reason = !repo
+        ? `该模型在目录中没有权重仓库（model=${c.model || "?"}），无法实读权重。`
+        : "checkpoint 模块未加载。";
+      renderError(host, reason);
+      if (KVC.app && KVC.app.endWeightLoad) KVC.app.endWeightLoad({ error: true, reason: reason });
       return;
     }
     const opts = checkpointOptions(kv, c);
+    // 缓存里已有这个仓库的原始张量列表时，直接同步出表（不重复请求网络）。
+    // 参数（TP/EP/spec/DSA CP）变化会改变分片结果，所以每次都要重算 rowsFromTensors，
+    // 但原始张量来自缓存，无网络开销。
     const cached = KVC.checkpoint.rowsFromCache(owner, repo, opts);
     if (cached && cached.rows.length) {
       // 已拉过该仓库:同步渲染,参数(TP/EP/spec)变化时不闪烁

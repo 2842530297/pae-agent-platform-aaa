@@ -14,19 +14,32 @@
   // 键直接用下拉框的显示名(A2/A3/950PR/950DT),不再用 a2/a5-dt 这类别名
   const DEVICE_HBM_GB = { A2: 64, A3: 64, "950PR": 128, "950DT": 96 };
 
-  // chat 模板的固定 token 开销。取值来自 2026-10-30 在 vllm-ascend v0.30.0 +
-  // DeepSeek-V4 上的实测（渲染空内容即得，与用户内容无关）：
-  //   none             —— 裸 prompt（/v1/completions），不加 token
-  //   chat-thinking    —— /v1/chat/completions 默认（thinking 开）= 1 BOS + 79 提示词 + 3 特殊 token
-  //   chat-no-thinking —— chat 模板 + enable_thinking=false = BOS + 两个角色标记 + </think>
-  // 只对 DSV4 的模板成立；其它模型请按各自 tokenizer 核对后再启用。
-  const CHAT_TEMPLATE_TOKENS = { none: 0, "chat-thinking": 83, "chat-no-thinking": 4 };
+  // chat 模板的固定 token 开销，按模板族（= model_config.model_type）分组。
+  // 只有实测过的族才给数值；未登记的族返回 null（未知），由调用方降级为 0 并在 UI 提示。
+  //   none             —— 裸 prompt（/v1/completions），不加 token，所有族恒 0
+  //   chat-thinking    —— /v1/chat/completions 默认（thinking 开）
+  //   chat-no-thinking —— chat 模板 + enable_thinking=false
+  //
+  // DeepSeek-V4（2026-10-30 实测渲染空内容，与用户内容无关）：
+  //   thinking 开 = 1 BOS + 79 提示词 + 3 特殊 token = 83；关 = BOS + 两个角色标记 + </think> = 4
+  // DeepSeek-V4.1-Flash-1017（2026-11-12 bench 反算）：
+  //   total input ÷ 640 = 16,414，减 random 16,384 ⇒ thinking 开 = 30。
+  //   关 thinking 的分支未校准（模板与 V4 不同，不能搬运 V4 的 4），置 null。
+  const CHAT_TEMPLATE_TOKENS = {
+    deepseek_v4: { none: 0, "chat-thinking": 83, "chat-no-thinking": 4 },
+    deepseek_v41: { none: 0, "chat-thinking": 30, "chat-no-thinking": null },
+  };
 
-  /** 模板模式 → 固定 token 增量；未知模式按 0（裸 prompt）处理。 */
-  function chatTemplateTokens(mode) {
+  /** 模板模式 + 模型族 → 固定 token 增量。
+   *  none 恒 0；族或模式未登记时返回 null（表示"未校准"，调用方按 0 计并提示）。 */
+  function chatTemplateTokens(mode, modelType) {
     const key = String(mode || "none");
-    return Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, key)
-      ? CHAT_TEMPLATE_TOKENS[key] : 0;
+    if (key === "none") return 0;
+    const fam = String(modelType || "").toLowerCase();
+    const row = Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, fam)
+      ? CHAT_TEMPLATE_TOKENS[fam] : null;
+    if (!row || !Object.prototype.hasOwnProperty.call(row, key)) return null;
+    return row[key];
   }
 
   const num = (v) => {

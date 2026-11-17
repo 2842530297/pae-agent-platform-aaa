@@ -121,14 +121,16 @@
       const admReq = zero ? 0 : (num(c.admission_required_blocks) || 0);
       const held = zero ? 0 : (num(c.running_held_blocks_per_request)
         || num(sw0 && sw0.running_held_blocks) || steady);
-      const prefillChunk = zero ? 0 : (num(c.prefill_chunk_blocks_per_request) || 0);
-      const overlap = zero ? 0 : (num(c.prefill_overlap_blocks) || 0);
       const stateTerm = zero ? 0 : (num(v41.state_blocks_per_request) || 0);
       const fullAttn = zero ? 0 : (num(v41.full_attention_blocks_per_request) || steady);
-      const swaGroups = zero ? 0 : (num(v41.sliding_window_groups) || 11);
+      // 组数由引擎按 config 推导后写入 layout，这里不再给硬编码兜底
+      const swaGroups = zero ? 0 : (num(v41.sliding_window_groups) || 0);
       const swaCap = zero ? 0 : (num(v41.sliding_window_blocks_per_request) || 66);
-      const prefillNeed = zero ? 0
-        : Math.min(inputLen || 0, mnbts) + Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      const prefillChunk = zero ? 0 : (num(c.prefill_chunk_blocks_per_request) || 0);
+      const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      const heldDetail = (v41.running_held_detail && !zero) ? v41.running_held_detail : null;
+      const finalCtx = heldDetail ? Math.trunc(heldDetail.final_context_tokens)
+        : Math.trunc(promptLen || 0);
       rows.push(step("FullAttention 组 block数",
         `cdiv(full_num_tokens(prompt_tokens ${numTxt(inputLen)}), block_size(${bs}))`,
         `${numTxt(fullAttn)} 块`));
@@ -144,12 +146,19 @@
         `${numTxt(admReq)} 块`));
       rows.push(step("每请求prefill分块block数",
         `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}))`
-        + ` + lookahead(${numTxt(Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0)))}),`
+        + ` + lookahead(${numTxt(specTok)}),`
         + ` block_size(${bs})) × 12 + state_blocks_per_request(${numTxt(stateTerm)})`,
         `${numTxt(prefillChunk)} 块`));
-      rows.push(step("每请求decode占用block数",
-        `cdiv(final_context_tokens(${numTxt(promptLen)}), block_size(${bs}))`
-        + ` + prefill_overlap_blocks(${numTxt(overlap)})`,
+      rows.push(step("每请求decode占用block数(终态)",
+        `cdiv(final_context_tokens(${numTxt(finalCtx)})`
+        + ` + 2 × spec_tokens(${numTxt(specTok)}), block_size(${bs}))`
+        + ` + state_blocks_per_request(${numTxt(stateTerm)})`
+        + ` + ${numTxt(swaGroups)} × [ cdiv(final_context_tokens(${numTxt(finalCtx)})`
+        + ` + 2 × spec_tokens(${numTxt(specTok)}), block_size(${bs}))`
+        + ` − ⌊max(0, final_context_tokens(${numTxt(finalCtx)})`
+        + ` − 2 − spec_tokens(${numTxt(specTok)})`
+        + ` − sliding_window(${zero ? 0 : (num(v41.sliding_window) || 128)}) + 1)`
+        + ` ÷ block_size(${bs})⌋ ]`,
         `${numTxt(held)} 块`));
       rows.push(step("KV Cache限制最大并发",
         `1 + ⌊(num_blocks(${numTxt(nb)}) − admission_required_blocks(${numTxt(admReq)})`
@@ -203,7 +212,7 @@
     // 这里统一封一次,保证「实际最大并发」的值与计算式一致。
     const concCapped = (conc != null && mns != null) ? Math.min(conc, mns) : conc;
     rows.push(step("实际最大并发", capExpr,
-      `${concCapped != null ? numTxt(concCapped) : "—"} 个` + (dpEff > 1 && !zero ? "（整机）" : "")));
+      `${concCapped != null ? numTxt(concCapped) : "—"} 个`));
 
     cc.innerHTML =
       `<table class="data budget-table conc-table"><colgroup><col style="width:21%"><col style="width:57%">` +
@@ -220,7 +229,7 @@
           : `num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)} tokens`;
         return `<div class="single-max">` +
           `<div class="sm-head">可容纳最长token</div>` +
-          `<div class="sm-value">${numTxt(singleMax)} tokens</div>` +
+          `<div class="sm-value">${numTxt(singleMax)}</div>` +
           `<div class="sm-formula"><code>${F.escapeHtml(expr)}</code></div>` +
           `</div>`;
       })();
@@ -390,10 +399,7 @@
       steps: [["① 图捕获",
         `npu_graph_base_gib(${F.fmtNum(aclBaseGiB, 3)}) ÷ npu_graph_base_graphs(5 张)`
         + ` × npu_graph_count(${graphCount})`,
-        gibv(graph)],
-        ["② 计入 KV 预算？",
-          "否（在 available_kv 算完后才 capture_model；实际会挤压 KV 池）",
-          "不计入"]] });
+        gibv(graph)]] });
     steps.push({ label: "CANN + PTA + 算子", value: cann, color: "var(--seq-2)",
       steps: [["① 常量项", `CANN context + PTA + 算子（预估 ${F.fmtNum(cannGB, 2)} GiB）`, gibv(cann)]] });
     steps.push({ label: "Device OS", value: osReserved, color: "var(--pie-rest)",
@@ -403,7 +409,7 @@
     renderMetrics([["权重占用", weight, "var(--pie-weight)"]]
       .concat(steps.map((d) => [d.label, d.value, d.color]))
       .concat([["可容纳最长token", singleMaxTokens, "var(--seq-3)",
-        `${F.fmtTokens(singleMaxTokens)} tokens`, ""]]), total);
+        `${F.fmtTokens(singleMaxTokens)}`, ""]]), total);
     const segs = [
       ["权重", weight, "var(--pie-weight)"],
       ...(kvIdx ? [["KV + Index", kvIndex, "var(--pie-kv)"]] : []),

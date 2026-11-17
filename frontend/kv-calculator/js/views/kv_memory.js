@@ -88,15 +88,17 @@
 
   /** 预算链公式块(正常/加载中复用同一结构,加载中各项为 0)。 */
   function budgetFormulaHtml(v) {
+    // 各项 2 位小数；结果（KV Cache Memory）3 位小数，避免小值被舍入成 0/重复
     const g = (x) => `${F.fmtNum(x, 2)} GiB`;
+    const gr = (x) => `${F.fmtNum(x, 3)} GiB`;
     return `<div class="budget-formula">` +
       `<div class="bf-head">KV Cache Memory</div>` +
       `<div class="bf-expr">= (hbm_memory(${g(v.hbm)}) − device_os_reserved(${g(v.os)}))`
       + ` × gpu_memory_utilization(${F.fmtNum(v.util, 2)})`
       + `<br>&nbsp;&nbsp;− weight_per_npu(${g(v.weight)})`
-      + `<br>&nbsp;&nbsp;− non_torch(${g(v.nt)})`
-      + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})</div>` +
-      `<div class="bf-result">= ${g(v.kvAvail)}</div>` +
+      + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})`
+      + `<br>&nbsp;&nbsp;− non_torch(${g(v.nt)})</div>` +
+      `<div class="bf-result">= ${gr(v.kvAvail)}</div>` +
       `<div class="bf-note">其中 non_torch(${g(v.nt)}) = hccl(${g(v.memC.hccl)})`
       + ` + cann(${g(v.memC.cann)})</div>` +
       `</div>`;

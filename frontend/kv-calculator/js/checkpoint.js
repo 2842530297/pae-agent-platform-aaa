@@ -305,23 +305,105 @@
     return Boolean(m && mainLayers > 0 && Number(m[1]) >= mainLayers);
   }
 
-  function divisorFor(category, mod, isMoe, tp, ep) {
-    if (category === "MTP") return mod === "routed_expert" ? ep : tp;
+  /* attention 子模块的并行类 → 每 rank 的除数。
+   *   "replicated"  — ReplicatedLinear / nn.Linear：每 rank 复制全量 → 除数 1
+   *   "tp"          — Column/RowParallelLinear：按 TP 切分       → 除数 tp
+   *   "dsa_cp_gated"— DSA CP 开 = ReplicatedLinear(1)，关 = ColumnParallel(tp)
+   *
+   * 源码（DeepSeek V4 / V4.1 共用同一套 attention 构造）：
+   *   vllm_ascend/models/deepseek_v4/model.py:500-541
+   *   vllm_ascend/models/deepseek_v41/model.py:397-441
+   *     wq_a  = ReplicatedLinear             → replicated
+   *     wkv   = ReplicatedLinear             → replicated
+   *     wq_b  = ReplicatedLinear if self.enable_dsa_cp else ColumnParallelLinear
+   *     wo_a  = ColumnParallelLinear         → tp
+   *     wo_b  = RowParallelLinear            → tp
+   *   vllm_ascend/models/deepseek_v41/indexer.py:58/66/75
+   *     wq_b / weights_proj = ReplicatedLinear，wk = nn.Linear → 全部 replicated
+   *   vllm_ascend/models/deepseek_v41/compressor.py:21/24
+   *     wkv / wgate = nn.Linear              → replicated
+   *   vllm_ascend/models/glm5next/attention.py:79/190
+   *     wq_b / kv_a_proj_with_mqa = ReplicatedLinear → replicated
+   *
+   * 已核对真实 checkpoint（DeepSeek-V4.1-Flash-1017，96,085 张量）：
+   *   张量名形如 layers.N.attn.{wq_a,wkv,wq_b,wo_a,wo_b}，无 fused_wqa_wkv
+   *   （fused 只是 NVIDIA 路径的运行时属性名）。
+   *
+   * 未登记 model_type → 不查表，回退到通用的 ÷TP。 */
+  const ATTENTION_SUBMODULE = {
+    deepseek_v4: {
+      wq_a: "replicated", wkv: "replicated", wq_b: "dsa_cp_gated",
+      wo_a: "tp", wo_b: "tp",
+    },
+    deepseek_v41: {
+      wq_a: "replicated", wkv: "replicated", wq_b: "dsa_cp_gated",
+      wo_a: "tp", wo_b: "tp",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "compressor.wkv": "replicated",
+      "compressor.wgate": "replicated",
+    },
+    glm_moe_dsa: {
+      wq_b: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+    },
+  };
+
+  /** 张量名 → attention 子模块键；非 attention 张量返回 null。
+   *  'layers.14.attn.indexer.wq_b.weight' → 'indexer.wq_b'
+   *  'layers.0.attn.wq_a.weight'          → 'wq_a' */
+  function attentionSubmodule(name) {
+    const n = String(name).toLowerCase();
+    if (!/(^|\.)attn\./.test(n)) return null;
+    const parts = n.split(".attn.").pop().split(".");
+    if ((parts[0] === "indexer" || parts[0] === "compressor") && parts.length > 1) {
+      return parts[0] + "." + parts[1];
+    }
+    return parts[0];
+  }
+
+  /** 分片「语义类别」——决定标签文字，与除数分开：
+   *    "replicated" — 复制到每个 rank，与 TP/EP 无关 → 标签「全量」
+   *    "tp"         — 按 TP 切分（TP=1 时数值不变，但语义仍是 ÷TP1）
+   *    "ep"         — 按 EP 切分
+   *  标签不能由除数反推：TP=1 时 divisor === 1 与「复制」同值，但语义不同。 */
+  function shardKindFor(category, mod, isMoe, tp, ep, ctx) {
+    if (category === "MTP") return mod === "routed_expert" ? "ep" : "tp";
     switch (mod) {
-      case "routed_expert": return ep;
-      case "shared_expert":
-      case "dense_mlp":
-      case "attention":
-      case "vision":
-        return tp;
+      case "routed_expert": return "ep";
+      case "attention": {
+        const c = ctx || {};
+        const table = Object.prototype.hasOwnProperty.call(ATTENTION_SUBMODULE, c.modelType || "")
+          ? ATTENTION_SUBMODULE[c.modelType] : null;
+        const sub = attentionSubmodule(c.tensorName || "");
+        const cls = (table && sub && Object.prototype.hasOwnProperty.call(table, sub))
+          ? table[sub] : "tp";
+        if (cls === "replicated") return "replicated";
+        if (cls === "dsa_cp_gated") return c.dsaCp ? "replicated" : "tp";
+        return "tp";
+      }
       case "embedding":
       case "lm_head":
-        return isMoe ? 1 : tp;
+      case "shared_expert":
+      case "dense_mlp":
+      case "vision":
+        return "tp";
       case "engram":
-        return 1;
       default:
-        return 1;
+        return "replicated";
     }
+  }
+
+  /** 语义类别 → 每 rank 除数。 */
+  function divisorForKind(kind, tp, ep) {
+    if (kind === "replicated") return 1;
+    if (kind === "ep") return Math.max(1, ep);
+    return Math.max(1, tp);
+  }
+
+  function divisorFor(category, mod, isMoe, tp, ep, ctx) {
+    return divisorForKind(shardKindFor(category, mod, isMoe, tp, ep, ctx), tp, ep);
   }
 
   function shortName(name) {
@@ -371,6 +453,9 @@
     const isMoe = Boolean(opts.isMoe);
     const mainLayers = Math.trunc(opts.mainLayers || 0);
     const enableMtp = Boolean(opts.enableMtp);
+    // attention 分片规则需要的上下文：模型族 + DSA CP 开关
+    const modelType = String(opts.modelType || "");
+    const dsaCp = Boolean(opts.dsaCp);
     const groups = new Map();
     let totalFull = 0;
     for (const t of tensors) {
@@ -379,13 +464,16 @@
       if (mtp && !enableMtp) continue;
       const mod = classifyTensor(t.name);
       const category = mtp ? "MTP" : mod;
-      const divisor = divisorFor(category, mod, isMoe, tp, ep);
+      const shardKind = shardKindFor(category, mod, isMoe, tp, ep,
+        { tensorName: t.name, modelType: modelType, dsaCp: dsaCp });
+      const divisor = divisorForKind(shardKind, tp, ep);
       const display = shortName(t.name.replace(/\.\d+(?=\.|$)/g, ".*")).replace(PARAM_SUFFIX, "");
       const key = [category, display, divisor].join("|");
       let g = groups.get(key);
       if (!g) {
         g = {
           module: display, category: category, mod: mod, divisor: divisor,
+          shardKind: shardKind,
           count: 0, full_bytes: 0, per_bytes: 0, sigs: new Map(),
           layers: new Set(), experts: new Set(),
         };
@@ -449,14 +537,12 @@
           row.host = true;
           row.per_bytes = 0;
         } else {
+          // 标签按「语义类别」决定，不能由除数反推：
+          //   TP=1 时 divisor === 1 与「复制」同值，但语义不同（÷TP1 vs 不切分）。
           let shard;
-          if (g.category === "MTP") shard = g.mod === "routed_expert"
-            ? (ep > 1 ? "÷EP" + ep : "全量") : "÷TP" + tp;
-          else if (g.mod === "routed_expert") shard = ep > 1 ? "÷EP" + ep : "全量";
-          else if (g.mod === "shared_expert" || g.mod === "dense_mlp" || g.mod === "attention"
-            || g.mod === "vision") shard = "÷TP" + tp;
-          else if ((g.mod === "embedding" || g.mod === "lm_head") && !isMoe) shard = "÷TP" + tp;
-          else shard = "全量";
+          if (g.shardKind === "replicated") shard = "全量";
+          else if (g.shardKind === "ep") shard = ep > 1 ? "÷EP" + ep : "全量";
+          else shard = "÷TP" + tp;
           row.shard = shard;
           row.per_bytes = Math.round(sig.bytes / g.divisor);
         }

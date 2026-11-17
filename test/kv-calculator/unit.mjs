@@ -215,15 +215,25 @@ eq(w.world_size, 8, "A2×8卡→world 8");
 throwsMsg(() => D.resolveWorldSize(0, "a2"), "卡数≤0 抛错", "num_cards must be positive");
 
 // ---------- chat 模板 token 增量 ----------
-// DSV4 模板实测：thinking 开 83（1 BOS + 79 提示词 + 3 特殊 token）、
-// 关 thinking 4、裸 prompt 0；未知模式按 0 处理。
-eq(C.chatTemplateTokens("none"), 0, "模板 none → 0");
-eq(C.chatTemplateTokens("chat-thinking"), 83, "模板 chat-thinking → 83");
-eq(C.chatTemplateTokens("chat-no-thinking"), 4, "模板 chat-no-thinking → 4");
-eq(C.chatTemplateTokens(""), 0, "模板空串 → 0");
-eq(C.chatTemplateTokens(undefined), 0, "模板 undefined → 0");
-eq(C.chatTemplateTokens("unknown-mode"), 0, "模板未知模式 → 0");
-eq(C.CHAT_TEMPLATE_TOKENS["chat-thinking"], 83, "常量表 thinking=83");
+// 按模型族（model_type）分表；未登记的族返回 null（未校准），none 恒 0。
+//   DeepSeek-V4：thinking 开 83、关 4（2026-10-30 实测）
+//   DeepSeek-V4.1：thinking 开 30（bench 反算 16,414 − 16,384）、关未校准 → null
+eq(C.chatTemplateTokens("none", "deepseek_v4"), 0, "模板 none → 0（V4）");
+eq(C.chatTemplateTokens("none", "deepseek_v41"), 0, "模板 none → 0（V4.1）");
+eq(C.chatTemplateTokens("none", "qwen3_5"), 0, "模板 none → 0（任意族）");
+eq(C.chatTemplateTokens("chat-thinking", "deepseek_v4"), 83, "V4 chat-thinking → 83");
+eq(C.chatTemplateTokens("chat-no-thinking", "deepseek_v4"), 4, "V4 chat-no-thinking → 4");
+eq(C.chatTemplateTokens("chat-thinking", "deepseek_v41"), 30, "V4.1 chat-thinking → 30");
+eq(C.chatTemplateTokens("chat-no-thinking", "deepseek_v41"), null,
+  "V4.1 chat-no-thinking 未校准 → null");
+eq(C.chatTemplateTokens("chat-thinking", "qwen3_5"), null,
+  "未登记族 chat-thinking → null（不再误用 DSV4 的 83）");
+eq(C.chatTemplateTokens("chat-thinking", ""), null, "空族名 → null");
+eq(C.chatTemplateTokens("", "deepseek_v4"), 0, "空模板模式 → 0");
+eq(C.chatTemplateTokens(undefined, "deepseek_v4"), 0, "undefined 模式 → 0");
+eq(C.chatTemplateTokens("unknown-mode", "deepseek_v4"), null, "未知模式 → null");
+eq(C.CHAT_TEMPLATE_TOKENS.deepseek_v4["chat-thinking"], 83, "V4 常量 thinking=83");
+eq(C.CHAT_TEMPLATE_TOKENS.deepseek_v41["chat-thinking"], 30, "V4.1 常量 thinking=30");
 
 console.log(`\nunit: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

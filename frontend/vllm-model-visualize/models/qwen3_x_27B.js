@@ -5,7 +5,8 @@
  * 装上的补丁：Qwen3NextAttention.forward = AscendQwen3NextAttention.forward，
  * QwenGatedDeltaNetAttention.forward / _forward_core = AscendGatedDeltaNetAttention。
  * 文本 rope_parameters 带 mrope_section，全注意力走 triton_split_qkv_rmsnorm_mrope。
- * 官方 config 没有 quantization_config，Linear 走 unquantized_gemm → F.linear；样本是 BF16，落 MatMulV3。
+ * 官方 config 没有 quantization_config，Linear 走 unquantized_gemm → F.linear；
+ * 本仓对照的 3K-512 样本是 W8A8 部署，落 QuantBatchMatmulV3。
  * hidden 5120，词表 248320。mtp_num_hidden_layers = 1 的 MTP 层和视觉塔不画进这张语言模型图。
  * 浏览器不解析 Python。
  */
@@ -170,35 +171,35 @@
     ['swiglu', 'down'], ['wd', 'down'], ['down', 'out']
   ];
 
-  // profile 是 kernel_details.csv 的 Name，按 vllm-ascend 里这次调用实际落到的核填写。
-  // 卡片 name 仍是代码里的算子名。落点来自 27B 自己的 profiling：
-  // hjb_store_yyh_store_huawei_from_950pr_27B1101TP2 / rank0_107837_20261101100252091_ascend_pt，
-  // TP=2，prefill chunk 1036 token + decode ≤64 token，163,302 条 kernel 记录 / 75 个算子。
-  // 这份样本是 BF16 权重（官方 config 没有 quantization_config）：Linear 只落 MatMulV3，样本里没有 MatMulV2。
-  // KV cache 量化：全注意力落 QuantFlashAttn（旁边一次 QuantFlashAttnMetadata），不是 FusedInferAttentionScore。
-  // GDN 的 conv / gating / l2norm / recurrent 收在一个 qwen_gdn_attention_core 里：prefill 走
-  // ChunkGatedDeltaRuleFwd 的 prepare / ChunkFwdH / ChunkFwdO 三个核，decode 走 RecurrentGatedDeltaRule。
-  // 带 MTP 投机：主采样路径是 _categorical_*，纯 greedy 才是 ArgMaxV2。
-  // 一个节点对应多个设备核时写成数组（prefill / decode 两条路）。
+  // profile 是 kernel_details.csv 的 Name。以 Qwen3.8-27B 3K-512 实测为准
+  // （rank0_61858_20261105231708358_ascend_pt，W8A8）。
+  // 卡片 name 仍是代码里的算子名。一个节点对应多个设备核时写成数组（prefill / decode）。
+  var PROF_QMM = ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3'];
   var PROF_MM = ['aclnnMatmul_MatMulV3Common_MatMulV3'];
   var PROF_CHUNK = [
     'aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare',
     'aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH',
     'aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO'
   ];
-  var PROF_DELTA = ['aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'].concat(PROF_CHUNK);
+  var PROF_DELTA = [
+    'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'
+  ].concat(PROF_CHUNK);
   var PROF_SIG = ['aclnnSigmoid_SigmoidAiCore_Sigmoid'];
-  var PROF_ADDRMS = ['aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm', 'RmsNorm'];
+  var PROF_ADDRMS = [
+    'aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant',
+    'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
+    'RmsNorm'
+  ];
   function setProfile(list, id, profile) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].profile = profile;
   }
 
-  // GDN 层。
-  setProfile(gdnNodes, 'qkv', PROF_MM);
-  setProfile(gdnNodes, 'ba', PROF_MM);
+  // GDN 层。Linear 在 W8A8 样本里落 QuantBatchMatmulV3。
+  setProfile(gdnNodes, 'qkv', PROF_QMM);
+  setProfile(gdnNodes, 'ba', PROF_QMM);
   setProfile(gdnNodes, 'core', PROF_DELTA);
   setProfile(gdnNodes, 'rms', ['_layer_norm_fwd_1pass_kernel_npu']);
-  setProfile(gdnNodes, 'o', PROF_MM);
+  setProfile(gdnNodes, 'o', PROF_QMM);
   var gdnCore = gdnNodes.filter(function (n) { return n.id === 'core'; })[0].inner.nodes;
   setProfile(gdnCore, 'conv', ['CausalConv1d']);
   setProfile(gdnCore, 'gating', ['fused_gdn_gating_kernel']);
@@ -207,20 +208,19 @@
   setProfile(gdnCore, 'rec', PROF_DELTA);
 
   // Full Attention 层。fuse 内部的 qn/kn/rope 是未融合路径的假想节点，实际收在
-  // split_qkv_rmsnorm_mrope_kernel 一个核里，不单独标。cacheop 旁边的 KV 量化由
-  // AscendQuantV2 和 _scatter_k_scale_kernel 完成，按 README 不单列卡片。
-  setProfile(fullNodes, 'qkv', PROF_MM);
+  // split_qkv_rmsnorm_mrope_kernel 一个核里，不单独标。
+  setProfile(fullNodes, 'qkv', PROF_QMM);
   setProfile(fullNodes, 'fuse', ['split_qkv_rmsnorm_mrope_kernel']);
   setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache', '_scatter_k_scale_kernel']);
   setProfile(fullNodes, 'fia', ['QuantFlashAttn', 'QuantFlashAttnMetadata']);
   setProfile(fullNodes, 'sig', PROF_SIG);
   setProfile(fullNodes, 'mul', ['aclnnMul_MulAiCore_Mul']);
-  setProfile(fullNodes, 'o', PROF_MM);
+  setProfile(fullNodes, 'o', PROF_QMM);
 
-  // dense FFN。没有路由和 shared expert，gate * up 一次做完，落 SwiGlu。
-  setProfile(mlpNodes, 'gu', PROF_MM);
+  // dense FFN。gate_up / down 量化落 QuantBatchMatmulV3，激活单独落 SwiGlu。
+  setProfile(mlpNodes, 'gu', PROF_QMM);
   setProfile(mlpNodes, 'swiglu', ['SwiGlu']);
-  setProfile(mlpNodes, 'down', PROF_MM);
+  setProfile(mlpNodes, 'down', PROF_QMM);
 
   var layers = [];
   for (var i = 0; i < 64; i++) {
@@ -552,18 +552,24 @@
     return api.scene;
   };
 
-  // 书挡。resid 的 nin 在 L1 没有 residual，落 RmsNorm；L2 起是 AddRmsNorm。
-  // Final Norm 同一条路径：最后一层 FFN 的 hidden 与 residual 在这个核里相加。
+  // 书挡。L1 没有 residual，入口是 RmsNorm；W8A8 部署时常和量化一起落 AddRmsNormDynamicQuant。
   setProfile(graph.modules.resid.nodes, 'nin', PROF_ADDRMS);
   setProfile(graph.modules.resid.nodes, 'npost', PROF_ADDRMS);
-  setProfile(graph.modules.fnorm.nodes, 'nn', PROF_ADDRMS);
+  setProfile(graph.modules.fnorm.nodes, 'nn', [
+    'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
+    'aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant'
+  ]);
   setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
   setProfile(graph.modules.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
   setProfile(graph.modules.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
   setProfile(graph.modules.embed.nodes, 'land', ['aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd']);
-  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub']);
-  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMuls_MulAiCore_Mul']);
-  setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_GatherV2AiCore_GatherV2']);
+  setProfile(graph.modules.embed.nodes, 'sub', ['aclnnSub_SubAiCore_Sub', 'aclnnSubs_SubAiCore_Sub']);
+  setProfile(graph.modules.embed.nodes, 'mul', ['aclnnMul_MulAiCore_Mul', 'aclnnMuls_MulAiCore_Mul']);
+  setProfile(graph.modules.embed.nodes, 'emb', [
+    'aclnnEmbedding_EmbeddingAiCore_Embedding',
+    'aclnnEmbedding_GatherV2AiCore_GatherV2'
+  ]);
+  // LM Head 样本里是普通 MatMulV3（词表分片后 124160），没走 QuantMatmul。
   setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);
   setProfile(graph.modules.lmhead.nodes, 'am', ['_categorical_sample_kernel', '_categorical_prepare_mass_kernel']);
 

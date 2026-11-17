@@ -679,11 +679,27 @@ function prof(g, mod, id) {
   return n.profile;
 }
 sameNames(prof(q35, 'full', 'fuse'), ['split_qkv_rmsnorm_mrope_kernel']);
-sameNames(prof(q35, 'moe', 'gmm1'), ['aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul']);
-sameNames(prof(q35, 'resid', 'nin'), ['GemmaRmsNorm', 'AddRmsNormBias']);
+sameNames(prof(q35, 'moe', 'gmm1'), [
+  'aclnnGroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2'
+]);
+sameNames(prof(q35, 'moe', 'gmm2'), ['aclnnGroupedMatmulV4_GroupedMatmul_GroupedMatmul']);
+sameNames(prof(q35, 'moe', 'topk'), ['aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
+assert.strictEqual(prof(q35, 'moe', 'swiglu'), undefined);
+sameNames(prof(q35, 'moe', 'sswiglu'), ['SwiGlu']);
+sameNames(prof(q35, 'resid', 'nin'), [
+  'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
+  'RmsNorm'
+]);
+sameNames(prof(q35, 'full', 'qkv'), [
+  'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
+  'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
+]);
+sameNames(prof(q35, 'moe', 'gate'), ['aclnnMatmul_MatMulV3Common_MatMulV3']);
 assert.ok(q35.shapeTerms.some(function (t) { return t.key === 'hidden' && t.text.indexOf('4096') >= 0; }));
 var core35 = q35.modules.gdn.nodes.filter(function (n) { return n.id === 'core'; })[0];
 sameNames(core35.inner.nodes.filter(function (n) { return n.id === 'gating'; })[0].profile, ['fused_gdn_gating_kernel']);
+assert.ok(hasProf(core35.profile, 'aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare'));
+assert.ok(hasProf(core35.profile, 'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'));
 sameNames(prof(q38, 'full', 'qn'), ['GemmaRmsNorm']);
 sameNames(prof(q38, 'full', 'rope'), ['_triton_rope']);
 sameNames(prof(q38, 'moe', 'topk'), ['MoeGatingTopK']);
@@ -777,6 +793,19 @@ console.log('通过 Qwen3.5 ' + q35.layers.length + ' 层，Qwen3.8 ' + q38.laye
   assert.strictEqual(caches.length, 2);
   var kv = g.modules.full.nodes.filter(function (n) { return n.kind === 'cache'; });
   assert.strictEqual(kv.length, 1);
+  // 3K-512 W8A8 profiling 落点
+  sameNames(prof(g, 'full', 'qkv'), ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3']);
+  sameNames(prof(g, 'mlp', 'gu'), ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3']);
+  sameNames(prof(g, 'mlp', 'swiglu'), ['SwiGlu']);
+  sameNames(prof(g, 'full', 'fia'), ['FusedInferAttentionScore']);
+  sameNames(prof(g, 'resid', 'nin'), [
+    'aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant',
+    'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
+    'RmsNorm'
+  ]);
+  sameNames(prof(g, 'lmhead', 'lg'), ['aclnnMatmul_MatMulV3Common_MatMulV3']);
+  assert.ok(hasProf(core.profile, 'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'));
+  assert.ok(hasProf(core.profile, 'aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare'));
   console.log('通过 Qwen3.5/3.6/3.8-27B 检查（64 层，48 GDN + 16 Full，dense FFN）');
 })();
 

@@ -6,6 +6,7 @@
  * KV 源层 [2,8,14,20] 才写 compressor；Index 源层才跑 QLI v3；其余复用共享 cache / topk。
  * 未给 num_hash_layers，运行时默认 0，全部 routed MoE。
  * 卡片 shape 只写常量、核固定维和计算公式（T/B/H_q/N_blk 等由用户对照自己的切分与 profiling 代入）。
+ * profiling Name 以 算子结构数据/deepseek_v4.1算子与shape清单 为准；decode 路径的别名排在后面。
  * 每层：npu_hc_pre_v3 → input_layernorm → dsa_v41_forward → npu_hc_post
  *       → npu_hc_pre_v3 → npu_rms_norm_cast → MoE → npu_hc_post。
  * 末层 hc_collapse 收流。L2 / L15 进层前走 Engram。
@@ -47,10 +48,11 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) list[i].inner = inner;
   }
 
-  // profile 是 kernel_details.csv 的 Name。同一功能有多个接口时写成数组。对照 V4.1 decode：MX 量化 + mixed_quant_sparse_flash_mla + DispatchV3。
+  // profile 是 kernel_details.csv 的 Name。同一功能有多个接口时写成数组。
+  // 清单（prefill）：WeightNz / SparseFlashMla / QuantLightningIndexerV2 / TBMM / DynamicQuant。
   var PROF_QMM = [
-    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3',
-    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3'
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3',
+    'aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3'
   ];
   var PROF_MM = [
     'aclnnMatmul_MatMulCommon_MatMulV2',
@@ -60,7 +62,16 @@
     'aclnnMatmul_MatMulV3Common_MatMulV3',
     'aclnnMatmul_MatMulCommon_MatMulV2'
   ];
-  var PROF_TQBMM = ['aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul'];
+  var PROF_TBMM = [
+    'aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul',
+    'aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul'
+  ];
+  var PROF_DQ = [
+    'aclnnDynamicQuantV2_DynamicQuant_DynamicQuant',
+    'DynamicMxQuant'
+  ];
+  var PROF_SFA = ['SparseFlashMla', 'mixed_quant_sparse_flash_mla'];
+  var PROF_LI = ['QuantLightningIndexerV2', 'QuantLightningIndexer'];
   function setProfile(list, id, profile) {
     if (!list) return;
     for (var i = 0; i < list.length; i++) {
@@ -72,13 +83,13 @@
     setProfile(nodes, 'qb', PROF_QMM);
     setProfile(nodes, 'kvm', PROF_QMM);
     setProfile(nodes, 'ob', PROF_QMM);
-    setProfile(nodes, 'qn', ['RmsNorm', 'DynamicMxQuant']);
+    setProfile(nodes, 'qn', ['RmsNorm'].concat(PROF_DQ));
     setProfile(nodes, 'kvn', ['RmsNorm']);
     setProfile(nodes, 'qrope', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'kvr', ['InplacePartialRotaryMul']);
     setProfile(nodes, 'orope', ['InplacePartialRotaryMul']);
-    setProfile(nodes, 'oa', PROF_TQBMM);
-    setProfile(nodes, 'sfa', ['mixed_quant_sparse_flash_mla']);
+    setProfile(nodes, 'oa', PROF_TBMM);
+    setProfile(nodes, 'sfa', PROF_SFA);
   }
   function profileMoe(nodes, hash) {
     setProfile(nodes, 'glinear', PROF_MM);
@@ -87,7 +98,7 @@
   }
   function profileBookends(mods) {
     setProfile(mods.resid.nodes, 'nin', ['RmsNorm']);
-    setProfile(mods.resid.nodes, 'npost', ['RmsNorm']);
+    setProfile(mods.resid.nodes, 'npost', ['RmsNormCast']);
     setProfile(mods.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
     setProfile(mods.embed.nodes, 'ge', ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
     setProfile(mods.embed.nodes, 'lt', ['aclnnLtScalar_LessAiCore_Less']);
@@ -199,7 +210,7 @@
       node('wa', 'weight', 'wq_a', '[D → q_lora]', DSA, 'AscendDSAImpl._mla_prolog_single_stream', 'q_lora=' + V.q_lora + '。Ascend W8A8 物理布局可为 NZ。', 1, 0),
       node('qa', 'op', 'npu_quant_matmul', io('[T, D]; [q_lora, D]', '[T, q_lora]'), W8, 'torch_npu.npu_quant_matmul', '逻辑权重 [q_lora, D]；量化路径前序 npu_dynamic_quant。', 0, 1),
       node('qat', 'tensor', 'q_a', '[T, q_lora]', DSA, 'AscendDSAImpl._mla_prolog_single_stream', '', 0, 2),
-      node('qn', 'op', 'npu_rms_norm_dynamic_quant', io('[T, q_lora]; [q_lora]', '[T, q_lora]; [T]'), DSA, 'torch.ops._C_ascend.npu_rms_norm_dynamic_quant', 'A5 decode 这份 profiling 拆成 RmsNorm + DynamicMxQuant，不是 W8A8 的 RmsNormDynamicQuant。', 0, 3),
+      node('qn', 'op', 'npu_rms_norm_dynamic_quant', io('[T, q_lora]; [q_lora]', '[T, q_lora]; [T]'), DSA, 'torch.ops._C_ascend.npu_rms_norm_dynamic_quant', 'prefill 清单拆成 RmsNorm + DynamicQuant；decode 才是 DynamicMxQuant。', 0, 3),
       node('wb', 'weight', 'wq_b', '[q_lora → H_q × d_h]', DSA, 'AscendDSAImpl._mla_prolog_single_stream', 'd_h=512；H_q=' + V.heads + '/TP。', 1, 3),
       node('qb', 'op', 'npu_quant_matmul', io('[T, q_lora]; [nz0, nz1, nz_r, nz_c]; [H_q×d_h]; [T]', '[T, H_q × d_h]'), W8, 'torch_npu.npu_quant_matmul', '再 unflatten 成 [T, H_q, d_h]。NZ 四维见 nz0/nz1/nz_r/nz_c。', 0, 4),
       node('qrope', 'op', 'inplace_partial_rotary_mul', io('[T, S1, H_q, d_h]; [T, S1, S1, d_rot]; [T, S1, S1, d_rot]', '[T, S1, H_q, d_h]'), DSA, 'torch.ops._C_ascend.inplace_partial_rotary_mul', 'q.unsqueeze(1)；只转 rope 段 d_rot。', 0, 5),
@@ -223,7 +234,7 @@
     node('ao', 'tensor', 'attn_out', '[T, H_q, d_h]', DSA, 'AscendDSAImpl._forward_attention', 'npu_sparse_flash_mla 输出（MQA）。', 0, 0),
     node('orope', 'op', 'inplace_partial_rotary_mul', io('[T, S1, H_q, d_h]; [T, S1, S1, d_rot]; [T, S1, S1, d_rot]', '[T, S1, H_q, d_h]'), DSA, 'torch.ops._C_ascend.inplace_partial_rotary_mul', 'o 侧 inverse partial RoPE（可 negate_sin）。', 0, 1),
     node('woa', 'weight', 'wo_a', '[H_q×d_h/n_g → o_lora]×n_g', DSA, 'AscendDSAImpl._wo_a_bmm', '加载后 view 成 [n_g, H_q×d_h/n_g, o_lora]；n_g=o_groups/TP，o_lora=1024。', 1, 2),
-    node('oa', 'op', 'npu_transpose_quant_batchmatmul', io('[T, n_g, g_h]; [n_g, g_h, o_lora]', '[T, n_g, o_lora]'), DSA, 'torch_npu.npu_transpose_quant_batchmatmul', 'A5 decode 是量化 TBMM（TransposeQuantBatchMatMul）；前序 DynamicMxQuant。', 0, 2),
+    node('oa', 'op', 'npu_transpose_quant_batchmatmul', io('[T, n_g, g_h]; [n_g, g_h, o_lora]', '[T, n_g, o_lora]'), DSA, 'torch_npu.npu_transpose_quant_batchmatmul', 'prefill 清单是 TransposeBatchMatMul；decode 才是 TransposeQuantBatchMatMul。', 0, 2),
     node('wob', 'weight', 'wo_b', '[n_g × o_lora → D]', DSA, 'AscendDSAImpl._forward_o_proj', 'RowParallel O up_proj。', 1, 3),
     node('ob', 'op', 'npu_quant_matmul', io('[T, n_g×o_lora]; [D, n_g×o_lora]', '[T, D]'), W8, 'torch_npu.npu_quant_matmul', 'wo_b；输入来自 oa 的 reshape。', 0, 3),
     node('out', 'tensor', 'hidden_states', '[T, D]', OPS_DSA, 'AscendDeepseekSparseAttention.forward', '回给 npu_hc_post。', 0, 4)
@@ -263,6 +274,7 @@
     ]
   };
   setProfile(compressorInner.nodes, 'proj', PROF_MM);
+  setProfile(compressorInner.nodes, 'pool', ['_pool_kernel', '_cache_update_kernel']);
   setProfile(compressorC1Inner.nodes, 'proj', PROF_MM);
   setProfile(compressorC1Inner.nodes, 'kvn', ['RmsNorm']);
 
@@ -286,7 +298,7 @@
   setProfile(liNodes, 'qli', PROF_QMM);
   setProfile(liNodes, 'qirope', ['InplacePartialRotaryMul']);
   setProfile(liNodes, 'wts', PROF_MM);
-  setProfile(liNodes, 'li', ['QuantLightningIndexer']);
+  setProfile(liNodes, 'li', PROF_LI);
 
   /* —— 注意力：SWA / C2 源 / C2 消费 / C1 源 / C1 Index / C1 消费 —— */
   function buildAttn(kind) {
@@ -336,7 +348,7 @@
       ? '第 3 路空 cmp_kv（cmp_ratio=0），不是 block_table。block_table 在第 6 槽。'
       : '第 4 槽空（sparse 索引占位）；SWA 与压缩各一张 block_table。';
     nodes.push(
-      node('sfa', 'op', 'npu_sparse_flash_mla', io(sfaIn, '[T, H_q, d_h]'), PLAN, 'torch.ops._C_ascend.npu_sparse_flash_mla', 'layout_q=TND、layout_kv=PA_BBND。A5 decode kernel Name=mixed_quant_sparse_flash_mla。' + ratioNote + '。' + sfaDetail, 0, rowBase + 1)
+      node('sfa', 'op', 'npu_sparse_flash_mla', io(sfaIn, '[T, H_q, d_h]'), PLAN, 'torch.ops._C_ascend.npu_sparse_flash_mla', 'layout_q=TND、layout_kv=PA_BBND。prefill 清单 Name=SparseFlashMla。' + ratioNote + '。' + sfaDetail, 0, rowBase + 1)
     );
     edges.push(['q', 'sfa'], ['swa', 'sfa'], ['topk', 'sfa']);
     if (isCmp) edges.push(['ckv', 'sfa']);

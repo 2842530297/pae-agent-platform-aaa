@@ -3,7 +3,7 @@
     {
       "id": "profiling-query",
       "name": "Profiling 本地查询",
-      "description": "查询浏览器本地已导入的昇腾 Profiling：热算子、模块拆分、chunk 对比。用户问算子耗时、层、MoE、chunk 或整体 Profiling 时使用。数据留在浏览器。",
+      "description": "查询浏览器本地已导入的昇腾 Profiling：热算子、模块拆分、chunk 对比，并按卡查看通信和多卡差异。用户问算子耗时、层、MoE、chunk、多卡对比、通信、慢卡或瓶颈在计算还是通信时使用。慢卡归因顺序在 references/triage.md。数据留在浏览器。",
       "handler": "local",
       "status": "ready",
       "tools": [
@@ -11,7 +11,10 @@
         "get_module_breakdown",
         "get_hot_ops",
         "search_ops",
-        "compare_chunks"
+        "compare_chunks",
+        "list_cards",
+        "get_comm",
+        "compare_cards"
       ],
       "hint": "#workload-analysis"
     },

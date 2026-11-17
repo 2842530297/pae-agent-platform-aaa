@@ -151,10 +151,18 @@
     if (agent && agent.setScope) agent.setScope(groupLabel() || (meta && meta.label) || '');
   }
 
+  function defaultRankKey(rec) {
+    var stages = (rec && rec.stages) || [];
+    for (var i = 0; i < stages.length; i++) {
+      if (stages[i].repKey) return stages[i].repKey;
+    }
+    return rec && rec.ranks && rec.ranks[0] ? rec.ranks[0].key : null;
+  }
+
   function bindProfiling(rec, segs) {
     var api = root.PA && root.PA.profiling;
     if (!api || !api.bind) return;
-    var rk = rec && rec.ranks && rec.ranks[0] ? rec.ranks[0].key : null;
+    var rk = defaultRankKey(rec);
     api.bind(function () {
       return {
         rec: rec,
@@ -164,6 +172,33 @@
         profile: null
       };
     });
+    api.ensureRank = function (spec) {
+      if (!rec) return Promise.resolve({ error: '尚未打开数据集，请先导入 Profiling。' });
+      var card = api.resolveCard({ rec: rec, segs: segs }, spec);
+      if (!card) return Promise.resolve({ error: '请指定卡。' });
+      if (card.error) return Promise.resolve(card);
+      var cur = segs && (segs.get ? segs.get(card.key) : segs[card.key]);
+      if (cur && cur.rows && cur.rows.length > 1) {
+        return Promise.resolve({ key: card.key, label: card.label, loaded: true });
+      }
+      var IMP = root.PA && root.PA.importer;
+      var parse = root.PA && root.PA.parse;
+      if (!IMP || !parse || !root.PA.store || !rec.id) {
+        return Promise.resolve({ error: '这张卡的算子明细还没解析。', key: card.key, label: card.label });
+      }
+      return IMP.readCached(root.PA.store, rec.id, card.key).then(function (text) {
+        if (!text) return { error: '这张卡没有缓存的算子明细。', key: card.key, label: card.label };
+        var seg;
+        try { seg = parse.parseFull(text, card.dir || card.key); }
+        catch (e) { return { error: (e && e.message) || '解析失败', key: card.key, label: card.label }; }
+        if (!seg || seg.err || !seg.rows) {
+          return { error: (seg && seg.err) || '解析失败', key: card.key, label: card.label };
+        }
+        if (segs.set) segs.set(card.key, seg);
+        else segs[card.key] = seg;
+        return { key: card.key, label: card.label, loaded: true };
+      });
+    };
   }
 
   function rankDirOf(rec, key) {
@@ -205,6 +240,7 @@
   function clearProfiling() {
     var api = root.PA && root.PA.profiling;
     if (api && api.bind) api.bind(null);
+    if (api) api.ensureRank = null;
     currentMeta = null;
     notify({
       type: 'pae-query',

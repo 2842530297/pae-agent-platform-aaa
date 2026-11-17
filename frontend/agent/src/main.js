@@ -2,7 +2,7 @@ import { Agent, OpenAIChatCompletionsModel, run, tool } from '@openai/agents';
 import OpenAI from 'openai';
 import { z } from 'zod';
 
-const MAX_TURNS = 6;
+const MAX_TURNS = 16;
 const SNAP_HOT = 8;
 const SKILL_BODY_CAP = 4000;
 /**
@@ -24,6 +24,8 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
+  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。Host 线程时长仍只来自 get_host_context，和某张卡对照时两边数字分开引用，不要把 Host 时长说成这张卡的 device 耗时。' +
+  '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、Host 下发时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
   '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
   '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
@@ -389,7 +391,7 @@ function j(fn, args) {
 function slimMod(m) {
   if (!m || m.error) return m;
   return {
-    scope: m.scope, chunkK: m.chunkK, total: m.total,
+    scope: m.scope, card: m.card || null, cardKey: m.cardKey || null, chunkK: m.chunkK, total: m.total,
     items: (m.items || []).slice(0, 8).map((x) => ({
       key: x.key, label: x.label, dur: x.dur, pct: x.pct, n: x.n,
     })),
@@ -399,7 +401,8 @@ function slimMod(m) {
 function slimHot(h) {
   if (!h || h.error) return h;
   return {
-    scope: h.scope, nGroups: h.nGroups, totalDur: h.totalDur,
+    scope: h.scope, card: h.card || null, cardKey: h.cardKey || null,
+    nGroups: h.nGroups, totalDur: h.totalDur,
     ops: (h.ops || []).map((o) => ({
       name: o.name, shapes: o.shapes, count: o.count, dur: o.durTotal,
     })),
@@ -412,6 +415,12 @@ function slimOv(ov) {
   return {
     name: ov.name, form: ov.form, confidence: ov.confidence, model: ov.model,
     layers: ov.layers, stages: ov.stages, chunks: ov.chunks,
+    defaultCard: ov.defaultCard || null,
+    cardN: Array.isArray(ov.cards) ? ov.cards.length : 0,
+    cards: (ov.cards || []).slice(0, 12).map((c) => ({
+      key: c.key, label: c.label, pp: c.pp, tp: c.tp, ep: c.ep,
+      representative: !!c.representative, commOnly: !!c.commOnly, loaded: !!c.loaded,
+    })),
     currentScope: ov.currentScope, selection: ov.selection,
     warnings: (ov.warnings || []).slice(0, 4),
     rangeN: Array.isArray(ranges) ? ranges.length : 0,
@@ -565,7 +574,7 @@ function systemWithSnap(snap) {
   if (page === 'kv-calculator') extra += '用户正在看显存计算。先 activate_skill("kv-calculator")，再用 estimate_memory 取数字；不要手编 GiB。';
   if (page === 'vllm-scheduler') extra += '用户正在看调度仿真。先 activate_skill("vllm-scheduler")，按 precision.pdMode 读 pd_mixed.md 或 pd_disagg.md，再用 simulate_scheduler 取 TTFT/TPOT；不要手编时延。hybrid 时可再激活 profiling-query。';
   if (page === 'host-analysis') extra += '用户正在看 Host 线程分析。先 activate_skill("host-analysis")，再用 get_host_context 取数字；尚未在本地打开 trace 则请用户在本页选择文件，不要编造时长。';
-  if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。overview.model 有值时再 activate_skill("community-daily")，用该模型 id 和 category=performance 调用 search_community_prs。items 是「性能」栏，relatedFeatures 是可能影响耗时的特性合入，categoryName 仍与模型页一致。';
+  if (page === 'workload-analysis') extra += '用户正在看负载分析。需要查询工具时先 activate_skill("profiling-query")。问慢卡或瓶颈时再读 references/triage.md。多卡对比、通信或各卡差异要传 card，不要只用默认卡的快照。overview.model 有值时再 activate_skill("community-daily")，用该模型 id 和 category=performance 调用 search_community_prs。items 是「性能」栏，relatedFeatures 是可能影响耗时的特性合入，categoryName 仍与模型页一致。';
   if (page === 'home') extra += '用户在工作台。先创建数据组，再在组内挂载数据源；可介绍负载/显存/调度/Host 四项能力，或请用户打开对应页。工作台访客数字与意见收集不在助手能力范围内。';
   if (page === 'community-daily') extra += '用户正在看社区日报。问最近 PR 时先 activate_skill("community-daily")，用页面上的模型名或特性名调用 search_community_prs。功能、性能、修复、其他与模型页词条一致，用 category，不要把性能当特性。Issue 数量和支持标记以页面快照为准，不要编。问某个特性怎么和本次 Profiling 或显存配合时，先 activate_skill("usage-guide")，本地数字仍走 profiling-query 或 kv-calculator。';
   if (page === 'guide') extra += '用户正在看使用说明和案例。先 activate_skill("usage-guide")，按每一节的使用说明和案例讲场景、页面内容和怎么提问；操作顺序以说明页为准。说明页上的调度和 Host 数字是测试数据示例，不要当成用户当前测量。';
@@ -591,9 +600,22 @@ function systemWithSnap(snap) {
     + formatFetchScratchBlock(caps.fetch);
 }
 
+async function ensureQueryCards(api, args) {
+  if (!api || typeof api.ensureRank !== 'function' || !args) return;
+  const specs = [];
+  if (args.card) specs.push(args.card);
+  if (args.a) specs.push(args.a);
+  if (args.b) specs.push(args.b);
+  if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+  for (let i = 0; i < specs.length; i++) {
+    try { await api.ensureRank(specs[i]); } catch (e) { /* 查询结果里带回错误 */ }
+  }
+}
+
 function makeTools() {
   const q = () => queryApi();
   const enabled = (name) => () => skillDeclares(name);
+  const cardArg = z.string().optional().nullable().describe('卡：label、rank 号或 key。不传则用默认卡');
   const local = [
     tool({
       name: 'get_overview',
@@ -604,41 +626,122 @@ function makeTools() {
     }),
     tool({
       name: 'get_module_breakdown',
-      description: '模块耗时拆分。当前范围已在快照中；传入 chunkK 可看快照未覆盖的 chunk。',
-      parameters: z.object({ chunkK: z.number().int().positive().optional().nullable() }),
-      execute: async ({ chunkK }) => j(q().get_module_breakdown, { chunkK }),
+      description: '模块耗时拆分。当前范围已在快照中；传入 chunkK 可看快照未覆盖的 chunk。传 card 查看指定卡。',
+      parameters: z.object({
+        chunkK: z.number().int().positive().optional().nullable(),
+        card: cardArg,
+      }),
+      execute: async ({ chunkK, card }) => {
+        const api = q();
+        await ensureQueryCards(api, { card });
+        return j(api.get_module_breakdown, { chunkK, card });
+      },
       isEnabled: enabled('get_module_breakdown'),
     }),
     tool({
       name: 'get_hot_ops',
-      description: '耗时最高的算子。当前范围 Top8 与整份文件 Top8 已在快照中。整体 Profiling 传 scope=file。',
+      description: '耗时最高的算子。默认卡的 Top 已在快照中。整体看这张卡传 scope=file。其他卡传 card。',
       parameters: z.object({
         topN: z.number().int().min(1).max(50).optional().nullable(),
         scope: z.enum(['current', 'file']).optional().nullable(),
+        card: cardArg,
       }),
-      execute: async ({ topN, scope }) => j(q().get_hot_ops, { topN: topN || 20, scope: scope || 'current' }),
+      execute: async ({ topN, scope, card }) => {
+        const api = q();
+        await ensureQueryCards(api, { card });
+        return j(api.get_hot_ops, { topN: topN || 20, scope: scope || 'current', card });
+      },
       isEnabled: enabled('get_hot_ops'),
     }),
     tool({
       name: 'search_ops',
-      description: '按算子 Name 或 Input Shapes 子串搜索当前范围内的算子。',
+      description: '按算子 Name 或 Input Shapes 子串搜索。传 card 搜索指定卡，通信核可搜 hcom 或 Hccl。',
       parameters: z.object({
         q: z.string(),
         topN: z.number().int().min(1).max(50).optional().nullable(),
         scope: z.enum(['current', 'file']).optional().nullable(),
+        card: cardArg,
       }),
-      execute: async ({ q: needle, topN, scope }) => j(q().search_ops, { q: needle, topN: topN || 20, scope: scope || 'current' }),
+      execute: async ({ q: needle, topN, scope, card }) => {
+        const api = q();
+        await ensureQueryCards(api, { card });
+        return j(api.search_ops, { q: needle, topN: topN || 20, scope: scope || 'current', card });
+      },
       isEnabled: enabled('search_ops'),
     }),
     tool({
       name: 'compare_chunks',
-      description: '比较两个 chunk 的模块耗时差。默认比较 chunk 1 与 2。',
+      description: '比较两个 chunk 的模块耗时差。默认比较默认卡的 chunk 1 与 2。传 card 比较指定卡。',
       parameters: z.object({
         a: z.number().int().positive().optional().nullable(),
         b: z.number().int().positive().optional().nullable(),
+        card: cardArg,
       }),
-      execute: async ({ a, b }) => j(q().compare_chunks, { a: a || 1, b: b || 2 }),
+      execute: async ({ a, b, card }) => {
+        const api = q();
+        await ensureQueryCards(api, { card });
+        return j(api.compare_chunks, { a: a || 1, b: b || 2, card });
+      },
       isEnabled: enabled('compare_chunks'),
+    }),
+    tool({
+      name: 'list_cards',
+      description: '列出本次 Profiling 的卡：label、pp/tp/ep、是否代表卡、算子明细是否已解析。',
+      parameters: z.object({}),
+      execute: async () => j(q().list_cards, {}),
+      isEnabled: enabled('list_cards'),
+    }),
+    tool({
+      name: 'get_comm',
+      description: '某张卡上的集合通信核（hcom / Hccl / allReduce / allGather / alltoall / reduceScatter）。传 card 指定卡，不传则用默认卡。MoE dispatch/combine 不在这里，用 get_hot_ops。',
+      parameters: z.object({
+        card: cardArg,
+        topN: z.number().int().min(1).max(50).optional().nullable(),
+      }),
+      execute: async ({ card, topN }) => {
+        const api = q();
+        await ensureQueryCards(api, { card });
+        return j(api.get_comm, { card, topN: topN || 20 });
+      },
+      isEnabled: enabled('get_comm'),
+    }),
+    tool({
+      name: 'compare_cards',
+      description: '对比多张卡的总耗时、通信耗时和热算子。每张卡带 pp、totalUs、commUs。传 a/b 或 cards。都不传时对比最多 8 张已导入的卡。',
+      parameters: z.object({
+        a: z.string().optional().nullable().describe('第一张卡'),
+        b: z.string().optional().nullable().describe('第二张卡'),
+        cards: z.array(z.string()).max(8).optional().nullable(),
+        topN: z.number().int().min(1).max(20).optional().nullable(),
+      }),
+      execute: async (args) => {
+        const api = q();
+        const specs = [];
+        if (args.a) specs.push(args.a);
+        if (args.b) specs.push(args.b);
+        if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+        if (!specs.length && api && typeof api.list_cards === 'function') {
+          const listed = api.list_cards({});
+          (listed.cards || []).forEach((c) => {
+            if (c && !c.err && specs.length < 8) specs.push(c.key);
+          });
+        }
+        if (api && typeof api.ensureRank === 'function') {
+          for (let i = 0; i < specs.length; i++) {
+            try { await api.ensureRank(specs[i]); } catch (e) { /* 结果里带回错误 */ }
+          }
+        }
+        const payload = { topN: args.topN || 5 };
+        if (args.a || args.b) {
+          payload.a = args.a;
+          payload.b = args.b;
+        } else if (specs.length) payload.cards = specs;
+        if (!api || typeof api.compare_cards !== 'function') {
+          return JSON.stringify({ error: '当前数据组未挂载 Profiling' });
+        }
+        return j(api.compare_cards, payload);
+      },
+      isEnabled: enabled('compare_cards'),
     }),
   ];
   const meta = [

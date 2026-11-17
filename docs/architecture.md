@@ -83,7 +83,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 用户发送
   → makeAgent()：instructions = SYSTEM + 当前页 + Discovery + 已激活 SKILL.md + 快照 + 最近抓取暂存
                  tools = makeTools()（全量注册，本轮能看见哪些由 isEnabled 决定）
-  → run(历史 user/assistant + 本轮 user, { maxTurns: 6, stream: true })
+  → run(历史 user/assistant + 本轮 user, { maxTurns: 16, stream: true })
   → 同源 POST /api/v1/profiling-openai/chat/completions
        （messages + 当前可见 tools 的 JSON Schema）
        → backend :8000 → 网关
@@ -101,7 +101,7 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
 
 | 能力 | Skill | 模型可见的 tool | 数字从哪来 |
 |------|-------|-----------------|------------|
-| 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks` | `PA.query.get('profiling')` 对已导入 CSV 聚合 |
+| 负载分析 | `profiling-query` | `get_overview`、`get_module_breakdown`、`get_hot_ops`、`search_ops`、`compare_chunks`、`list_cards`、`get_comm`、`compare_cards` | `PA.query.get('profiling')` 对已导入 CSV 聚合。慢卡 / 瓶颈读该 Skill 的 `references/triage.md` |
 | 显存计算 | `kv-calculator` | `get_memory_context`、`estimate_memory`、`skill_detect` | `PA.query.get('memory')` → `KVC.evaluate`（与屏幕同一套公式） |
 | 调度仿真 | `vllm-scheduler` | `get_scheduler_context`、`simulate_scheduler`、`skill_detect` | `PA.query.get('scheduler')` → `VPE.simulate`（与屏幕同一套引擎） |
 | 网页抓取 | `web-fetch` | `fetch_url`、`read_fetch` | 同源 `POST /api/v1/web-fetch` → backend；全文 session 暂存，instructions「最近抓取」+ 分页 `read_fetch` |
@@ -155,12 +155,12 @@ catalog 的 `tools` 与 `makeTools()` 的 `name` 必须一致：只改一边，�
 
 典型顺序：
 
-1. 问热算子 → `activate_skill("profiling-query")` → （可选）`get_hot_ops`；已有快照则可直接答
+1. 问热算子 → `activate_skill("profiling-query")` → （可选）`get_hot_ops`；已有快照则可直接答。问慢卡或瓶颈时再读 `references/triage.md`，多卡用 `compare_cards`（`totalUs` / `commUs` / `pp`），集合通信用 `get_comm`
 2. 问服务化日志参数 → 组内已挂日志则可直接 `get_servicelog_context`；问显存 GiB → `activate_skill("kv-calculator")` → `get_memory_context` 看预填 → `estimate_memory` 取 GiB
 3. 问调度 / TTFT / mns → `activate_skill("vllm-scheduler")` → `get_scheduler_context` → `simulate_scheduler` 取 metrics
 4. 需要 SKILL 里点名的长文档 → `read_skill_file`
 
-单次最多 `maxTurns: 6`（激活 + 一两次查询 + 作答）。查询缺数据或估算失败时 `execute()` 返回 `{ error: "..." }`，模型应据实说明，不要补数字。
+单次最多 `maxTurns: 16`（激活、分卡查询和作答）。查询缺数据或估算失败时 `execute()` 返回 `{ error: "..." }`，模型应据实说明，不要补数字。
 
 ## 页间只走壳，不走后端
 

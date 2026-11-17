@@ -2989,6 +2989,51 @@ sec('query: overview / hot_ops / compare_chunks', function () {
   ok(cmp.delta && cmp.delta.length >= 1, 'compare delta');
 });
 
+sec('query: 分卡绑定', function () {
+  function mini(name, dur) {
+    var rows = [['Name', 'Duration(us)', 'Start Time(us)']];
+    rows.push([name, String(dur), '0']);
+    rows.push(['hcom_allReduce_AicpuKernel', '100', '10']);
+    var map = C.buildHeaderMap(rows[0], ST.headerWanted(SEM));
+    return { rows: rows, map: map, minStart: 0, passes: [], windows: [] };
+  }
+  var rec = {
+    form: 'run', name: 'cards',
+    ranks: [
+      { key: 'r0', dir: 'dp0_pp0_tp0_dcp0_ep0_rank0_x', pp: 0, tp: 0, ep: 0, rn: 0 },
+      { key: 'r1', dir: 'dp0_pp0_tp1_dcp0_ep1_rank1_x', pp: 0, tp: 1, ep: 1, rn: 1 }
+    ],
+    stages: [{ pp: 0, nRank: 2, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var segs = new Map();
+  segs.set('r0', mini('MatMulV3', 500));
+  segs.set('r1', mini('GroupedMatmul', 800));
+  var st = { rec: rec, segs: segs, sem: SEM, sel: { rk: 'r0', kind: 'file' }, label: '默认' };
+  var listed = query.list_cards({}, st);
+  eq(listed.cards.length, 2, '两张卡');
+  eq(listed.defaultCard.label, 'tp0·ep0·rank0', '默认卡标签');
+  ok(listed.cards[0].representative && !listed.cards[1].representative, 'r0 是代表卡');
+  var hot0 = query.get_hot_ops({ topN: 5 }, st);
+  eq(hot0.ops[0].name, 'MatMulV3', '不传 card 仍是默认卡');
+  eq(hot0.card, 'tp0·ep0·rank0', '结果带卡名');
+  var hot1 = query.get_hot_ops({ topN: 5, card: 'rank1' }, st);
+  eq(hot1.ops[0].name, 'GroupedMatmul', 'rank1 热算子');
+  eq(hot1.card, 'tp1·ep1·rank1', 'rank1 标签');
+  var comm0 = query.get_comm({ card: 'r0' }, st);
+  ok(comm0.ops && comm0.ops.length === 1 && comm0.ops[0].name.indexOf('allReduce') >= 0, '通信核');
+  var both = query.compare_cards({ a: 'rank0', b: 'tp1' }, st);
+  eq(both.cards.length, 2, '对比两张卡');
+  eq(both.cards[0].commUs, 100, 'rank0 通信 100us');
+  eq(both.cards[0].totalUs, 600, 'rank0 合计含通信');
+  eq(both.cards[0].pp, 0, '对比带 pp');
+  eq(both.cards[1].totalUs, 900, 'rank1 合计');
+  eq(both.cards[1].top[0].name, 'GroupedMatmul', 'rank1 热算子在对比里');
+  var amb = query.get_hot_ops({ card: 'pp0' }, st);
+  ok(!!amb.error && amb.candidates && amb.candidates.length === 2, 'pp0 同时命中两张卡');
+  var bad = query.get_hot_ops({ card: 'rank9' }, st);
+  ok(!!bad.error, '不存在的卡');
+});
+
 sec('md: 表格 / 加粗 / 转义', function () {
   var h = md.render('## 热算子\n\n**MoE** 最高\n\n| 算子 | 耗时 |\n| --- | --- |\n| `Add` | 1.2ms |\n');
   ok(h.indexOf('<h2>') >= 0, 'h2');

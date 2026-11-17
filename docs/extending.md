@@ -94,7 +94,7 @@ read_skill_file({ id: "<id>", path: "references/foo.md" })
 2. 函数写在 `frontend/query/profiling.js`；可视化页只 `bind` 当前选中。平台挂载走 `frontend/query/host.js`，助手只 `PA.query.get('profiling')`
 3. 壳上已有总线时 `profiling.js` 不得覆盖 `PA.query`
 4. `makeTools()` 同名 `tool()`，`execute` 走 `PA.query.get('profiling')`
-5. `SKILL.md` 写明快照不够时才调 tool
+5. `SKILL.md` 写明快照不够时才调 tool。慢卡、快慢卡、计算还是通信的顺序写在 `references/triage.md`，由本 Skill 读取，不再单独建技能
 
 **显存计算（`kv-calculator`）**
 

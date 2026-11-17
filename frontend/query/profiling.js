@@ -154,6 +154,114 @@ function () {
     if (!segs || key == null) return null;
     return typeof segs.get === 'function' ? segs.get(key) : segs[key];
   }
+  var COMM_RE = /hcom_|Hccl|allReduce|allGather|alltoall|reduceScatter|all_reduce|all_gather/i;
+  function cardLabel(dir, rank) {
+    var mx = /^dp(\d+)_pp(\d+)_tp(\d+)_dcp(\d+)_ep(\d+)_rank(\d+)_/.exec(dir || '');
+    if (mx) return 'tp' + mx[3] + '·ep' + mx[5] + '·rank' + mx[6];
+    if (rank) return 'pp' + (rank.pp || 0) + '·tp' + (rank.tp || 0) + '·ep' + (rank.ep || 0) + '·rank' + (rank.rn || 0);
+    return dir || '?';
+  }
+  function stageOfKey(rec, key) {
+    var stages = (rec && rec.stages) || [];
+    var i, j, k, t, ranks, alts;
+    for (i = 0; i < stages.length; i++) {
+      if (stages[i].repKey === key) return stages[i];
+      alts = stages[i].altKeys || [];
+      for (j = 0; j < alts.length; j++) if (alts[j].key === key) return stages[i];
+    }
+    ranks = (rec && rec.ranks) || [];
+    for (k = 0; k < ranks.length; k++) {
+      if (ranks[k].key !== key) continue;
+      for (t = 0; t < stages.length; t++) if (stages[t].pp === ranks[k].pp) return stages[t];
+    }
+    return null;
+  }
+  function cardsOf(st) {
+    var rec = st && st.rec;
+    if (!rec || !rec.ranks) return [];
+    var reps = {};
+    var commStage = {};
+    (rec.stages || []).forEach(function (s) {
+      if (s.repKey) reps[s.repKey] = true;
+      if (s.commOnly) commStage[s.pp] = true;
+    });
+    if (!Object.keys(reps).length && rec.ranks[0]) reps[rec.ranks[0].key] = true;
+    return rec.ranks.map(function (r) {
+      var seg = segGet(st.segs, r.key);
+      return {
+        key: r.key,
+        dir: r.dir || '',
+        label: cardLabel(r.dir, r),
+        dp: r.dp || 0,
+        pp: r.pp || 0,
+        tp: r.tp || 0,
+        dcp: r.dcp || 0,
+        ep: r.ep || 0,
+        rn: r.rn || 0,
+        representative: !!reps[r.key],
+        commOnly: !!commStage[r.pp],
+        err: r.err || null,
+        loaded: !!(seg && seg.rows && seg.rows.length > 1)
+      };
+    });
+  }
+  function cardOfKey(st, key) {
+    var cards = cardsOf(st);
+    for (var i = 0; i < cards.length; i++) if (cards[i].key === key) return cards[i];
+    return null;
+  }
+  function resolveCard(st, spec) {
+    if (spec == null || String(spec).trim() === '') return null;
+    var text = String(spec).trim();
+    var cards = cardsOf(st);
+    if (!cards.length) return { error: '当前数据集没有卡列表。' };
+    var low = text.toLowerCase();
+    var exact = cards.filter(function (c) {
+      return c.key === text || c.dir === text || c.label === text
+        || c.label.toLowerCase() === low || (c.dir && c.dir.toLowerCase() === low);
+    });
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) {
+      return { error: '卡名不唯一', candidates: exact.map(function (c) { return c.label; }) };
+    }
+    var hit = cards.filter(function (c) {
+      var blob = (c.key + ' ' + (c.dir || '') + ' ' + c.label).toLowerCase();
+      return blob.indexOf(low) >= 0;
+    });
+    if (hit.length === 1) return hit[0];
+    if (!hit.length) {
+      return { error: '没有这张卡：' + text, cards: cards.map(function (c) { return c.label; }) };
+    }
+    return { error: '多张卡都匹配「' + text + '」', candidates: hit.map(function (c) { return c.label; }) };
+  }
+  function stateForCard(st, spec) {
+    var card = resolveCard(st, spec);
+    if (!card) return st;
+    if (card.error) return card;
+    if (card.err) return { error: '该卡解析失败：' + card.err, card: card.label };
+    return {
+      rec: st.rec,
+      segs: st.segs,
+      sem: st.sem,
+      sel: { rk: card.key, kind: 'file' },
+      label: card.label,
+      profile: null,
+      cardKey: card.key
+    };
+  }
+  function openCard(st, args) {
+    return stateForCard(st, args && args.card);
+  }
+  function annotateCard(st, out) {
+    if (!out || out.error) return out;
+    var key = st.cardKey || (st.sel && st.sel.rk) || null;
+    var card = key ? cardOfKey(st, key) : null;
+    if (card) {
+      out.card = card.label;
+      out.cardKey = card.key;
+    } else if (key) out.cardKey = key;
+    return out;
+  }
   function modelPassIdx(seg) {
     var out = [];
     if (!seg || !seg.passes) return out;
@@ -233,12 +341,17 @@ function () {
       }
       return any;
     }
-    if (rec.form !== 'run') {
-      var rk = rec.ranks && rec.ranks[0] && rec.ranks[0].key;
+    if (rec.form !== 'run' || st.cardKey) {
+      var rk = st.cardKey || (rec.ranks && rec.ranks[0] && rec.ranks[0].key);
       var seg = segGet(st.segs, rk);
       var mpis = modelPassIdx(seg);
-      var gBase = (rec.ppPrefix && rec.ppPrefix.tail && rec.ppPrefix.total && rec.ppPrefix.layers)
-        ? (rec.ppPrefix.total - rec.ppPrefix.layers + 1) : 1;
+      var gBase = 1;
+      if (st.cardKey) {
+        var stage = stageOfKey(rec, st.cardKey);
+        if (stage && stage.layerRange && stage.layerRange[0] > 0) gBase = stage.layerRange[0];
+      } else if (rec.ppPrefix && rec.ppPrefix.tail && rec.ppPrefix.total && rec.ppPrefix.layers) {
+        gBase = rec.ppPrefix.total - rec.ppPrefix.layers + 1;
+      }
       for (var ci = 0; ci < mpis.length; ci++) {
         var cMod = {}, cN = {};
         if (!scan(seg, mpis[ci], gBase, cMod, cN)) continue;
@@ -278,8 +391,8 @@ function () {
     var rec = st && st.rec;
     if (!rec || !st.segs) return [];
     var items = [];
-    if (rec.form !== 'run') {
-      var rk = rec.ranks && rec.ranks[0] && rec.ranks[0].key;
+    if (rec.form !== 'run' || st.cardKey) {
+      var rk = st.cardKey || (rec.ranks && rec.ranks[0] && rec.ranks[0].key);
       var seg = segGet(st.segs, rk);
       modelPassIdx(seg).forEach(function (pi, i) {
         var p = seg.passes[pi];
@@ -310,17 +423,18 @@ function () {
 
   /** Prefill/Decode chunk 耗时（负载分析相位）。混部 Prefill 标签可能含 decode 算子。 */
   function get_phase_timings(args, stIn) {
-    var st = stateOf(stIn);
+    var st = openCard(stateOf(stIn), args);
+    if (st && st.error && !st.rec) return st;
     var miss = needRec(st);
     if (miss) return miss;
     var rec = st.rec;
     var items = timingItemsFromSegs(st);
-    if (!items.length && rec.passes && rec.passes.length) {
+    if (!st.cardKey && !items.length && rec.passes && rec.passes.length) {
       rec.passes.forEach(function (p) {
         if (p.sampling) return;
         items.push({ k: p.k, phase: p.phase || null, us: p.d > 0 ? p.d : null });
       });
-    } else if (st.profile && st.profile.chunks && st.profile.chunks.length) {
+    } else if (!st.cardKey && st.profile && st.profile.chunks && st.profile.chunks.length) {
       st.profile.chunks.forEach(function (ck) {
         var tot = 0, has = false;
         Object.keys(ck.modUs || {}).forEach(function (k) {
@@ -328,7 +442,7 @@ function () {
         });
         items.push({ k: ck.k, phase: ck.phase || null, us: has ? tot : null });
       });
-    } else if (rec.form === 'run' && rec.stages && rec.stages[0] && rec.stages[0].passPhases) {
+    } else if (!st.cardKey && rec.form === 'run' && rec.stages && rec.stages[0] && rec.stages[0].passPhases) {
       rec.stages[0].passPhases.forEach(function (ph, i) {
         items.push({ k: i + 1, phase: ph || null, us: null });
       });
@@ -383,6 +497,12 @@ function () {
       } : null,
       ranges: rec.ranges || [],
       warnings: (rec.warnings || []).slice(0, 8),
+      cards: cardsOf(st),
+      defaultCard: (function () {
+        var key = st.sel && st.sel.rk;
+        var card = key ? cardOfKey(st, key) : null;
+        return card ? { key: card.key, label: card.label } : (key ? { key: key } : null);
+      })(),
       currentScope: st.label || '',
       selection: st.sel ? {
         kind: st.sel.kind, chunkK: st.sel.chunkK || null,
@@ -393,7 +513,8 @@ function () {
 
   function get_module_breakdown(args, stIn) {
     args = args || {};
-    var st = stateOf(stIn);
+    var st = openCard(stateOf(stIn), args);
+    if (st && st.error && !st.rec) return st;
     var miss = needRec(st);
     if (miss) return miss;
     var p = profileOf(st);
@@ -406,7 +527,7 @@ function () {
       var one = modList(ck.modUs, ck.modN);
       one.chunkK = chunkK;
       one.scope = 'chunk ' + chunkK;
-      return clip(one);
+      return clip(annotateCard(st, one));
     }
     var all = modList(p.modUs, p.modN);
     if (p.whole) {
@@ -424,7 +545,7 @@ function () {
     if (!chunkK && p.chunks && p.chunks.length) {
       all.chunkCount = p.chunks.length;
     }
-    return clip(all);
+    return clip(annotateCard(st, all));
   }
 
   function resolveRange(st) {
@@ -433,7 +554,7 @@ function () {
     if (!segs || !sel.rk) return { error: '当前没有可统计的卡数据。' };
     var get = typeof segs.get === 'function' ? function (k) { return segs.get(k); } : function (k) { return segs[k]; };
     var seg = get(sel.rk);
-    if (!seg || !seg.rows) return { error: '当前选中卡尚无算子明细。' };
+    if (!seg || !seg.rows) return { error: '这张卡的算子明细还没解析。', cardKey: sel.rk };
     var t0 = -Infinity, t1 = Infinity;
     if (sel.kind === 'pass' && sel.passIdx != null && seg.passes && seg.passes[sel.passIdx]) {
       t0 = seg.passes[sel.passIdx].s;
@@ -525,19 +646,23 @@ function () {
 
   function get_hot_ops(args, stIn) {
     args = args || {};
-    var st = scopedState(stateOf(stIn), args);
+    var base = openCard(stateOf(stIn), args);
+    if (base && base.error && !base.rec) return base;
+    var st = scopedState(base, args);
     var miss = needRec(st);
     if (miss) return miss;
     var agg = aggregateScope(st, '');
     if (agg.error) return agg;
     var out = packOps(agg, args.topN);
     out.scope = st.label || (st.sel && st.sel.kind) || 'current';
-    return clip(out);
+    return clip(annotateCard(base, out));
   }
 
   function search_ops(args, stIn) {
     args = args || {};
-    var st = scopedState(stateOf(stIn), args);
+    var base = openCard(stateOf(stIn), args);
+    if (base && base.error && !base.rec) return base;
+    var st = scopedState(base, args);
     var miss = needRec(st);
     if (miss) return miss;
     var q = String(args.q || args.name || '').trim();
@@ -547,12 +672,101 @@ function () {
     var out = packOps(agg, args.topN || 20);
     out.q = q;
     out.scope = st.label || 'current';
-    return clip(out);
+    return clip(annotateCard(base, out));
+  }
+
+  function commGroups(agg) {
+    return (agg.groups || []).filter(function (gr) { return COMM_RE.test(gr.name || ''); });
+  }
+
+  function get_comm(args, stIn) {
+    args = args || {};
+    var base = openCard(stateOf(stIn), args);
+    if (base && base.error && !base.rec) return base;
+    var st = scopedState(base, { scope: 'file' });
+    var miss = needRec(st);
+    if (miss) return miss;
+    var agg = aggregateScope(st, '');
+    if (agg.error) return agg;
+    var groups = commGroups(agg);
+    var dur = 0, n = 0;
+    groups.forEach(function (gr) { dur += gr.durTotal || 0; n += gr.count || 0; });
+    var out = packOps({ groups: groups, nRows: n, totals: { durTotal: dur } }, args.topN || 20);
+    out.scope = '通信';
+    return clip(annotateCard(base, out));
+  }
+
+  function compare_cards(args, stIn) {
+    args = args || {};
+    var st = stateOf(stIn);
+    var miss = needRec(st);
+    if (miss) return miss;
+    var specs = [];
+    if (args.a) specs.push(args.a);
+    if (args.b) specs.push(args.b);
+    if (args.cards && args.cards.length) specs = args.cards.slice(0, 8);
+    if (!specs.length) {
+      cardsOf(st).forEach(function (c) {
+        if (!c.err && specs.length < 8) specs.push(c.key);
+      });
+    }
+    var items = [];
+    specs.forEach(function (spec) {
+      var one = stateForCard(st, spec);
+      if (!one || one.error) {
+        items.push({ card: String(spec), error: (one && one.error) || '无法解析卡', candidates: one && one.candidates });
+        return;
+      }
+      var seg = segGet(one.segs, one.cardKey);
+      if (!seg || !seg.rows) {
+        items.push({ card: one.label, cardKey: one.cardKey, error: '这张卡的算子明细还没解析。' });
+        return;
+      }
+      var agg = aggregateScope(one, '');
+      if (agg.error) {
+        items.push({ card: one.label, cardKey: one.cardKey, error: agg.error });
+        return;
+      }
+      var groups = commGroups(agg);
+      var commUs = 0, commN = 0;
+      groups.forEach(function (gr) { commUs += gr.durTotal || 0; commN += gr.count || 0; });
+      var hot = packOps(agg, args.topN || 5);
+      var meta = cardOfKey(one, one.cardKey) || {};
+      items.push({
+        card: one.label,
+        cardKey: one.cardKey,
+        pp: meta.pp,
+        tp: meta.tp,
+        ep: meta.ep,
+        representative: !!meta.representative,
+        totalDur: hot.totalDur,
+        totalUs: (agg.totals && agg.totals.durTotal) || 0,
+        nRows: hot.nRows,
+        commDur: us(commUs),
+        commUs: commUs,
+        commCount: commN,
+        top: (hot.ops || []).slice(0, 5)
+      });
+    });
+    return clip({ n: items.length, cards: items });
+  }
+
+  function list_cards(args, stIn) {
+    var st = stateOf(stIn);
+    var miss = needRec(st);
+    if (miss) return miss;
+    var key = st.sel && st.sel.rk;
+    var card = key ? cardOfKey(st, key) : null;
+    return {
+      defaultCard: card ? { key: card.key, label: card.label } : (key ? { key: key } : null),
+      cards: cardsOf(st)
+    };
   }
 
   function compare_chunks(args, stIn) {
     args = args || {};
-    var st = stateOf(stIn);
+    var st = openCard(stateOf(stIn), args);
+    if (st && st.error && !st.rec) return st;
     var miss = needRec(st);
     if (miss) return miss;
     var p = profileOf(st);
@@ -586,11 +800,11 @@ function () {
       });
     });
     delta.sort(function (x, y) { return Math.abs(y.diffUs) - Math.abs(x.diffUs); });
-    return clip({
+    return clip(annotateCard(st, {
       a: a, b: b,
       aTotal: la.total, bTotal: lb.total,
       delta: delta
-    });
+    }));
   }
 
   function withState(st) {
@@ -600,7 +814,10 @@ function () {
       get_module_breakdown: function (a) { return get_module_breakdown(a, st); },
       get_hot_ops: function (a) { return get_hot_ops(a, st); },
       search_ops: function (a) { return search_ops(a, st); },
-      compare_chunks: function (a) { return compare_chunks(a, st); }
+      compare_chunks: function (a) { return compare_chunks(a, st); },
+      list_cards: function (a) { return list_cards(a, st); },
+      get_comm: function (a) { return get_comm(a, st); },
+      compare_cards: function (a) { return compare_cards(a, st); }
     };
   }
 
@@ -613,6 +830,10 @@ function () {
     get_hot_ops: get_hot_ops,
     search_ops: search_ops,
     compare_chunks: compare_chunks,
+    list_cards: list_cards,
+    get_comm: get_comm,
+    compare_cards: compare_cards,
+    resolveCard: resolveCard,
     MAX_BYTES: MAX_BYTES,
     HOT_MAX: HOT_MAX
   };

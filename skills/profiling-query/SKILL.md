@@ -1,13 +1,13 @@
 ---
 name: "profiling-query"
-description: "查询浏览器本地已导入的昇腾 Profiling：热算子、模块拆分、chunk 对比，并按卡查看通信和多卡差异。用户问算子耗时、层、MoE、chunk、多卡对比、通信、慢卡或瓶颈在计算还是通信时使用。慢卡归因顺序在 references/triage.md。数据留在浏览器。"
+description: "查询浏览器本地已导入的昇腾 Profiling：热算子、模块拆分、chunk 对比，并按卡查看通信、多卡差异和 Host 接口。用户问算子耗时、层、MoE、chunk、多卡对比、通信、快慢卡，或瓶颈在计算、通信还是下发时使用。先认快慢卡，再判断计算、通信或下发，顺序在 references/triage.md。数据留在浏览器。"
 ---
 
 # Profiling 本地查询
 
 按需激活。工具在浏览器执行，只读**当前数据组**已挂载的 Profiling。没有当前组或本组未挂 Profiling 时 tool 会返回 error，请用户先在工作台处理。
 
-问慢卡、快慢卡、瓶颈在计算还是通信、或 Host 下发时，先读 `references/triage.md`（`read_skill_file`，id=`profiling-query`，path=`references/triage.md`），再按其中顺序取证。
+问慢卡、快慢卡、瓶颈在计算、通信还是下发时，先读 `references/triage.md`（`read_skill_file`，id=`profiling-query`，path=`references/triage.md`），再按其中顺序取证。先用 `compare_cards` 认出慢卡和快卡，再判断是计算快慢卡、通信快慢卡还是下发快慢卡。下发快慢卡必须同时看这对卡的 device 同位置耗时和 Host 接口。下发慢可以是 Host 接口更长，也可以是接口不更长、但同位置开始更晚；两种都要引用 Host 接口数字。
 
 详细用法见 `references/query.md`（path=`references/query.md`）。
 
@@ -22,6 +22,7 @@ description: "查询浏览器本地已导入的昇腾 Profiling：热算子、�
 - 多卡对照 → `compare_cards`（传 `a`/`b` 或 `cards`；都不传时最多对比 8 张卡的总耗时、通信耗时和热算子）。这是整卡合计，不能代替同一次调用
 - 同一位置的同名算子 → `align_op`（传 `q`；可选 `cards`、`index`）。各卡按执行顺序的第 i 次是同一位置，开始时间可以不同。只看第几次时传 `index`（从 1 开始）
 - 某张卡上每次调用的开始时间 → `get_op_instances`（传 `q`；可选 `cards`、`t0`、`t1`）
+- Host 接口汇总 → `get_host_apis` / `search_host_apis` / `compare_host_apis`。挂载 Profiling 时把每张卡的 `api_statistic.csv` 留在浏览器，查询时才解析。已经挂过、还没有这份缓存的数据组，需要重新挂载同一目录。`card` 与设备侧相同。这是 Host 侧接口耗时，不是 kernel 耗时，也不是 ftrace
 - 概览已在快照里，不要调用 `get_overview`
 
 `card` 可以用 label（如 `tp1·ep1·rank1`）、`rank1` 或卡的 key。不传 `card` 时结果属于默认卡。引用数字时带上卡名。

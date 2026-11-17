@@ -7,7 +7,7 @@ description: "Host CPU 线程调度分析：工作台本机精确选单个文件
 
 与中间「Host分析」页同一套解析结果。用户在该页本地打开 trace 后才能取值（文件不上传）。不走数据组，也不要把 Profiling CSV 当成 host trace。
 
-和某一张卡的 device 耗时对照时，Host 数字仍只来自 `get_host_context`。慢卡、通信和计算的归类先 `activate_skill("profiling-query")`，再用 `read_skill_file`（id=`profiling-query`，path=`references/triage.md`）。没有 device Free 时间时，不要把线程抢占写成 Host Bound。
+快慢卡先 `activate_skill("profiling-query")`，再用 `read_skill_file`（id=`profiling-query`，path=`references/triage.md`）。先认出慢卡和快卡，再判断是计算、通信还是下发。下发快慢卡必须同时有这对卡的 device 同位置耗时和 `get_host_apis`。只看到 device 开始更晚、没有 Host 接口数字，就不要写成下发快慢卡。本页的 `preemptUs` / `resourceUs` / `migrations` 只解释这台机器上的线程为什么被打断，不按卡拆开，单独不能把某一张卡写成下发慢卡。
 
 ## tool_call
 

@@ -26,6 +26,7 @@ var segMod = req('js/seg.js');
 var stats = req('js/stats.js');
 var dataset = req('js/dataset.js');
 var query = require(path.join(__dirname, '..', '..', 'frontend', 'query', 'profiling.js'));
+var hostApi = require(path.join(__dirname, '..', '..', 'frontend', 'query', 'host_api.js'));
 var md = req('js/md.js');
 
 var MODELS = models.MODELS, SEM = models.SEMANTICS;
@@ -3082,6 +3083,46 @@ sec('query: 同时刻同名算子', function () {
   eq(second.names[0].groups[0].n, 1, '只有 rank0 有第 2 次');
   eq(second.names[0].groups[0].cards[0].startUs, 100000, '第 2 次的开始时间');
   eq(second.names[0].groups[0].missing.length, 1, 'rank1 没有这个位置');
+});
+
+sec('query: host api', function () {
+  var text = [
+    'Device_id,Level,API Name,Time(us),Count,Avg(us),Min(us),Max(us),Variance',
+    'host,acl,aclnnAdd,1000,10,100,50,200,1',
+    'host,node,launch,5000,3,1666,1000,2000,1',
+    'host,communication,Launch_Ffts,200,4,50,10,80,1'
+  ].join('\n');
+  var parsed = hostApi.parseText(text);
+  eq(parsed.rows.length, 3, '三行接口');
+  eq(parsed.rows[0].name, 'launch', '按总耗时排序');
+  var rec = {
+    form: 'run',
+    ranks: [
+      { key: 'r0', dir: 'dp0_pp0_tp3_dcp0_ep3_rank3_x_ascend_pt', pp: 0, tp: 3, ep: 3, rn: 3 },
+      { key: 'r1', dir: 'dp0_pp0_tp0_dcp0_ep0_rank0_x_ascend_pt', pp: 0, tp: 0, ep: 0, rn: 0 }
+    ],
+    stages: [{ pp: 0, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var apis = new Map();
+  apis.set('r0', parsed);
+  apis.set('r1', hostApi.parseText(text.replace('aclnnAdd,1000,10', 'aclnnAdd,3000,10')));
+  var st = { rec: rec, apis: apis, sel: { rk: 'r0' } };
+  var hot = hostApi.get_host_apis({ card: 'rank3', topN: 2 }, st);
+  eq(hot.card, 'tp3·ep3·rank3', '同一套卡名');
+  eq(hot.ops[0].name, 'launch', '最高是 launch');
+  eq(hot.ops.length, 2, 'topN');
+  eq(hot.source, 'api_statistic.csv', '来源文件');
+  var acl = hostApi.get_host_apis({ card: 'r0', level: 'acl' }, st);
+  eq(acl.n, 1, '只要 acl');
+  eq(acl.ops[0].name, 'aclnnAdd', 'acl 是 aclnnAdd');
+  var found = hostApi.search_host_apis({ q: 'Launch', card: 'rank3' }, st);
+  eq(found.n, 2, '名字子串含 Launch');
+  var miss = hostApi.get_host_apis({}, { rec: rec, apis: new Map(), sel: { rk: 'r0' } });
+  ok(!!miss.error && miss.error.indexOf('api_statistic.csv') >= 0, '未导入不编数字');
+  var cmp = hostApi.compare_host_apis({ q: 'aclnnAdd', cards: ['r0', 'r1'] }, st);
+  eq(cmp.cards.length, 2, '两张卡');
+  eq(cmp.cards[0].top[0].durUs, 1000, 'rank3 的 Add');
+  eq(cmp.cards[1].top[0].durUs, 3000, '另一张卡的 Add');
 });
 
 sec('md: 表格 / 加粗 / 转义', function () {

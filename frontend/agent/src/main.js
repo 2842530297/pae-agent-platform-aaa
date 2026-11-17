@@ -24,8 +24,8 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
-  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。问不同卡上同一个位置的算子时用 align_op：各卡按执行顺序的第 i 次算同一位置，开始时间可以不同。要看某一张卡每次调用的序号和时间用 get_op_instances。指定第几次传 index（从 1 开始）。compare_cards 的合计和 avg 不能代替这一次调用。Host 线程时长仍只来自 get_host_context，和某张卡对照时两边数字分开引用，不要把 Host 时长说成这张卡的 device 耗时。' +
-  '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、Host 下发时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
+  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。问不同卡上同一个位置的算子时用 align_op：各卡按执行顺序的第 i 次算同一位置，开始时间可以不同。要看某一张卡每次调用的序号和时间用 get_op_instances。指定第几次传 index（从 1 开始）。compare_cards 的合计和 avg 不能代替这一次调用。问 Host 侧接口（aclnn、aclrt、launch、api_statistic）时用 get_host_apis、search_host_apis、compare_host_apis，按同一张卡的 card 取。这些数字来自挂载时留存的 api_statistic.csv，查询时才解析；已经挂过且没有这份文件时，工具会要求重新挂载同一 Profiling 目录。不要把它说成设备算子耗时，也不要把它说成 ftrace 线程时长。问快慢卡时先用 compare_cards 认出慢卡和快卡，再判断差距来自计算、通信还是下发。判断下发快慢卡必须同时用这对卡的 device 同位置耗时和 get_host_apis / compare_host_apis。下发慢可以是 launch / aclrtLaunchKernel 更长，也可以是接口不更长、但同位置 durUs 接近且 startUs 相对该卡 minStart 更晚；更晚也要引用两边的 Host 接口数字。没有 Host 接口就不写下发快慢卡。规则在 profiling-query 的 references/triage.md。各卡原始 startUs 不要直接相减。get_host_context 只解释抢占、D 状态和迁移，不按卡拆开，不能单独把某张卡写成下发慢卡。' +
+  '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、下发跟不上时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
   '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
   '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
   '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
@@ -245,6 +245,11 @@ function querySource(id) {
     if (api) return api;
   }
   return null;
+}
+
+function hostStatApi() {
+  const w = typeof window !== 'undefined' ? window : globalThis;
+  return w && w.PA && w.PA.hostApi;
 }
 
 function queryApi() {
@@ -809,6 +814,95 @@ function makeTools() {
         });
       },
       isEnabled: enabled('align_op'),
+    }),
+    tool({
+      name: 'get_host_apis',
+      description: '某张卡 Host 侧 api_statistic.csv 里耗时最高的接口。传 card 指定卡，可选 level（acl / node / communication）和 topN。文件在挂载 Profiling 时留存，查询时解析。已经挂过的目录需要重新挂载一次。数字不是设备算子耗时。',
+      parameters: z.object({
+        card: cardArg,
+        level: z.string().optional().nullable().describe('acl、node 或 communication'),
+        topN: z.number().int().min(1).max(50).optional().nullable(),
+      }),
+      execute: async ({ card, level, topN }) => {
+        const api = hostStatApi();
+        if (!api || typeof api.get_host_apis !== 'function') {
+          return JSON.stringify({ error: 'Host API 还没就绪' });
+        }
+        if (typeof api.ensure === 'function') {
+          try {
+            const loaded = await api.ensure(card || '');
+            if (loaded && loaded.error) return JSON.stringify(loaded);
+          } catch (e) {
+            return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+          }
+        }
+        return JSON.stringify(api.get_host_apis({ card, level, topN: topN || 20 }));
+      },
+      isEnabled: enabled('get_host_apis'),
+    }),
+    tool({
+      name: 'search_host_apis',
+      description: '在某张卡的 api_statistic.csv 里按 API 名搜索。传 q，可选 card、level、topN。',
+      parameters: z.object({
+        q: z.string().describe('API 名子串'),
+        card: cardArg,
+        level: z.string().optional().nullable(),
+        topN: z.number().int().min(1).max(50).optional().nullable(),
+      }),
+      execute: async ({ q, card, level, topN }) => {
+        const api = hostStatApi();
+        if (!api || typeof api.search_host_apis !== 'function') {
+          return JSON.stringify({ error: 'Host API 还没就绪' });
+        }
+        if (typeof api.ensure === 'function') {
+          try {
+            const loaded = await api.ensure(card || '');
+            if (loaded && loaded.error) return JSON.stringify(loaded);
+          } catch (e) {
+            return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+          }
+        }
+        return JSON.stringify(api.search_host_apis({ q, card, level, topN: topN || 20 }));
+      },
+      isEnabled: enabled('search_host_apis'),
+    }),
+    tool({
+      name: 'compare_host_apis',
+      description: '对比多张卡的 Host 接口。传 q 时比较这个 API；不传 q 时比较各卡 Host 接口总耗时和前 5 个。传 cards，或不传则最多 8 张卡。',
+      parameters: z.object({
+        q: z.string().optional().nullable().describe('API 名子串'),
+        cards: z.array(z.string()).max(8).optional().nullable(),
+        level: z.string().optional().nullable(),
+        topN: z.number().int().min(1).max(20).optional().nullable(),
+      }),
+      execute: async (args) => {
+        const api = hostStatApi();
+        const specs = [];
+        if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+        if (!specs.length) {
+          const listed = q().list_cards ? q().list_cards({}) : null;
+          (listed && listed.cards || []).forEach((c) => {
+            if (c && !c.err && specs.length < 8) specs.push(c.key);
+          });
+        }
+        if (api && typeof api.ensure === 'function') {
+          for (let i = 0; i < specs.length; i++) {
+            try {
+              const loaded = await api.ensure(specs[i]);
+              if (loaded && loaded.error && specs.length === 1) return JSON.stringify(loaded);
+            } catch (e) {
+              if (specs.length === 1) return JSON.stringify({ error: String(e && e.message ? e.message : e) });
+            }
+          }
+        }
+        if (!api || typeof api.compare_host_apis !== 'function') {
+          return JSON.stringify({ error: 'Host API 还没就绪' });
+        }
+        return JSON.stringify(api.compare_host_apis({
+          q: args.q, cards: specs.length ? specs : undefined, level: args.level, topN: args.topN || 5,
+        }));
+      },
+      isEnabled: enabled('compare_host_apis'),
     }),
   ];
   const meta = [

@@ -18,6 +18,7 @@
     '/workload-analysis/js/parse.worker.js',
     '/workload-analysis/js/importer.js',
     '/query/profiling.js',
+    '/query/host_api.js',
     '/query/pipeline.js'
   ];
   var engineP = null;
@@ -199,6 +200,111 @@
         return { key: card.key, label: card.label, loaded: true };
       });
     };
+    bindHostApi(rec);
+  }
+
+  var hostApis = typeof Map === 'function' ? new Map() : {};
+
+  function hostApiPut(key, bag) {
+    if (hostApis.set) hostApis.set(key, bag);
+    else hostApis[key] = bag;
+  }
+  function hostApiGet(key) {
+    return hostApis.get ? hostApis.get(key) : hostApis[key];
+  }
+
+  function readApiFile(dirHandle) {
+    function allow(handle) {
+      if (!handle || !handle.queryPermission) return Promise.resolve(true);
+      return handle.queryPermission({ mode: 'read' }).then(function (perm) {
+        if (perm === 'granted') return true;
+        if (!handle.requestPermission) return false;
+        return handle.requestPermission({ mode: 'read' }).then(function (next) {
+          return next === 'granted';
+        });
+      }).catch(function () { return true; });
+    }
+    return allow(dirHandle).then(function (ok) {
+      if (!ok) return Promise.reject(new Error('无法读取目录（无权限）'));
+      return dirHandle.getDirectoryHandle('ASCEND_PROFILER_OUTPUT');
+    }).then(function (asc) {
+      return asc.getFileHandle('api_statistic.csv');
+    }).then(function (fh) {
+      return fh.getFile();
+    }).then(function (file) {
+      return file.text();
+    });
+  }
+
+  function bindHostApi(rec) {
+    var api = root.PA && root.PA.hostApi;
+    if (!api || !api.bind) return;
+    hostApis = typeof Map === 'function' ? new Map() : {};
+    var rk = defaultRankKey(rec);
+    api.bind(function () {
+      return {
+        rec: rec,
+        apis: hostApis,
+        sel: rk ? { rk: rk } : {},
+        label: rec && rec.name || ''
+      };
+    });
+    api.ensure = function (spec) {
+      if (!rec) return Promise.resolve({ error: '尚未打开数据集，请先导入 Profiling。' });
+      var prof = root.PA.profiling;
+      var card = prof && prof.resolveCard
+        ? prof.resolveCard({ rec: rec }, spec)
+        : null;
+      if (!card) return Promise.resolve({ error: '请指定卡。' });
+      if (card.error) return Promise.resolve(card);
+      if (hostApiGet(card.key) && hostApiGet(card.key).rows) {
+        return Promise.resolve({ key: card.key, label: card.label, loaded: true });
+      }
+      var store = root.PA.store;
+      var cacheKey = 'pa:ha:' + rec.id + ':' + card.key;
+      function remember(parsed) {
+        hostApiPut(card.key, parsed);
+        if (store && store.kvSet && parsed && parsed.rows) {
+          return store.kvSet(cacheKey, { rows: parsed.rows }).catch(function () { return null; })
+            .then(function () { return { key: card.key, label: card.label, loaded: true }; });
+        }
+        return Promise.resolve({ key: card.key, label: card.label, loaded: true });
+      }
+      var cached = store && store.kvGet ? store.kvGet(cacheKey) : Promise.resolve(null);
+      return cached.then(function (hit) {
+        if (hit && hit.rows) return remember(hit);
+        if (!store || !store.getHandles) {
+          return { error: '这次挂载没有 api_statistic.csv。请在工作台重新挂载同一 Profiling 目录后再查 Host 接口。', key: card.key, label: card.label };
+        }
+        return store.getHandles(rec.id).then(function (map) {
+          var handle = map && map.byKey && map.byKey[card.key];
+          if (!handle && map && map.root && card.dir) {
+            return map.root.getDirectoryHandle(card.dir).then(function (dir) {
+              return readApiFile(dir);
+            });
+          }
+          if (!handle) {
+            return { error: '这次挂载没有 api_statistic.csv。请在工作台重新挂载同一 Profiling 目录后再查 Host 接口。', key: card.key, label: card.label };
+          }
+          return readApiFile(handle);
+        }).then(function (textOrErr) {
+          if (textOrErr && textOrErr.error) return textOrErr;
+          if (typeof textOrErr !== 'string') {
+            return { error: '这张卡没有 api_statistic.csv。', key: card.key, label: card.label };
+          }
+          var parsed = api.parseText(textOrErr);
+          if (parsed.error) return { error: parsed.error, key: card.key, label: card.label };
+          return remember(parsed);
+        });
+      }).catch(function (e) {
+        var missing = e && (e.name === 'NotFoundError');
+        return {
+          error: missing ? '这张卡没有 api_statistic.csv。' : ((e && e.message) || '读取 Host API 失败'),
+          key: card.key,
+          label: card.label
+        };
+      });
+    };
   }
 
   function rankDirOf(rec, key) {
@@ -241,6 +347,9 @@
     var api = root.PA && root.PA.profiling;
     if (api && api.bind) api.bind(null);
     if (api) api.ensureRank = null;
+    var hostApi = root.PA && root.PA.hostApi;
+    if (hostApi && hostApi.bind) hostApi.bind(null);
+    if (hostApi) hostApi.ensure = null;
     currentMeta = null;
     notify({
       type: 'pae-query',

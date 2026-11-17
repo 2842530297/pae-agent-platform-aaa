@@ -162,6 +162,10 @@ function () {
       .then(function (keys) {
         return Promise.all(keys.map(function (k) { return kvDel(k); }));
       })
+      .then(function () { return kvKeys('pa:ha:' + id + ':'); })
+      .then(function (keys) {
+        return Promise.all(keys.map(function (k) { return kvDel(k); }));
+      })
       .then(function () { return kvKeys('pa:sg:' + id + ':'); })
       .then(function (keys) {
         return Promise.all(keys.map(function (k) { return kvDel(k); }));

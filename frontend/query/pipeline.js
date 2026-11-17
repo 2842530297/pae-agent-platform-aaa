@@ -61,7 +61,13 @@
       if (!matched) return { err: SCAN.ERR_MSG.noKernelCsv, code: 'missing' };
       var fh = await asc.getFileHandle(matched);
       var f = await fh.getFile();
-      return { file: f, fileName: matched };
+      var apiText = null;
+      try {
+        var afh = await asc.getFileHandle('api_statistic.csv');
+        var af = await afh.getFile();
+        apiText = await af.text();
+      } catch (ignore) { apiText = null; }
+      return { file: f, fileName: matched, apiText: apiText };
     } catch (e) {
       var code = (e && e.name) || 'error';
       var reason = code === 'NotFoundError' ? SCAN.ERR_MSG.noKernelCsv
@@ -97,6 +103,42 @@
     });
   }
 
+  function storeHostApis(id, texts) {
+    var parser = g.PA.hostApi && g.PA.hostApi.parseText;
+    var store = g.PA.store;
+    if (!parser || !store || !store.kvSet) return Promise.resolve(0);
+    var keys = Object.keys(texts || {});
+    return keys.reduce(function (p, key) {
+      return p.then(function (n) {
+        var text = texts[key];
+        if (!text) return n;
+        var parsed = parser(text);
+        if (!parsed || !parsed.rows || !parsed.rows.length) return n;
+        return store.kvSet('pa:ha:' + id + ':' + key, { rows: parsed.rows }).then(function () {
+          return n + 1;
+        });
+      });
+    }, Promise.resolve(0));
+  }
+
+  function saveHandles(scanRes, targets, id) {
+    if (!scanRes || !g.PA.store || !g.PA.store.putHandles) return Promise.resolve();
+    var byName = {};
+    (scanRes.entries || []).forEach(function (e) {
+      if (e && e.isDir && e.handle) byName[e.name] = e.handle;
+    });
+    var byKey = {};
+    (targets || []).forEach(function (t) {
+      var h = byName[t.dir];
+      if (!h && (t.dir === scanRes.rootName || t.dir === '.')) h = scanRes.rootHandle;
+      if (h) byKey[t.key] = h;
+    });
+    return g.PA.store.putHandles(id, {
+      root: scanRes.rootHandle || null,
+      byKey: byKey
+    }).catch(function () { return null; });
+  }
+
   function run(opts) {
     opts = opts || {};
     var scanRes = opts.scanRes;
@@ -127,6 +169,7 @@
       labelOf[t.key] = localPath(t.dir + '/kernel_details.csv');
     });
     var files = new Map();
+    var apiTexts = {};
     var failed = new Map();
     var okRead = 0;
     var issues = [];
@@ -177,8 +220,10 @@
         closed = true;
         okRead++;
         files.set(t.key, rd.text);
+        if (tf.apiText) apiTexts[t.key] = tf.apiText;
         logLine('ok', '✓ 读取成功 [' + (i + 1) + '/' + n + ']：' + L + '　' + fmtBytes(size)
-          + ' · ' + fmtInt(rd.rows) + ' 行');
+          + ' · ' + fmtInt(rd.rows) + ' 行'
+          + (tf.apiText ? '　含 api_statistic.csv' : ''));
         onProgress((i + 1) / n, '读取完成：' + L);
       }
       logLine('dim', '读取阶段结束：成功 ' + okRead + ' / ' + n);
@@ -238,7 +283,12 @@
             });
           }));
         }).then(function () {
-          return { rec: rec, segs: segs, issues: issues, fatal: null, aborted: false };
+          return storeHostApis(id, apiTexts).then(function (nApi) {
+            if (nApi) logLine('dim', 'Host 接口已留存 ' + nApi + ' 张卡的 api_statistic.csv，查询时再读取');
+            return saveHandles(scanRes, targets, id);
+          }).then(function () {
+            return { rec: rec, segs: segs, issues: issues, fatal: null, aborted: false };
+          });
         });
       });
     }).catch(function (e) {

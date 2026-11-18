@@ -209,19 +209,37 @@
   // MoE 的 gmm1 和 SwiGlu 在这份样本里收在 GroupedMatmulSwigluQuantV2 一个核里，gmm2 是 GroupedMatmulWeightNz。
   // GDN 的 prefill 走 ChunkGatedDeltaRuleFwd 的三个核，decode 走 RecurrentGatedDeltaRule。
   // 一个节点对应多个设备核时写成数组（prefill / decode 两条路）。
-  var PROF_QMM = ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3'];
+  // dp0_pp0_tp3_dcp0_ep3_rank3_22618_20260513152333082 这份 profiling 的 Name 写在最前，上面的名字保留。
+  // 这份走 MatMulV2、AddRmsNormBias、MoeGatingTopK、GroupedMatmulV5；
+  // GDN 主流是 fused_sigmoid_gating_delta_rule_update_kernel，conv 是 _causal_conv1d_update_kernel_npu_tiled。
+  var PROF_QMM = [
+    'aclnnMatmul_MatMulCommon_MatMulV2',
+    'aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3'
+  ];
   var PROF_MM = ['aclnnMatmul_MatMulV3Common_MatMulV3'];
   var PROF_GATE = ['aclnnMatmulWeightNz_MatMulV3Common_MatMulV3'];
-  var PROF_GMM1 = ['aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2'];
-  var PROF_GMM2 = ['aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul'];
+  var PROF_GMM1 = [
+    'aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul',
+    'aclnnGroupedMatmulSwigluQuantWeightNzV2_GroupedMatmulSwigluQuantV2_GroupedMatmulSwigluQuantV2'
+  ];
+  var PROF_GMM2 = [
+    'aclnnGroupedMatmulV5_GroupedMatmul_GroupedMatmul',
+    'aclnnGroupedMatmulWeightNz_GroupedMatmul_GroupedMatmul'
+  ];
   var PROF_CHUNK = [
+    'chunk_gated_delta_rule_fwd_kernel_h_blockdim64',
+    'chunk_fwd_kernel_o',
     'aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare',
     'aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH',
     'aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO'
   ];
-  var PROF_DELTA = ['aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'].concat(PROF_CHUNK);
+  var PROF_DELTA = [
+    'fused_sigmoid_gating_delta_rule_update_kernel',
+    'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'
+  ].concat(PROF_CHUNK);
   var PROF_SIG = ['aclnnSigmoid_SigmoidAiCore_Sigmoid'];
   var PROF_ADDRMS = [
+    'AddRmsNormBias',
     'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm',
     'aclnnAddRmsNormDynamicMxQuant_AddRmsNormDynamicMxQuant_AddRmsNormDynamicMxQuant',
     'aclnnRmsNormDynamicMxQuant_RmsNormDynamicMxQuant_RmsNormDynamicMxQuant'
@@ -234,20 +252,20 @@
   setProfile(gdnNodes, 'qkv', PROF_QMM);
   setProfile(gdnNodes, 'ba', PROF_QMM);
   setProfile(gdnNodes, 'core', PROF_DELTA);
-  setProfile(gdnNodes, 'rms', ['_layer_norm_fwd_1pass_kernel_npu']);
+  setProfile(gdnNodes, 'rms', ['_layer_norm_fwd_1pass_kernel_npu_0', '_layer_norm_fwd_1pass_kernel_npu']);
   setProfile(gdnNodes, 'o', PROF_QMM);
   var gdnCore = gdnNodes.filter(function (n) { return n.id === 'core'; })[0].inner.nodes;
-  setProfile(gdnCore, 'conv', ['CausalConv1d']);
+  setProfile(gdnCore, 'conv', ['_causal_conv1d_update_kernel_npu_tiled', 'CausalConv1d']);
   setProfile(gdnCore, 'gating', ['fused_gdn_gating_kernel']);
-  setProfile(gdnCore, 'l2q', ['l2norm_fwd_kernel2']);
-  setProfile(gdnCore, 'l2k', ['l2norm_fwd_kernel2']);
+  setProfile(gdnCore, 'l2q', ['l2norm_fwd_kernel2_loop', 'l2norm_fwd_kernel2']);
+  setProfile(gdnCore, 'l2k', ['l2norm_fwd_kernel2_loop', 'l2norm_fwd_kernel2']);
   setProfile(gdnCore, 'rec', PROF_DELTA);
 
   // Full Attention 层。fuse 内部的 qn/kn/rope 是未融合路径的假想节点，实际收在
   // split_qkv_rmsnorm_mrope_kernel 一个核里，不单独标。
   setProfile(fullNodes, 'qkv', PROF_QMM);
-  setProfile(fullNodes, 'fuse', ['split_qkv_rmsnorm_mrope_kernel']);
-  setProfile(fullNodes, 'cacheop', ['aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache']);
+  setProfile(fullNodes, 'fuse', ['split_qkv_rmsnorm_mrope_kernel_0', 'split_qkv_rmsnorm_mrope_kernel']);
+  setProfile(fullNodes, 'cacheop', ['ReshapeAndCacheNdKernel', 'aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache']);
   setProfile(fullNodes, 'fia', ['FusedInferAttentionScore']);
   setProfile(fullNodes, 'sig', PROF_SIG);
   setProfile(fullNodes, 'mul', ['aclnnMul_MulAiCore_Mul']);
@@ -256,7 +274,7 @@
   // MoE。routed 专家在 MX 样本里 gmm1 连 SwiGlu 一起做一个核，routed 的激活没有单独的核，不标；
   // shared expert 的激活单独落 SwiGlu，标量门没量化，落普通 MatMulV3。
   setProfile(moeNodes, 'gate', PROF_GATE);
-  setProfile(moeNodes, 'topk', ['aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
+  setProfile(moeNodes, 'topk', ['MoeGatingTopK', 'aclnnMoeGatingTopK_MoeGatingTopK_MoeGatingTopK']);
   setProfile(moeNodes, 'gmm1', PROF_GMM1);
   setProfile(moeNodes, 'gmm2', PROF_GMM2);
   setProfile(moeNodes, 'gu', PROF_QMM);
@@ -683,7 +701,7 @@
   // 单卡整表，Embedding 不做词表范围掩码，ge / lt / land / sub / mul 没有真实核可挂。
   setProfile(graph.modules.resid.nodes, 'nin', PROF_ADDRMS);
   setProfile(graph.modules.resid.nodes, 'npost', PROF_ADDRMS);
-  setProfile(graph.modules.fnorm.nodes, 'nn', ['aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm']);
+  setProfile(graph.modules.fnorm.nodes, 'nn', ['GemmaRmsNorm', 'aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm']);
   setProfile(graph.modules.embed.nodes, 'idx', ['aclnnIndex_IndexAiCore_Index']);
   setProfile(graph.modules.embed.nodes, 'emb', ['aclnnEmbedding_EmbeddingAiCore_Embedding', 'aclnnEmbedding_GatherV2AiCore_GatherV2']);
   setProfile(graph.modules.lmhead.nodes, 'lg', PROF_MM);

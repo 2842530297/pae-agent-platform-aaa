@@ -6,11 +6,18 @@
 (function (global) {
   "use strict";
 
-  function mergeOverrides(input, args) {
+  function mergeOverrides(input, args, app) {
     if (!args || typeof args !== "object") return input;
     var serving = Object.assign({}, input.serving || {});
+    var tpChanged = Boolean(args.tp && Math.trunc(args.tp) !== Math.trunc(serving.tp || 0));
+    var npusChanged = Boolean(args.num_npus && Math.trunc(args.num_npus) !== Math.trunc(input.num_npus || 0));
     if (args.tp) serving.tp = Math.trunc(args.tp);
-    if (args.dp) serving.dp = Math.trunc(args.dp);
+    if (args.dp) {
+      serving.dp = Math.trunc(args.dp);
+    } else if ((tpChanged || npusChanged) && serving.dp != null) {
+      // 未显式传 dp 但改了 tp 或 num_npus 时，清掉表单继承的 dp 交由引擎按 world÷(TP×PP) 重算
+      delete serving.dp;
+    }
     if (args.max_model_len) serving.max_model_len = Math.trunc(args.max_model_len);
     if (args.max_num_seqs) serving.max_num_seqs = Math.trunc(args.max_num_seqs);
     if (args.max_num_batched_tokens) serving.max_num_batched_tokens = Math.trunc(args.max_num_batched_tokens);
@@ -28,10 +35,12 @@
         serving.enable_expert_parallel = true;
         serving.ep = epA;
       }
+    } else if ((tpChanged || npusChanged) && app && app.state && app.state.epAuto) {
+      delete serving.ep;
     }
     if (args.tp || args.dp || args.pp || args.pipeline_parallel_size || args.ep != null
         || args.max_model_len || args.max_num_seqs || args.max_num_batched_tokens
-        || args.gpu_memory_utilization || args.num_speculative_tokens != null) {
+        || args.gpu_memory_utilization || args.num_speculative_tokens != null || npusChanged) {
       input.serving = serving;
     }
     if (args.num_npus) input.num_npus = Math.trunc(args.num_npus);
@@ -43,6 +52,28 @@
     // 表单的 input_len 已折算过模板增量，单独传 chat_template 会重复加，故忽略。
     if (args.chat_template && args.input_len != null) {
       input.chat_template = String(args.chat_template);
+    }
+    // 并行或 spec 参数覆盖时，从已缓存 checkpoint 张量重切片得到对应每卡权重
+    if (app && typeof app.resliceCachedWeightGb === "function"
+        && (args.tp || args.ep != null || args.num_speculative_tokens != null
+            || args.enable_dsa_cp !== undefined || args.num_npus || args.dp)) {
+      var effTp = Math.max(1, Math.trunc(serving.tp || 1));
+      var devUtil = global.KVC && global.KVC.device;
+      var dies = devUtil ? devUtil.diesPerCard(devUtil.normalizeDeviceFamily(input.device_type || "")) : 1;
+      var world = Math.max(1, Math.trunc(input.num_npus || 1)) * dies;
+      var pp = Math.max(1, Math.trunc(serving.pipeline_parallel_size || 1));
+      var effDp = serving.dp ? Math.trunc(serving.dp) : Math.max(1, Math.floor(world / (effTp * pp)));
+      var effEp = serving.ep ? Math.trunc(serving.ep)
+        : (serving.enable_expert_parallel === false ? effTp : effDp * effTp);
+      var resliced = app.resliceCachedWeightGb({
+        tp: effTp,
+        ep: effEp,
+        num_speculative_tokens: serving.num_speculative_tokens,
+        enable_dsa_cp: args.enable_dsa_cp !== undefined ? args.enable_dsa_cp : input.enable_dsa_cp,
+      });
+      if (resliced && isFinite(resliced) && resliced > 0) {
+        input.checkpoint_weight_gb_per_npu = resliced;
+      }
     }
     return input;
   }
@@ -134,7 +165,7 @@
         var input;
         try { input = JSON.parse(JSON.stringify(app.buildEffInput())); }
         catch (e) { return { error: "表单未就绪", phase: "form" }; }
-        input = mergeOverrides(input, args);
+        input = mergeOverrides(input, args, app);
         try {
           var result = evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)), {});
           return slim(result, input, null);
@@ -142,17 +173,7 @@
           return slim(null, input, st.error || (e && e.message) || e);
         }
       },
-      /* 读取相关数据并传输给计算器:kvcache 分析在页面上真实执行(表单预填 + 重算),
-       * 同时同步计算一份结果返回。数据来源:
-       *   - args 显式字段(modelId/model、dp、tp、pp、ep、num_npus、quantization、device_type、
-       *     input_len、output_len、chat_template、max_model_len、max_num_seqs、max_num_batched_tokens、
-       *     gpu_memory_utilization、num_speculative_tokens)
-       *     chat_template 只在同时给原始 input_len 时生效(none / chat-thinking=+83 / chat-no-thinking=+4)
-       *   - args.from === 'profiling'(或未给模型且存在 Profiling 上下文)时,
-       *     叠加最近一次壳转发的 Profiling 摘要(已存入 app.state.profiling)
-       *   - args.from === 'servicelog' 时叠加 PA.query.get('servicelog').get_context()
-       * 日志口径基线:from='servicelog' 且 args 覆盖口径键时,先纯日志预填建立基线
-       * 再合并重填(keepBaseline)——被覆盖键立即判为偏离,估算按覆盖后参数执行 */
+      /* 读取相关数据并传输给计算器:kvcache 分析在页面上真实执行(表单预填 + 重算), */
       apply: function (args) {
         var st = app.state || {};
         args = (args && typeof args === "object") ? args : {};
@@ -185,10 +206,18 @@
         if (data.modelId && !modelHit) {
           return { error: "模型不在内置库:" + data.modelId + "(可在页面粘贴 config.json 后重试)", phase: "model" };
         }
+        // 立即同步驱动一次 recompute（命中缓存则当场就绪，未命中则立刻开始权重读取）
+        if (typeof app.recompute === "function") app.recompute();
+        if (st.weightStatus === "loading") {
+          return {
+            error: "正在从 ModelScope 读取权重清单，请稍后重试 get_context / estimate",
+            phase: "weight_loading",
+          };
+        }
         var input;
         try { input = JSON.parse(JSON.stringify(app.buildEffInput())); }
         catch (e) { return { error: "表单未就绪", phase: "form" }; }
-        input = mergeOverrides(input, args);
+        input = mergeOverrides(input, args, app);
         try {
           var result = evaluate.evaluateFromConfig(input, {});
           return slim(result, input, null);

@@ -302,11 +302,12 @@
     norm: 5, embedding: 6, lm_head: 7, engram_npu: 8, engram: 9, vision: 10, other: 11,
   };
 
-  /** MTP/draft 张量:独立 mtp 命名、shared_head/eh_proj/markov_w[12]/confidence_head、或层号 ≥ 主干层数。 */
+  /** MTP/draft 张量:独立 mtp 命名、shared_head/eh_proj/markov_w[12]/confidence_head、或主干层号 ≥ 主干层数(排除视觉编码器层)。 */
   function isMtpTensor(name, mainLayers) {
     if (/(^|\.)(mtp|mtp_layers|nextn_predict_layers)(\.|_)/i.test(name)) return true;
     if (/(^|\.)shared_head(\.|$)/i.test(name)) return true;
     if (/(^|\.)(eh_proj|e_proj|h_proj|enorm|hnorm|markov_w[12]|confidence_head|main_proj)(\.|$)/i.test(name)) return true;
+    if (/(?:^|\.)(?:vision|visual|vision_model|vision_tower)\./i.test(name)) return false;
     const m = name.match(/(?:^|\.)layers\.(\d+)(?:\.|$)/);
     return Boolean(m && mainLayers > 0 && Number(m[1]) >= mainLayers);
   }

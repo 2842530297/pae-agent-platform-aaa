@@ -40,15 +40,22 @@
    *  差额来自 attention workspace / compressor / indexer / 算子对齐 padding,
    *  这些不随配置线性变化,不做经验系数拟合(避免又引入日志校准)。
    */
-  function activationGb(o) {
+  function activationParts(o) {
     const hidden = Number(o && o.hidden) || 0;
-    if (!hidden) return 0;
+    if (!hidden) return { baseBytes: 0, moeBytes: 0, total: 0 };
     const topk = Number(o && o.topk) || 0;
-    const dp = Math.max(1, Math.trunc(o.dp || 1));
-    const ep = Math.max(1, Math.trunc(o.ep || 1));
-    const mnbts = Math.max(1, Math.trunc(o.mnbts || 8192));
-    return (2 * 2 * hidden * mnbts
-      + (topk > 0 ? 4 * 2 * dp * mnbts * topk / ep * hidden : 0)) / GIB;
+    const dp = Math.max(1, Math.trunc((o && o.dp) || 1));
+    const ep = Math.max(1, Math.trunc((o && o.ep) || 1));
+    const rawMnbts = o ? o.mnbts : undefined;
+    const mnbts = (rawMnbts !== undefined && rawMnbts !== null && Number.isFinite(Number(rawMnbts)))
+      ? Math.max(0, Math.trunc(Number(rawMnbts))) : 8192;
+    const baseBytes = 2 * 2 * hidden * mnbts;
+    const moeBytes = topk > 0 ? 4 * 2 * dp * mnbts * topk / ep * hidden : 0;
+    return { baseBytes: baseBytes, moeBytes: moeBytes, total: (baseBytes + moeBytes) / GIB };
+  }
+
+  function activationGb(o) {
+    return activationParts(o).total;
   }
 
   /** non-torch(GiB/rank)明细 —— 纯结构估算。
@@ -111,7 +118,7 @@
     const isMoe = opts.isMoe !== undefined ? Boolean(opts.isMoe) : Boolean(nExp > 0);
     const enableEp = opts.enableEp !== undefined ? Boolean(opts.enableEp) : isMoe;
     const ep = isMoe ? Math.max(1, Math.trunc(opts.ep || tp)) : 1;
-    const mnbts = Number(opts.mnbts) || 0;
+    const mnbts = opts.mnbts;
     const maxBS = Number(opts.maxBS) || 0;
     // ACLGraph 张数 / CANN+PTA+算子预估:来自服务参数表单,空值回退 5 张 / 1 GiB
     const graphCount = (opts.graphCount !== undefined && opts.graphCount !== null
@@ -121,8 +128,9 @@
       && Number.isFinite(Number(opts.cannGB)))
       ? Math.max(0, Number(opts.cannGB)) : 1.0;
 
-    // 与 activationGb / nonTorchParts 共用同一份公式(避免两处漂移)
-    const activation = activationGb({ hidden, topk, dp, ep, mnbts });
+    // 与 activationParts / nonTorchParts 共用同一份公式(避免两处漂移)
+    const actParts = activationParts({ hidden, topk, dp, ep, mnbts });
+    const activation = actParts.total;
     const ntParts = nonTorchParts({ hidden, topk, nExp, dp, tp, ep, maxBS, cannGB, isMoe, enableEp });
     const hcclDP = ntParts.hcclDP;
     const hcclTP = ntParts.hcclTP;
@@ -131,12 +139,18 @@
     const hccl = ntParts.hccl;
     const aclgraph = (graphCount / 5) * ACLGRAPH_BASE_GIB;
     const cann = cannGB;
-    const dev = String(opts.deviceType || "").toUpperCase();
+    const dev = (KVC.device && KVC.device.deviceHbmKey && KVC.device.deviceHbmKey(opts.deviceType))
+      || String(opts.deviceType || "").toUpperCase();
+    const md = (KVC.DATA && KVC.DATA.memoryDefaults) || {};
+    const osByDev = (md.os_reserved_gb_by_device && dev && md.os_reserved_gb_by_device[dev] !== undefined)
+      ? Number(md.os_reserved_gb_by_device[dev])
+      : (md.os_reserved_gb !== undefined ? Number(md.os_reserved_gb) : (dev === "950DT" ? 4.25 : 3.5));
     const os = (opts.osGB !== undefined && opts.osGB !== null && Number.isFinite(Number(opts.osGB)))
-      ? Number(opts.osGB)
-      : (dev === "950DT" ? 4.25 : 3.5);
+      ? Number(opts.osGB) : osByDev;
     return {
       activation: activation,
+      activationBaseBytes: actParts.baseBytes,
+      activationMoeBytes: actParts.moeBytes,
       hccl: hccl,
       hcclDP: hcclDP,
       hcclTP: hcclTP,
@@ -153,5 +167,6 @@
   }
 
   KVC.memModel = { compute: compute, activationGb: activationGb,
-    nonTorchParts: nonTorchParts, ACLGRAPH_BASE_GIB: ACLGRAPH_BASE_GIB };
+    activationParts: activationParts, nonTorchParts: nonTorchParts,
+    ACLGRAPH_BASE_GIB: ACLGRAPH_BASE_GIB };
 })(globalThis);

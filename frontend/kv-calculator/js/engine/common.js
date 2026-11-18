@@ -3,7 +3,7 @@
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
-  const { dget } = KVC.util;
+  const { dget, numOrNull: num } = KVC.util;
 
   // vLLM reports HBM in GiB (2^30). HBM↔bytes 用 2^30(非 1e9),num_blocks 才与
   // vLLM "Available KV cache memory" / "# GPU blocks" 对齐。
@@ -41,12 +41,6 @@
     if (!row || !Object.prototype.hasOwnProperty.call(row, key)) return null;
     return row[key];
   }
-
-  const num = (v) => {
-    if (v === null || v === undefined || v === "") return null;
-    const x = Number(v);
-    return Number.isFinite(x) ? x : null;
-  };
 
   function loadMemoryDefaults() {
     return KVC.DATA.memoryDefaults;

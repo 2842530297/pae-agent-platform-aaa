@@ -52,11 +52,7 @@
     return Boolean(name) && SUPPORTED.has(String(name));
   }
 
-  const num = (v) => {
-    if (v === null || v === undefined || v === "") return null;
-    const x = Number(v);
-    return Number.isFinite(x) ? x : null;
-  };
+  const num = KVC.util.numOrNull;
   const fmtN = (v) => Math.round(v).toLocaleString("en-US");
 
   function bytesRow(k, expr, bytes) { return { k: k, expr: expr, bytes: bytes }; }
@@ -120,11 +116,8 @@
 
   function compute(cfg, opts) {
     if (!cfg || typeof cfg !== "object") return null;
-    // 兼容 {config:{…}} / text_config 等嵌套包装
-    if (cfg.config && typeof cfg.config === "object") cfg = cfg.config;
-    for (const nest of ["text_config", "llm_config", "language_config"]) {
-      if (cfg[nest] && typeof cfg[nest] === "object") { cfg = cfg[nest]; break; }
-    }
+    cfg = KVC.util.innerConfig(cfg);
+    if (!cfg || !Object.keys(cfg).length) return null;
     const o = opts || {};
     const tokens = Math.max(0, Math.trunc(o.tokens !== undefined ? o.tokens : 131072));
     const sequences = Math.max(0, Math.trunc(o.sequences !== undefined ? o.sequences : 8));

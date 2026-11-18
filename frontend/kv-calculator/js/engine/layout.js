@@ -51,13 +51,6 @@
     return fallbackBytes;
   }
 
-  function _kvCacheDtypeBytes(kvCacheDtype, fallbackBytes) {
-    const t = String(kvCacheDtype || "auto").toLowerCase();
-    if (t === "fp8" || t === "fp8_e4m3" || t === "fp8_e5m2") return 1;
-    if (t === "bf16" || t === "bfloat16" || t === "fp16" || t === "float16") return 2;
-    return fallbackBytes;
-  }
-
   function resolveHybridBlockSize(profile, tp, defaults, runtimeSpecTokens, kvCacheDtype) {
     if (runtimeSpecTokens === undefined) runtimeSpecTokens = 0;
     const nvh = dget(profile, "linear_num_value_heads", null);
@@ -75,7 +68,8 @@
     tp = Math.max(1, Math.trunc(tp));
     kvHeads = Math.trunc(kvHeads);
     const baseDtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", null) || 2) || 2;
-    const kvDtypeB = _kvCacheDtypeBytes(kvCacheDtype, baseDtypeB);
+    const kvDtypeB = KVC.common && KVC.common.kvDtypeBytes
+      ? KVC.common.kvDtypeBytes(kvCacheDtype, baseDtypeB) : baseDtypeB;
     // vllm MambaStateDtypeCalculator.gated_delta_net_state_dtype:
     //   conv_state uses model/mamba_cache_dtype (bf16=2B), temporal_state honors mamba_ssm_dtype (e.g. float32=4B).
     const convDtypeB = 2;

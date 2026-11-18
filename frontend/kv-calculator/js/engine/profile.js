@@ -4,7 +4,7 @@
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
-  const { roundN, dget } = KVC.util;
+  const { roundN, dget, unwrapConfig, innerConfig, isMoeConfig } = KVC.util;
   const GIB = Math.pow(2, 30);
 
   const QUANT_BYTES = {
@@ -97,11 +97,7 @@
   }
 
   function unwrapModelConfig(data) {
-    if (typeof data === "object" && data !== null
-        && "config" in data && typeof data.config === "object" && data.config !== null) {
-      return data.config;
-    }
-    return data;
+    return unwrapConfig(data);
   }
 
   const NON_KV_LAYER_TYPES = new Set(["linear_attention", "linear", "mamba", "recurrent", "rwkv"]);
@@ -110,10 +106,12 @@
     if (!totalLayers) return [null, 0, "all_layers"];
     const layerTypes = dget(inner, "layer_types", null);
     if (Array.isArray(layerTypes) && layerTypes.length > 0) {
+      // 部分模型(如 Step-3.5 / Step-5)把 MTP 层类型追加在 layer_types 尾部,须只统计主干层
+      const mainTypes = layerTypes.length > totalLayers ? layerTypes.slice(0, totalLayers) : layerTypes;
       let nonKv = 0;
-      for (const t of layerTypes) if (NON_KV_LAYER_TYPES.has(String(t).toLowerCase())) nonKv++;
-      const numKv = layerTypes.length - nonKv;
-      if (numKv <= 0) return [layerTypes.length, 0, "layer_types_all_nonkv_fallback"];
+      for (const t of mainTypes) if (NON_KV_LAYER_TYPES.has(String(t).toLowerCase())) nonKv++;
+      const numKv = mainTypes.length - nonKv;
+      if (numKv <= 0) return [mainTypes.length, 0, "layer_types_all_nonkv_fallback"];
       return [numKv, nonKv, "layer_types"];
     }
     const interval = dget(inner, "full_attention_interval", null);
@@ -153,7 +151,10 @@
   function attnParamsSplit(inner) {
     const H = _iv(inner, "hidden_size");
     const nHeads = _iv(inner, "num_attention_heads");
-    const kvHeads = _iv(inner, "num_key_value_heads") || nHeads;
+    const kvHeads = _iv(inner, "num_key_value_heads")
+      || _iv(inner, "num_attention_groups")
+      || _iv(inner, "num_attention_groups_full_attention")
+      || nHeads;
     const headDim = _iv(inner, "head_dim") || (nHeads ? Math.floor(H / nHeads) : 0);
     const qDim = nHeads * headDim;
     const qOut = qDim * (dget(inner, "attn_output_gate", null) ? 2 : 1);
@@ -162,14 +163,8 @@
   }
 
   function attnParams(inner) {
-    const H = _iv(inner, "hidden_size");
-    const nHeads = _iv(inner, "num_attention_heads");
-    const kvHeads = _iv(inner, "num_key_value_heads") || nHeads;
-    const headDim = _iv(inner, "head_dim") || (nHeads ? Math.floor(H / nHeads) : 0);
-    const qDim = nHeads * headDim;
-    const qOut = qDim * (dget(inner, "attn_output_gate", null) ? 2 : 1);
-    const kvDim = kvHeads * headDim;
-    return H * qOut + 2 * H * kvDim + qDim * H;
+    const [qkv, o] = attnParamsSplit(inner);
+    return qkv + o;
   }
 
   function ffnParams(inner) {
@@ -347,11 +342,8 @@
       ? visionParams(vc) / 1e9 : 0.0;
     breakdown.vision_params_b = roundN(visionB, 4);
 
-    const layerTypes = dget(inner, "layer_types", null);
-    let numLinear = 0;
-    if (Array.isArray(layerTypes) && layerTypes.length > 0) {
-      for (const t of layerTypes) if (NON_KV_LAYER_TYPES.has(String(t).toLowerCase())) numLinear++;
-    }
+    const totalLayers = _iv(inner, "num_hidden_layers");
+    const [_fullL, numLinear] = totalLayers ? layerSplit(inner, totalLayers) : [0, 0];
     const linearAttnB = numLinear ? linearAttnParams(inner, numLinear) / 1e9 : 0.0;
     breakdown.linear_attn_params_b = roundN(linearAttnB, 4);
 
@@ -466,13 +458,12 @@
     }
     if (!source) source = "name_suffix";
 
-    let inner = hf;
-    for (const nest of ["text_config", "llm_config", "language_config"]) {
-      if (typeof (hf || {})[nest] === "object" && hf[nest] !== null) { inner = hf[nest]; break; }
-    }
+    const inner = innerConfig(hf);
 
     const layers = Math.trunc(dget(inner, "num_hidden_layers", null) || 0) || null;
     const kvHeads = Math.trunc(dget(inner, "num_key_value_heads", null)
+      || dget(inner, "num_attention_groups", null)
+      || dget(inner, "num_attention_groups_full_attention", null)
       || dget(inner, "num_attention_heads", null) || 0) || null;
     const hidden = Math.trunc(dget(inner, "hidden_size", null) || 0) || null;
     let headDim = null;
@@ -496,8 +487,7 @@
     const [kvGroupSize, numLinearGroups, kvPaddingWaste] = computeHybridLayout(fullCount, numLinearAttn);
     const [weightGb, weightBreakdown, weightSource] = refineWeightGb(
       parseFloat(paramsB), qbytes, inner, hf, runtimeSpecTokens, model);
-    const isMoe = Boolean(dget(inner, "num_local_experts", null)
-      || dget(inner, "n_routed_experts", null) || dget(inner, "num_experts", null));
+    const isMoe = isMoeConfig(inner);
     const attn = (dget(inner, "kv_lora_rank", null) || dget(inner, "qk_nope_head_dim", null)) ? "mla" : "mha";
 
     const rawCompress = dget(inner, "compress_ratios", null);

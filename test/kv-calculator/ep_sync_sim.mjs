@@ -1,10 +1,9 @@
-/* ep_sync_sim.mjs — 并行字段口径仿真(一次性验证脚本,不入测试套件)
-   2026-09-16 起口径:TP/DP/EP/PP 相互独立,删除一切自动调整(联动反推/EP 跟随/
-   导入纠错);表单值与卡数/彼此不自洽时由引擎校验报错提醒:
+/* ep_sync_sim.mjs — 并行字段与表单 prefill 口径仿真。
+   并行策略校验口径:
      TP 整除 world_size、PP 整除 world÷TP、DP×TP×PP = world、EP 整除 DP×TP。
    空值走引擎缺省:TP=world、PP=1、DP=world÷TP÷PP、EP=TP×DP。
-   EP 语义不变:0=无专家并行(发 ep=TP、不发 --enable-expert-parallel);
-   正数原样(须整除 DP×TP);空=缺省 dp×tp(不发 ep 键)。 */
+   EP=0 表示关闭专家并行(按 TP 切分,发 ep=TP、enable_expert_parallel=false);
+   手填值后不再触发自动跟随(dpAuto/epAuto=false)。 */
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +65,7 @@ load("js/engine/evaluate.js");
 load("js/mem_model.js");
 load("js/models.js");
 load("js/format.js");
+load("js/catalog.js");
 load("js/app.js");
 load("js/views/kpi.js");
 load("js/views/kv_memory.js");

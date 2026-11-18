@@ -70,5 +70,48 @@
     return s + "%";
   }
 
-  KVC.util = { cdiv, roundN, dget, fmtPct };
+  /** 安全数字解析:仅有限数字返回 Number,null/undefined/""/NaN/Infinity 返回 null。 */
+  function numOrNull(v) {
+    if (v === null || v === undefined || v === "") return null;
+    const x = Number(v);
+    return Number.isFinite(x) ? x : null;
+  }
+
+  /** 剥离外层 { config: {...} } 包装。 */
+  function unwrapConfig(cfg) {
+    if (cfg && typeof cfg === "object" && "config" in cfg
+        && typeof cfg.config === "object" && cfg.config !== null) {
+      return cfg.config;
+    }
+    return cfg;
+  }
+
+  /** 提取拍平后的文本/LLM 配置(展开 config 及 text_config/llm_config/language_config 嵌套)。 */
+  function innerConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return {};
+    let inner = unwrapConfig(cfg);
+    for (const nest of ["text_config", "llm_config", "language_config"]) {
+      if (inner && typeof inner[nest] === "object" && inner[nest] !== null) {
+        inner = inner[nest];
+        break;
+      }
+    }
+    return (inner && typeof inner === "object") ? inner : {};
+  }
+
+  /** 统一 MoE 判定(兼容仅带 num_experts/n_routed_experts 或仅带 num_experts_per_tok/moe_intermediate_size 的模型配置)。 */
+  function isMoeConfig(cfg) {
+    const inner = innerConfig(cfg);
+    return Number(
+      dget(inner, "num_local_experts", null)
+      || dget(inner, "n_routed_experts", null)
+      || dget(inner, "num_experts", null)
+      || dget(inner, "num_experts_per_tok", null)
+      || dget(inner, "moe_topk", null)
+      || dget(inner, "moe_intermediate_size", null)
+      || 0,
+    ) > 0;
+  }
+
+  KVC.util = { cdiv, roundN, dget, fmtPct, numOrNull, unwrapConfig, innerConfig, isMoeConfig };
 })(globalThis);

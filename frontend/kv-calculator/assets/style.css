@@ -25,8 +25,9 @@
   --pie-weight: #eb6834;    /* slot2 orange */
   --pie-act: #1baf7a;       /* slot3 aqua */
   --pie-nontorch: #eda100;  /* slot4 yellow */
-  --pie-os: #e87ba4;        /* slot5 magenta */
-  --pie-rest: #e1e0d9;      /* 表面近邻灰 = 空闲 */
+  --pie-os: #e87ba4;        /* slot5 magenta (NPU graph) */
+  --pie-device-os: #8e9099; /* slot6 neutral slate (Device OS 预留) */
+  --pie-rest: #e1e0d9;      /* 表面近邻灰 = 剩余未分配 */
   --shadow: 0 1px 3px rgba(31, 30, 28, 0.08);
 }
 
@@ -54,6 +55,7 @@
   --pie-act: #199e70;
   --pie-nontorch: #c98500;
   --pie-os: #d55181;
+  --pie-device-os: #777985;
   --pie-rest: #33343a;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
@@ -64,7 +66,7 @@
     --accent: #3987e5; --accent-strong: #5c9fec; --accent-soft: #1d3a5f; --danger: #e5695e; --danger-soft: #4a221e;
     --seq-1: #3987e5; --seq-2: #2c6cb8; --seq-3: #23548f; --seq-4: #1b3d66;
     --pie-kv: #3987e5; --pie-weight: #d95926; --pie-act: #199e70; --pie-nontorch: #c98500;
-    --pie-os: #d55181; --pie-rest: #33343a;
+    --pie-os: #d55181; --pie-device-os: #777985; --pie-rest: #33343a;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
 }
 

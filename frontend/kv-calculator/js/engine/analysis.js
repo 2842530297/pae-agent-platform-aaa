@@ -3,7 +3,7 @@
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
-  const { roundN, dget, fmtPct } = KVC.util;
+  const { roundN } = KVC.util;
 
   /** 前缀命中率 → 有效并发扫描(per-rank,不与 max_num_seqs 取 min)。 */
   function effectiveConcurrency(kvCacheSize, inputLen, outputLen, maxNumSeqs, hitRates, meta) {

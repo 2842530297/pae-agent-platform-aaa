@@ -24,7 +24,10 @@
     const src = dget(profile, "kv_source_layer_ids", null);
     const tuples = Array.isArray(src) && src.length ? src.length : 4;
     const ratios = _ratios(profile);
-    const draft = Math.max(0, ratios.length - nL);
+    const ppDraft = dget(profile, "_pp_draft_layers", null);
+    const draft = (ppDraft !== null && ppDraft !== undefined)
+      ? Math.max(0, Math.trunc(ppDraft))
+      : Math.max(0, ratios.length - nL);
     if (!nL || !tuples) return 0;
     return Math.ceil(nL / tuples) + (draft > 0 ? 1 : 0);
   }
@@ -267,6 +270,17 @@
   }
 
 
+  /** 按准入峰值与终态稳态双边界求每 rank KV 池最大并发（扣 null_block 后取小）。
+   *  当 output_len >> input_len 时 running_held > required，只算准入会在 decode 末期爆池。 */
+  function v41CapByBlocks(usableN, required, shared, held, mnsPerRank) {
+    if (usableN < required + shared) return 0;
+    if (held <= 0) return Math.max(0, Math.trunc(mnsPerRank || 0));
+    if (usableN < held + shared) return 0;
+    const byAdmission = 1 + Math.floor((usableN - required - shared) / held);
+    const bySteady = Math.floor((usableN - shared) / held);
+    return Math.max(0, Math.min(byAdmission, bySteady));
+  }
+
   /** V4.1 最大并发：源码准入判据 + 每请求终态持有（含 BlockPool 扣除 1 个 null_block）。
    *
    *  block_pool.py:193
@@ -275,7 +289,7 @@
    *      required_blocks > block_pool.get_num_free_blocks() → 拒绝
    *
    *  设 usableN = max(0, N - 1)、R = admission_required_blocks、h = running_held_blocks_per_request，
-   *  C = 1 + ⌊(usableN − R) / h⌋，再按 max_num_seqs 封顶。 */
+   *  C = min(1 + ⌊(usableN − R) / h⌋, ⌊usableN / h⌋)，再按 max_num_seqs 封顶。 */
   function v41MaxConcurrency(numBlocks, layout, mnsPerRank) {
     if (!layout) return 0;
     const N = Math.trunc(numBlocks || 0);
@@ -283,15 +297,15 @@
     const req = Math.trunc(layout.admission_required_blocks || 0);
     const held = Math.trunc(layout.running_held_blocks_per_request
       || layout.steady_blocks_per_request || 0);
-    if (usableN < req || held <= 0) return 0;
-    const raw = 1 + Math.floor((usableN - req) / held);
+    if (held <= 0) return 0;
+    const raw = v41CapByBlocks(usableN, req, 0, held, mnsPerRank);
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
   /** 前缀命中率扫描：共享前缀只占一份块(shared)，全序列闸门仍用 prompt 的 full_num_tokens，
    *  SWA 窗口组不受前缀命中缩短私有长度影响（single_type_kv_cache_manager.py:211-246）。
    *    usableN = max(0, N - 1)  (扣除 null_block)
-   *    conc(p) = 1 + ⌊(usableN − required(p) − shared(p)) / h(p)⌋，按 mnsPerRank 封顶 */
+   *    conc(p) = min(1 + ⌊(usableN − required(p) − shared(p)) / h(p)⌋, ⌊(usableN − shared(p)) / h(p)⌋)，按 mnsPerRank 封顶 */
   function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
     if (!layout) return [];
     const N = Math.trunc(numBlocks || 0);
@@ -323,7 +337,7 @@
       const required = Math.max(fullAttnNew + stateTerm + swaTerm, prefillChunk);
       const steady = cdiv(privateLen + 2 * spec, bs);
       const held = v41RunningHeldTerminal(privateLen, bs, spec, window, swaGroups).total_blocks;
-      const raw = (usableN >= required + shared) ? 1 + Math.floor((usableN - required - shared) / held) : 0;
+      const raw = v41CapByBlocks(usableN, required, shared, held, mnsPerRank);
       out.push({
         hit_rate: p,
         shared_prefix_blocks: shared,

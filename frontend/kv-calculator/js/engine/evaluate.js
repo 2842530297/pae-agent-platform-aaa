@@ -65,6 +65,437 @@
     return fallback;
   }
 
+  /** 公共线性/单组 block-pool sweep(GLM-DSA 与 Legacy 共用)。 */
+  function buildLinearSweep(usableBlocks, blockSize, inputLen, outputLen, overheadRt, mns, hitRates) {
+    const il = Math.trunc(inputLen || 0), ol = Math.trunc(outputLen || 0);
+    const sweep = [];
+    for (const p of hitRates) {
+      const sharedLen = Math.trunc(il * Math.max(0, Number(p) || 0));
+      const shared = sharedLen > 0 ? Math.floor(sharedLen / blockSize) : 0;
+      const Lp = Math.max(1, il - sharedLen + ol);
+      const st = blockSize ? (cdiv(Lp, blockSize) + overheadRt) : 0;
+      const raw = st ? (usableBlocks - shared) / st : 0.0;
+      const eff = st ? Math.max(0, Math.min(mns, Math.floor(raw))) : mns;
+      sweep.push({
+        hit_rate: p,
+        shared_prefix_blocks: shared,
+        private_len: Lp,
+        steady_blocks: st,
+        raw_concurrency: roundN(raw, 4),
+        effective_concurrency: eff,
+      });
+    }
+    return sweep;
+  }
+
+  /** 计算 async_scheduling 在飞批次深度(vllm/config/vllm.py:589-599 & platform.py:952-958)。 */
+  function resolveAsyncDepth(profile, deviceType, asyncScheduling, useV2ModelRunner, pipelineParallelSize) {
+    const isV41A5 = Boolean(profile && isV41(profile))
+      && normalizeDeviceFamily(deviceType || "") === "A5";
+    const useV2Default = (useV2ModelRunner !== undefined && useV2ModelRunner !== null)
+      ? Boolean(useV2ModelRunner)
+      : isV41A5;
+    const asyncOn = asyncScheduling === null || asyncScheduling === undefined || Boolean(asyncScheduling);
+    const pp = Math.max(1, Math.trunc(pipelineParallelSize || 1));
+    if (!asyncOn) return pp;
+    return useV2Default ? pp + 1 : (pp <= 1 ? 2 : pp);
+  }
+
+  /** 解析单卡预算名义链与结构估算分量(peak activation / non-torch / HCCL 明细)。 */
+  function resolveMemComponents(combo, opts, profile, defaults, mns) {
+    const dp = Math.trunc(combo.dp);
+    const tp = Math.trunc(combo.tp);
+    const hbm = parseFloat(dget(defaults, "npu_hbm_gb", null) !== null ? defaults.npu_hbm_gb : 64);
+    const osRes = parseFloat(dget(defaults, "os_reserved_gb", null) !== null ? defaults.os_reserved_gb : 3.5);
+    const util = parseFloat(dget(defaults, "gpu_memory_utilization", null) !== null ? defaults.gpu_memory_utilization : 0.9);
+    const dims = opts.memModelDims || {};
+    const hidden = Math.trunc(dims.hidden || dget(profile, "hidden_size", null) || 0);
+    const topk = Math.trunc(dims.topk || dget(profile, "num_experts_per_tok", null)
+      || dget(profile, "moe_topk", null) || 0);
+    const nExp = Math.trunc(dims.nExp || dget(profile, "n_routed_experts", null)
+      || dget(profile, "num_experts", null) || 0);
+    const isMoeFlag = Boolean(KVC.util.isMoeConfig(profile) || nExp > 0 || topk > 0);
+    const epResolved = isMoeFlag ? Math.max(1, Math.trunc(dget(combo, "ep", null) || tp)) : 1;
+    const enableEp = opts.enableExpertParallel !== undefined ? Boolean(opts.enableExpertParallel) : isMoeFlag;
+    const mnbtsForMem = Math.max(1, Math.trunc(opts.maxNumBatchedTokens || 8192));
+    const graphCountRaw = dget(defaults, "npu_graph_count", null);
+    const graphCount = (graphCountRaw !== null && graphCountRaw !== undefined && Number.isFinite(Number(graphCountRaw)))
+      ? Math.max(0, Number(graphCountRaw)) : 5;
+    const cannRaw = dget(defaults, "cann_gb", null);
+    const cannGB = (cannRaw !== null && cannRaw !== undefined && Number.isFinite(Number(cannRaw)))
+      ? Math.max(0, Number(cannRaw)) : 1.0;
+
+    const memStruct = KVC.memModel ? KVC.memModel.compute({
+      hidden, topk, nExp, dp, tp, ep: epResolved,
+      mnbts: mnbtsForMem, maxBS: mns, graphCount, cannGB,
+      isMoe: isMoeFlag, enableEp, osGB: osRes, deviceType: opts.deviceType || "",
+    }) : null;
+
+    let peakAct, peakActSrc;
+    if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
+      peakAct = parseFloat(opts.peakActivationOverride);
+      peakActSrc = "explicit_override";
+    } else {
+      peakAct = memStruct ? memStruct.activation : 0;
+      peakActSrc = "mem_model_structural";
+    }
+
+    const nonTorchOverride = opts.nonTorchOverride !== undefined ? opts.nonTorchOverride : null;
+    let nonTorch, nonTorchSrc;
+    if (nonTorchOverride !== null) {
+      nonTorch = parseFloat(nonTorchOverride);
+      nonTorchSrc = "explicit_override";
+    } else {
+      nonTorch = memStruct ? memStruct.nonTorch : 0;
+      nonTorchSrc = "mem_model_structural";
+    }
+
+    let weightPerNpu, weightSrc;
+    if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
+      weightPerNpu = parseFloat(opts.weightPerNpuOverride);
+      weightSrc = opts.weightPerNpuSource || "ep_aware";
+    } else {
+      weightPerNpu = opts.weightGb / tp;
+      weightSrc = "weight_gb/TP";
+    }
+    const residualMap = dget(defaults, "weight_residual_gb_per_rank_by_quant", null) || {};
+    const quantKey = normalizeModelKey(opts.quantization || "");
+    for (const alias of Object.keys(residualMap)) {
+      if (quantKey.includes(alias) || quantKey.startsWith(alias)) {
+        const weightResidual = parseFloat(residualMap[alias]);
+        if (weightResidual) {
+          weightPerNpu += weightResidual;
+          weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
+        }
+        break;
+      }
+    }
+
+    const freeHbm = hbm - osRes;
+    const vllmBudget = freeHbm * util;
+    let budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
+    let availableKvDp = Math.max(0.0, budgetPerNpu);
+    let poolBytes = availableKvDp * GIB;
+    const kvMemOverride = parseFloat(dget(opts, "kvCacheMemoryGb", null));
+    if (Number.isFinite(kvMemOverride) && kvMemOverride >= 0) {
+      availableKvDp = kvMemOverride;
+      budgetPerNpu = kvMemOverride;
+      poolBytes = availableKvDp * GIB;
+    }
+
+    const npuGraphDefault = dget(defaults, "npu_graph_gb", null);
+    const npuGraphGb = (npuGraphDefault !== null && npuGraphDefault !== undefined)
+      ? parseFloat(npuGraphDefault)
+      : (memStruct ? memStruct.aclgraph : 0);
+
+    return {
+      hbm, osRes, util, freeHbm, vllmBudget,
+      peakAct, peakActSrc, nonTorch, nonTorchSrc,
+      weightPerNpu, weightSrc, npuGraphGb,
+      budgetPerNpu, availableKvDp, poolBytes,
+      memComponents: Object.assign(memStruct || {
+        activation: peakAct, activationBaseBytes: 0, activationMoeBytes: 0,
+        hccl: 0, hcclDP: 0, hcclTP: 0, hcclEP: 0, hcclMC2: 0,
+        aclgraph: npuGraphGb, cann: cannGB, os: osRes, nonTorch: nonTorch,
+      }, {
+        isMoe: isMoeFlag, enableEp, hidden, topk, nExp,
+        dp, tp, ep: epResolved, mnbts: mnbtsForMem, maxBS: mns,
+        graphCount, cannGB,
+      }),
+    };
+  }
+
+  /** V4.1 分层结构评估分支。 */
+  function evalV41Branch(combo, opts, ctx, mem, v41Layout, asyncDepth, mns, mnsSource, hrs) {
+    const dp = Math.trunc(combo.dp);
+    const { inputLen, outputLen, weightSplit } = opts;
+    const poolBpb = Math.trunc(v41Layout.pool_bytes_per_block) || 0;
+    const numBlocks = poolBpb ? Math.floor(mem.poolBytes / poolBpb) : 0;
+    const usableBlocksV41 = numBlocks > 0 ? numBlocks - 1 : 0;
+    const steady = Math.trunc(v41Layout.steady_blocks_per_request) || 0;
+    const transient = Math.trunc(v41Layout.transient_blocks_per_request) || 0;
+    const required = Math.trunc(v41Layout.admission_required_blocks) || 0;
+    const mml = Math.trunc(v41Layout.admission_length) || 0;
+    const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
+    const runningHeld = Math.trunc(v41Layout.running_held_blocks_per_request) || steady;
+    const prefillChunk = Math.trunc(v41Layout.prefill_chunk_blocks_per_request) || 0;
+    const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
+    const maxConcVllm = admAtMax ? usableBlocksV41 / admAtMax : 0;
+    const kvCacheSize = (admAtMax && mml) ? Math.trunc(maxConcVllm * mml) : 0;
+    const v41PerReq = (inputLen + outputLen) * v41Layout.effective_bytes_per_token / GIB;
+    const rawFitP0 = (usableBlocksV41 >= required && runningHeld > 0 && usableBlocksV41 >= runningHeld)
+      ? Math.min(1 + Math.floor((usableBlocksV41 - required) / runningHeld), Math.floor(usableBlocksV41 / runningHeld))
+      : 0;
+    const sw = v41ConcurrencySweep(v41Layout, numBlocks, mns, inputLen, outputLen, hrs);
+    const v41Ec = {
+      kv_cache_size: kvCacheSize,
+      kv_cache_size_source: "v41_admission",
+      max_num_seqs: mns,
+      max_num_seqs_source: mnsSource,
+      input_len: inputLen,
+      output_len: outputLen,
+      hit_rates: hrs.slice(),
+      sweep: sw.length ? sw : [{
+        hit_rate: 0,
+        shared_prefix_blocks: 0,
+        private_len: inputLen + outputLen,
+        steady_blocks: steady,
+        running_held_blocks: runningHeld,
+        admission_required_blocks: required,
+        raw_concurrency: kvBound,
+        effective_concurrency: kvBound,
+      }],
+      formula: "v41_admission: min(1+floor((usableN-required)/running_held), floor(usableN/running_held)), cap mns",
+      admission_required_blocks: required,
+      steady_blocks_per_request: steady,
+      transient_blocks_per_request: transient,
+      prefill_chunk_blocks_per_request: prefillChunk,
+      running_held_blocks_per_request: runningHeld,
+      admission_at_max_model_len: admAtMax,
+    };
+    const blocksFitPerRank = sw.length ? Math.max(0, Math.floor(sw[0].raw_concurrency || 0)) : rawFitP0;
+    return Object.assign({}, combo, {
+      context_len: ctx,
+      weight_per_npu_gb: roundN(mem.weightPerNpu, 4),
+      weight_per_npu_source: mem.weightSrc,
+      weight_per_rank_split: weightSplit || null,
+      os_reserved_gb: roundN(mem.osRes, 4),
+      gpu_memory_utilization: roundN(mem.util, 4),
+      free_hbm_gb: roundN(mem.freeHbm, 4),
+      vllm_budget_gb: roundN(mem.vllmBudget, 4),
+      peak_activation_gb: roundN(mem.peakAct, 4),
+      non_torch_gb: roundN(mem.nonTorch, 4),
+      npu_graph_gb: roundN(mem.npuGraphGb, 4),
+      budget_per_npu_gb: roundN(mem.budgetPerNpu, 4),
+      available_kv_gb: roundN(mem.availableKvDp, 4),
+      kv_bytes_per_token: v41Layout.effective_bytes_per_token,
+      kv_bytes_source: "v41_structural_layered",
+      per_request_kv_gb: roundN(v41PerReq, 6),
+      max_concurrency_memory_linear: v41PerReq > 0 ? Math.trunc(Math.floor(mem.availableKvDp / v41PerReq)) * dp : 0,
+      block_size: v41Layout.block_size_resolved,
+      bytes_per_block: poolBpb,
+      num_blocks: numBlocks,
+      num_blocks_per_request: required,
+      typical_num_blocks_per_request: steady,
+      overhead_blocks: 0,
+      per_request_blocks: steady,
+      kv_pool_tokens: numBlocks * v41Layout.block_size_resolved,
+      max_concurrency_memory: Math.max(0, kvBound * dp),
+      max_concurrency_typical: Math.max(0, kvBound * dp),
+      max_concurrency_vllm: roundN(maxConcVllm, 4),
+      peak_kv_cache_size: kvCacheSize,
+      kv_cache_size: kvCacheSize,
+      kv_cache_size_source: "v41_admission",
+      steady_blocks_per_request: steady,
+      transient_blocks_per_request: transient,
+      prefill_chunk_blocks_per_request: prefillChunk,
+      running_held_blocks_per_request: runningHeld,
+      admission_required_blocks: required,
+      max_concurrent_batches: asyncDepth,
+      in_flight_tokens: v41Layout.in_flight_tokens,
+      effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
+      v41_layout: v41Layout,
+      mem_components: mem.memComponents,
+      runtime_meta: {
+        mns_per_rank: mns,
+        max_num_batched_tokens: v41Layout.max_num_batched_tokens || mem.memComponents.mnbts,
+        blocks_fit_per_rank: blocksFitPerRank,
+        kv_cache_dtype: opts.kvCacheDtype || "auto",
+        enable_sparse_li_c8: Boolean(opts.enableSparseLiC8),
+        enable_sparse_sfa_c8: Boolean(opts.enableSparseSfaC8),
+      },
+    });
+  }
+
+  /** V4 分层结构评估分支。 */
+  function evalV4Branch(combo, opts, ctx, mem, v4Layout, defaults, asyncDepth, mns, mnsSource, hrs) {
+    const dp = Math.trunc(combo.dp);
+    const { inputLen, outputLen, runtimeSpecTokens, weightSplit } = opts;
+    const poolBpb = Math.trunc(v4Layout.pool_bytes_per_block) || 0;
+    const nbpr = Math.trunc(v4Layout.num_blocks_per_request) || 0;
+    const nbprTyp = Math.trunc(dget(v4Layout, "typical_num_blocks_per_request", null) || nbpr) || 0;
+    const nbprVllm = Math.trunc(dget(v4Layout, "nbpr_vllm", null) || 0);
+    const steadyBpr = Math.trunc(dget(v4Layout, "steady_blocks_per_request", null) || 0);
+    const transientPool = Math.trunc(dget(v4Layout, "transient_blocks_per_pool", null) || 0);
+    const maxModelLenV4 = Math.trunc(dget(v4Layout, "admission_length", null) || 0);
+    const numBlocks = poolBpb ? Math.floor(mem.poolBytes / poolBpb) : 0;
+    const usableBlocksV4 = numBlocks > 0 ? numBlocks - 1 : 0;
+    const maxConc = nbpr ? Math.floor(usableBlocksV4 / nbpr) * dp : 0;
+    const maxConcTyp = nbprTyp ? Math.floor(usableBlocksV4 / nbprTyp) * dp : 0;
+    const maxConcurrentBatches = asyncDepth;
+    const mnbts = Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+      || dget(defaults, "v4_max_num_batched_tokens", 8192) || 8192);
+    const inFlightCap = maxConcurrentBatches * mnbts;
+    const sd = dget(v4Layout, "steady_dims", null) || {};
+    function _v4TransientBlocks(fullPromptTokens, privatePromptTokens) {
+      const priv = Math.max(0, Math.trunc(privatePromptTokens !== undefined ? privatePromptTokens : fullPromptTokens || 0));
+      const W = Math.max(0, Math.min(Math.trunc(fullPromptTokens || 0), inFlightCap));
+      if (!sd || !sd.mla_block || (!priv && !W)) return 0;
+      const mlaTrans = (priv > 0 ? cdiv(priv, sd.mla_block * 4) + cdiv(priv, sd.mla_block * 128) : 0);
+      const winTrans = W > 0
+        ? (2 * cdiv(W, sd.swa_block) + cdiv(W, sd.c4_block) + cdiv(W, sd.c128_block))
+        : 0;
+      return mlaTrans + winTrans;
+    }
+    const transientRuntime = _v4TransientBlocks(inputLen, inputLen);
+    const _admPages = (win, bs) => cdiv(
+      Math.min(Math.max(Math.trunc(win || 0) - 1, 0) + inFlightCap, maxModelLenV4 || 0),
+      bs) + 1;
+    const admissionBlocksPerReq = sd.mla_block
+      ? cdiv(maxModelLenV4, sd.mla_block * 4)
+        + cdiv(maxModelLenV4, sd.mla_block * 128)
+        + 2 * _admPages(sd.window, sd.swa_block)
+        + _admPages(sd.c4_window, sd.c4_block)
+        + _admPages(sd.c128_window, sd.c128_block)
+      : 0;
+    const maxConcVllm = admissionBlocksPerReq ? usableBlocksV4 / admissionBlocksPerReq : 0.0;
+    const peakKvCacheSize = maxModelLenV4 ? Math.trunc(maxConcVllm * maxModelLenV4) : 0;
+    const blockSize = Math.trunc(v4Layout.block_size_resolved);
+    const kvPoolTokens = numBlocks * blockSize;
+    const v4Kvsize = peakKvCacheSize || kvPoolTokens;
+    const v4KvsizeSrc = peakKvCacheSize ? "v4_peak_kv_cache_size" : "kv_pool_tokens_fallback";
+    const ilW = Math.trunc(inputLen || 0), olW = Math.trunc(outputLen || 0);
+    const specTok = Math.max(0, Math.trunc(runtimeSpecTokens || 0));
+    const inFlight = specTok > 0 ? (1 + specTok) : 0;
+    function _v4SteadyPages(L) {
+      if (!sd || Object.keys(sd).length === 0 || L <= 0) return 0;
+      const Ls = L + 2 * specTok;
+      const g0 = cdiv(Ls, sd.mla_block * 4);
+      const g1 = cdiv(Ls, sd.mla_block * 128);
+      const g2 = cdiv(Ls, sd.swa_block)
+        - Math.floor(Math.max(0, L - inFlight - sd.window) / sd.swa_block);
+      const g4 = cdiv(Ls, sd.c4_block)
+        - Math.floor(Math.max(0, L - inFlight - sd.c4_window) / sd.c4_block);
+      const g5 = cdiv(Ls, sd.c128_block)
+        - Math.floor(Math.max(0, L - inFlight - sd.c128_window) / sd.c128_block);
+      return g0 + g1 + 2 * g2 + g4 + g5;
+    }
+    let v4Ec;
+    if (sd && Object.keys(sd).length > 0) {
+      const sweep = [];
+      for (const p of hrs) {
+        const sharedLen = Math.trunc(ilW * Math.max(0, Number(p) || 0));
+        const shared = sharedLen > 0
+          ? (cdiv(sharedLen, sd.mla_block * 4) + cdiv(sharedLen, sd.mla_block * 128)) : 0;
+        const privateInput = Math.max(0, ilW - sharedLen);
+        const Lp = privateInput + olW;
+        const st = _v4SteadyPages(Lp);
+        const transAtP = _v4TransientBlocks(ilW, privateInput);
+        let raw = 0.0, eff = 0;
+        if (st === 0) {
+          // output_len===0 且全部命中前缀:仅当池至少装得下 shared + 瞬时需求时才允许多并发复用
+          if (usableBlocksV4 >= transAtP + shared) {
+            raw = mns;
+            eff = mns;
+          }
+        } else if (usableBlocksV4 >= transAtP + shared && usableBlocksV4 >= st + shared) {
+          const rawAdm = 1 + (usableBlocksV4 - transAtP - shared) / st;
+          const rawSteady = (usableBlocksV4 - shared) / st;
+          raw = Math.min(rawAdm, rawSteady);
+          eff = Math.max(0, Math.min(mns, Math.floor(raw)));
+        } else {
+          raw = 1 + (usableBlocksV4 - transAtP - shared) / st;
+          eff = 0;
+        }
+        sweep.push({
+          hit_rate: p,
+          shared_prefix_blocks: shared,
+          private_len: Lp,
+          steady_blocks: st,
+          raw_concurrency: roundN(Math.max(0, raw), 4),
+          effective_concurrency: eff,
+        });
+      }
+      v4Ec = {
+        kv_cache_size: v4Kvsize,
+        kv_cache_size_source: v4KvsizeSrc,
+        max_num_seqs: mns,
+        max_num_seqs_source: mnsSource,
+        input_len: ilW,
+        output_len: olW,
+        hit_rates: hrs.slice(),
+        sweep: sweep,
+        max_concurrent_batches: maxConcurrentBatches,
+        transient_blocks_runtime: transientRuntime,
+        formula: "v4_steady_transient_prefix_mcb: min(1+(usableN−T(p)−shared(p))/steady, (usableN−shared(p))/steady)",
+      };
+    } else {
+      v4Ec = effectiveConcurrency(v4Kvsize, inputLen, outputLen, mns, hrs,
+        { kvCacheSizeSource: v4KvsizeSrc, maxNumSeqsSource: mnsSource });
+    }
+    const blocksFitPerRank = (v4Ec.sweep && v4Ec.sweep.length && v4Ec.sweep[0].steady_blocks > 0)
+      ? Math.max(0, Math.floor(v4Ec.sweep[0].raw_concurrency || 0))
+      : 0;
+    const v4PerReq = (inputLen + outputLen) * v4Layout.effective_bytes_per_token / GIB;
+    return Object.assign({}, combo, {
+      context_len: ctx,
+      weight_per_npu_gb: roundN(mem.weightPerNpu, 4),
+      weight_per_npu_source: mem.weightSrc,
+      weight_per_rank_split: weightSplit || null,
+      os_reserved_gb: roundN(mem.osRes, 4),
+      gpu_memory_utilization: roundN(mem.util, 4),
+      free_hbm_gb: roundN(mem.freeHbm, 4),
+      vllm_budget_gb: roundN(mem.vllmBudget, 4),
+      peak_activation_gb: roundN(mem.peakAct, 4),
+      non_torch_gb: roundN(mem.nonTorch, 4),
+      npu_graph_gb: roundN(mem.npuGraphGb, 4),
+      budget_per_npu_gb: roundN(mem.budgetPerNpu, 4),
+      available_kv_gb: roundN(mem.availableKvDp, 4),
+      kv_bytes_per_token: v4Layout.effective_bytes_per_token,
+      kv_bytes_source: "v4_structural_layered",
+      per_request_kv_gb: roundN(v4PerReq, 6),
+      max_concurrency_memory_linear: v4PerReq > 0 ? Math.trunc(Math.floor(mem.availableKvDp / v4PerReq)) * dp : 0,
+      block_size: blockSize,
+      bytes_per_block: poolBpb,
+      num_blocks: numBlocks,
+      num_blocks_per_request: nbpr,
+      typical_num_blocks_per_request: nbprTyp,
+      overhead_blocks: 0,
+      per_request_blocks: nbpr,
+      kv_pool_tokens: kvPoolTokens,
+      max_concurrency_memory: Math.max(0, maxConc),
+      max_concurrency_typical: Math.max(0, maxConcTyp),
+      nbpr_vllm: nbprVllm,
+      steady_blocks_per_request: steadyBpr,
+      transient_blocks_per_pool: transientPool,
+      max_concurrent_batches: maxConcurrentBatches,
+      transient_blocks_runtime: transientRuntime,
+      max_concurrency_vllm: roundN(maxConcVllm, 4),
+      peak_kv_cache_size: peakKvCacheSize,
+      kv_cache_size: v4Kvsize,
+      kv_cache_size_source: v4KvsizeSrc,
+      effective_concurrency: dpScaleEffectiveConcurrency(v4Ec, dp, mns),
+      v4_layout: {
+        num_layers: v4Layout.num_layers,
+        ratio_counts: v4Layout.ratio_counts,
+        num_blocks_per_request: nbpr,
+        typical_num_blocks_per_request: nbprTyp,
+        nbpr_vllm: nbprVllm,
+        steady_blocks_per_request: steadyBpr,
+        transient_blocks_per_pool: transientPool,
+        steady_dims: dget(v4Layout, "steady_dims", null),
+        admission_length: dget(v4Layout, "admission_length", null),
+        typical_length: dget(v4Layout, "typical_length", null),
+        pool_bytes_per_block: poolBpb,
+        layer_tuple_page_bytes: v4Layout.layer_tuple_page_bytes,
+        num_layer_tuples: v4Layout.num_layer_tuples,
+        sum_stride_bytes: v4Layout.sum_stride_bytes,
+        unify_pad_factor: v4Layout.unify_pad_factor,
+        in_flight_tokens: v4Layout.in_flight_tokens,
+        block_size_resolved: blockSize,
+      },
+      mem_components: mem.memComponents,
+      runtime_meta: {
+        mns_per_rank: mns,
+        max_num_batched_tokens: mnbts,
+        blocks_fit_per_rank: blocksFitPerRank,
+        kv_cache_dtype: opts.kvCacheDtype || "auto",
+        enable_sparse_li_c8: Boolean(opts.enableSparseLiC8),
+        enable_sparse_sfa_c8: Boolean(opts.enableSparseSfaC8),
+      },
+    });
+  }
+
   /** 单组合评估。opts 与 Python 关键字参数同名(驼峰转换:runtime_spec_tokens→runtimeSpecTokens 等)。 */
   function evaluateCombo(combo, opts) {
     const tp = Math.trunc(combo.tp);
@@ -77,52 +508,23 @@
     const glmDsa = opts.glmDsa || null;
     const blockLayout = opts.blockLayout || null;
     const runtimeSpecTokens = opts.runtimeSpecTokens || 0;
-    const asyncScheduling = opts.asyncScheduling !== undefined ? opts.asyncScheduling : null;
-    // max_concurrent_batches(vllm/config/vllm.py:589-599):
-    //   async 开 → use_v2_model_runner ? pp+1 : (pp<=1 ? 2 : pp)
-    //   async 关 → pp
-    //
-    // vllm-ascend 源码口径(patch_use_v2_model_runner.py:18-30 & platform.py:952-958):
-    //   VLLM_USE_V2_MODEL_RUNNER 默认 False(Model Runner V1),仅 A5 上 DeepSeek V4.1 强制要求 V2。
-    //   显式 opts.useV2ModelRunner 可覆盖。
     const profile = opts.profile || null;
-    const isV41A5 = Boolean(profile && isV41(profile))
-      && normalizeDeviceFamily(opts.deviceType || "") === "A5";
-    const useV2Default = opts.useV2ModelRunner !== undefined
-      ? Boolean(opts.useV2ModelRunner)
-      : isV41A5;
-    const asyncOn_ = asyncScheduling === null || asyncScheduling === undefined
-      || Boolean(asyncScheduling);
-    const ppForBatches = Math.max(1, Math.trunc(
-      opts.pipelineParallelSize || 1));
-    const asyncDepth = asyncOn_
-      ? (useV2Default
-        ? ppForBatches + 1
-        : (ppForBatches <= 1 ? 2 : ppForBatches))
-      : ppForBatches;
     const pipelineParallelSize = opts.pipelineParallelSize !== undefined ? opts.pipelineParallelSize : null;
-    let weightSplit = opts.weightSplit || null;
-    const weightPerNpuSource = opts.weightPerNpuSource || "";
+    const asyncDepth = resolveAsyncDepth(
+      profile, opts.deviceType, opts.asyncScheduling, opts.useV2ModelRunner, pipelineParallelSize);
+    const weightSplit = opts.weightSplit || null;
     const maxModelLen = opts.maxModelLen !== undefined ? opts.maxModelLen : null;
     const maxNumSeqs = opts.maxNumSeqs !== undefined ? opts.maxNumSeqs : null;
-    const quantization = opts.quantization || "";
     const ctx = contextLen !== null ? contextLen : (inputLen + outputLen);
 
     // GQA TP 分片 / MLA 复制例外
     const kvHeads = Math.trunc(opts.numKeyValueHeads || 0);
     const isMla = Boolean(profile && dget(profile, "attention_type", null) === "mla");
     let kvBptPerRank = opts.kvBpt;
-    let kvShard;
-    if (isMla) {
-      kvBptPerRank = opts.kvBpt;
-      kvShard = 1;
-    } else if (kvHeads) {
+    if (!isMla && kvHeads) {
       const kvhPerRank = Math.max(1, Math.floor(kvHeads / tp));
-      kvShard = kvHeads / kvhPerRank;
+      const kvShard = kvHeads / kvhPerRank;
       kvBptPerRank = opts.kvBpt / kvShard;
-    } else {
-      kvBptPerRank = opts.kvBpt;
-      kvShard = 1;
     }
 
     const mnsSource = opts.maxNumSeqsSource;
@@ -132,403 +534,10 @@
       ? opts.hitRates.slice()
       : (dget(defaults, "prefix_cache_hit_rates", null) || [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]).slice();
 
-    // 显存预算名义链
-    const hbm = parseFloat(dget(defaults, "npu_hbm_gb", null) !== null ? defaults.npu_hbm_gb : 64);
-    const osRes = parseFloat(dget(defaults, "os_reserved_gb", null) !== null ? defaults.os_reserved_gb : 3.5);
-    const util = parseFloat(dget(defaults, "gpu_memory_utilization", null) !== null ? defaults.gpu_memory_utilization : 0.9);
-    // peak activation / non-torch:纯结构推导(见 KVC.memModel),不再读任何实测校准表。
-    // 校准值(peak_activation_gb / peak_activation_gb_v4 / non_torch_gb /
-    // *_gb_by_device / peak_activation_by_family / log_anchor_*)已全部删除 ——
-    // 它们来自单次日志,只对那一种配置成立,不能当作通用常数。
-    //
-    // 显式覆盖(API 调用方 / UI 表单)仍优先,用于人工比对特定部署。
-    let peakAct, peakActSrc;
-    if (opts.peakActivationOverride !== null && opts.peakActivationOverride !== undefined) {
-      peakAct = parseFloat(opts.peakActivationOverride);
-      peakActSrc = "explicit_override";
-    } else {
-      const dims = opts.memModelDims || {};
-      const resolvedTopk = Math.trunc(dims.topk || dget(profile, "num_experts_per_tok", null)
-        || dget(profile, "moe_topk", null) || 0);
-      peakAct = KVC.memModel ? KVC.memModel.activationGb({
-        hidden: Math.trunc(dims.hidden || dget(profile, "hidden_size", null) || 0),
-        topk: resolvedTopk,
-        dp: dp,
-        ep: Math.max(1, Math.trunc(dget(combo, "ep", null) || tp)),
-        mnbts: Math.max(1, Math.trunc(opts.maxNumBatchedTokens || 8192)),
-      }) : 0;
-      peakActSrc = "mem_model_structural";
-    }
-    const nonTorchOverride = opts.nonTorchOverride !== undefined ? opts.nonTorchOverride : null;
-    let nonTorch, nonTorchSrc;
-    if (nonTorchOverride !== null) {
-      nonTorch = parseFloat(nonTorchOverride);
-      nonTorchSrc = "explicit_override";
-    } else {
-      const dims2 = opts.memModelDims || {};
-      const nExpResolved = Math.trunc(dims2.nExp || dget(profile, "n_routed_experts", null)
-        || dget(profile, "num_experts", null) || 0);
-      const topkResolved2 = Math.trunc(dims2.topk || dget(profile, "num_experts_per_tok", null)
-        || dget(profile, "moe_topk", null) || 0);
-      const isMoeFlag = Boolean(dget(profile, "is_moe", null) || nExpResolved > 0);
-      const epResolved = isMoeFlag
-        ? Math.max(1, Math.trunc(dget(combo, "ep", null) || tp))
-        : 1;
-      const mc = KVC.memModel ? KVC.memModel.nonTorchParts({
-        hidden: Math.trunc(dims2.hidden || dget(profile, "hidden_size", null) || 0),
-        topk: topkResolved2,
-        nExp: nExpResolved,
-        dp: dp,
-        tp: tp,
-        ep: epResolved,
-        isMoe: isMoeFlag,
-        enableEp: opts.enableExpertParallel !== undefined ? Boolean(opts.enableExpertParallel) : isMoeFlag,
-        mnbts: Math.max(1, Math.trunc(opts.maxNumBatchedTokens || 8192)),
-        maxBS: mns,
-      }) : null;
-      nonTorch = mc ? mc.nonTorch : 0;
-      nonTorchSrc = "mem_model_structural";
-    }
-    // 兼容旧变量名(后续分支仍引用 hasLogActAnchor/hasLogNtAnchor)
-    const hasLogActAnchor = false;
-    const hasLogNtAnchor = false;
+    const mem = resolveMemComponents(combo, opts, profile, defaults, mns);
 
-    // EP-aware per-rank 权重。优先级:显式覆盖(checkpoint 实读 / CLI override)
-    // > 结构推导 > weight_gb/TP。日志实测锚点(log_anchor_weight_gb_per_npu)已删除:
-    // 它只对单次部署成立,不能当通用常数。
-    let weightPerNpu, weightSrc;
-    if (opts.weightPerNpuOverride !== null && opts.weightPerNpuOverride !== undefined) {
-      weightPerNpu = parseFloat(opts.weightPerNpuOverride);
-      weightSrc = weightPerNpuSource || "ep_aware";
-    } else {
-      weightPerNpu = opts.weightGb / tp;
-      weightSrc = "weight_gb/TP";
-    }
-    // 量化格式 weight residual 钩子
-    const residualMap = dget(defaults, "weight_residual_gb_per_rank_by_quant", null) || {};
-    const quantKey = normalizeModelKey(quantization || "");
-    let weightResidual = 0.0;
-    for (const alias of Object.keys(residualMap)) {
-      if (quantKey.includes(alias) || quantKey.startsWith(alias)) {
-        weightResidual = parseFloat(residualMap[alias]);
-        break;
-      }
-    }
-    if (weightResidual) {
-      weightPerNpu += weightResidual;
-      weightSrc += `+residual(${fmtGsigned(weightResidual)})`;
-    }
-
-
-    const freeHbm = hbm - osRes;
-    const vllmBudget = freeHbm * util;
-    let budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
-    let availableKvDp = Math.max(0.0, budgetPerNpu);   // per-rank,不 × TP
-    const perReq = (inputLen + outputLen) * kvBptPerRank / GIB;
-    let poolBytes = availableKvDp * GIB;
-    // 手动指定 KV Cache Memory(每卡/rank,GiB):跳过预算链,直接把可用 KV 定成该值。
-    // vLLM 的 --kv-cache-memory 语义;PP 部署时每个 stage 都用同一个值。
-    const kvMemOverride = parseFloat(dget(opts, "kvCacheMemoryGb", null));
-    const hasKvMemOverride = Number.isFinite(kvMemOverride) && kvMemOverride >= 0;
-    const applyKvMemoryOverride = () => {
-      if (!hasKvMemOverride) return;
-      availableKvDp = kvMemOverride;
-      budgetPerNpu = kvMemOverride;
-      poolBytes = availableKvDp * GIB;
-    };
-    applyKvMemoryOverride();
-
-    // ---------- V4.1 分层结构分支 ----------
-    if (v41Layout) {
-      budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
-      availableKvDp = Math.max(0.0, budgetPerNpu);
-      poolBytes = availableKvDp * GIB;
-      applyKvMemoryOverride();
-      const poolBpb = Math.trunc(v41Layout.pool_bytes_per_block) || 0;
-      const numBlocks = poolBpb ? Math.floor(poolBytes / poolBpb) : 0;
-      const usableBlocksV41 = numBlocks > 0 ? numBlocks - 1 : 0;
-      const steady = Math.trunc(v41Layout.steady_blocks_per_request) || 0;
-      const transient = Math.trunc(v41Layout.transient_blocks_per_request) || 0;
-      const required = Math.trunc(v41Layout.admission_required_blocks) || 0;
-      const mml = Math.trunc(v41Layout.admission_length) || 0;
-      const admAtMax = Math.trunc(v41Layout.admission_at_max_model_len) || 0;
-      const runningHeld = Math.trunc(v41Layout.running_held_blocks_per_request) || steady;
-      const prefillChunk = Math.trunc(v41Layout.prefill_chunk_blocks_per_request) || 0;
-      const kvBound = v41MaxConcurrency(numBlocks, v41Layout, mns);
-      // KV Cache Size 随当前 usableBlocks / mml 计算(扣除 1 个 null_block)
-      const maxConcVllm = admAtMax ? usableBlocksV41 / admAtMax : 0;
-      const kvCacheSize = (admAtMax && mml) ? Math.trunc(maxConcVllm * mml) : 0;
-      const v41PerReq = (inputLen + outputLen) * v41Layout.effective_bytes_per_token / GIB;
-      const v41Ec = {
-        kv_cache_size: kvCacheSize,
-        kv_cache_size_source: "v41_admission",
-        max_num_seqs: mns,
-        max_num_seqs_source: mnsSource,
-        input_len: inputLen,
-        output_len: outputLen,
-        hit_rates: hrs.slice(),
-        sweep: (function () {
-          const sw = v41ConcurrencySweep(v41Layout, numBlocks, mns,
-            inputLen, outputLen, hrs);
-          return sw.length ? sw : [{
-            hit_rate: 0,
-            shared_prefix_blocks: 0,
-            private_len: inputLen + outputLen,
-            steady_blocks: steady,
-            running_held_blocks: runningHeld,
-            admission_required_blocks: required,
-            raw_concurrency: kvBound,
-            effective_concurrency: kvBound,
-          }];
-        })(),
-        formula: "v41_admission: 1+floor((usableN-required)/running_held), cap mns",
-        admission_required_blocks: required,
-        steady_blocks_per_request: steady,
-        transient_blocks_per_request: transient,
-        prefill_chunk_blocks_per_request: prefillChunk,
-        running_held_blocks_per_request: runningHeld,
-        admission_at_max_model_len: admAtMax,
-      };
-      return Object.assign({}, combo, {
-        context_len: ctx,
-        weight_per_npu_gb: roundN(weightPerNpu, 4),
-        weight_per_npu_source: weightSrc,
-        weight_per_rank_split: weightSplit || null,
-        os_reserved_gb: roundN(osRes, 4),
-        gpu_memory_utilization: roundN(util, 4),
-        free_hbm_gb: roundN(freeHbm, 4),
-        vllm_budget_gb: roundN(vllmBudget, 4),
-        peak_activation_gb: roundN(peakAct, 4),
-        non_torch_gb: roundN(nonTorch, 4),
-        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
-        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
-        budget_per_npu_gb: roundN(budgetPerNpu, 4),
-        available_kv_gb: roundN(availableKvDp, 4),
-        kv_bytes_per_token: v41Layout.effective_bytes_per_token,
-        kv_bytes_source: "v41_structural_layered",
-        per_request_kv_gb: roundN(v41PerReq, 6),
-        max_concurrency_memory_linear: v41PerReq > 0 ? Math.trunc(Math.floor(availableKvDp / v41PerReq)) * dp : 0,
-        block_size: v41Layout.block_size_resolved,
-        bytes_per_block: poolBpb,
-        num_blocks: numBlocks,
-        num_blocks_per_request: required,
-        typical_num_blocks_per_request: steady,
-        overhead_blocks: 0,
-        per_request_blocks: steady,
-        kv_pool_tokens: numBlocks * v41Layout.block_size_resolved,
-        max_concurrency_memory: Math.max(0, kvBound * dp),
-        max_concurrency_typical: Math.max(0, kvBound * dp),
-        max_concurrency_vllm: roundN(maxConcVllm, 4),
-        peak_kv_cache_size: kvCacheSize,
-        kv_cache_size: kvCacheSize,
-        kv_cache_size_source: "v41_admission",
-        steady_blocks_per_request: steady,
-        transient_blocks_per_request: transient,
-        prefill_chunk_blocks_per_request: prefillChunk,
-        running_held_blocks_per_request: runningHeld,
-        admission_required_blocks: required,
-        // async scheduling 的可见影响:在飞批次深度与在飞 token 窗口
-        max_concurrent_batches: asyncDepth,
-        in_flight_tokens: v41Layout.in_flight_tokens,
-        effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
-        v41_layout: v41Layout,
-      });
-    }
-
-    // ---------- V4 分层结构分支 ----------
-    if (v4Layout) {
-      // V4 分支的 non-torch 不再用设备校准表覆盖:统一走 memModel 的结构估算
-      // (HCCL buffer + CANN),与「显存构成」面板同源。
-      budgetPerNpu = vllmBudget - weightPerNpu - peakAct - nonTorch;
-      availableKvDp = Math.max(0.0, budgetPerNpu);
-      poolBytes = availableKvDp * GIB;
-      applyKvMemoryOverride();
-      const poolBpb = Math.trunc(v4Layout.pool_bytes_per_block) || 0;
-      const nbpr = Math.trunc(v4Layout.num_blocks_per_request) || 0;
-      const nbprTyp = Math.trunc(dget(v4Layout, "typical_num_blocks_per_request", null) || nbpr) || 0;
-      const nbprVllm = Math.trunc(dget(v4Layout, "nbpr_vllm", null) || 0);
-      const steadyBpr = Math.trunc(dget(v4Layout, "steady_blocks_per_request", null) || 0);
-      const transientPool = Math.trunc(dget(v4Layout, "transient_blocks_per_pool", null) || 0);
-      const maxModelLenV4 = Math.trunc(dget(v4Layout, "admission_length", null) || 0);
-      const numBlocks = poolBpb ? Math.floor(poolBytes / poolBpb) : 0;
-      const usableBlocksV4 = numBlocks > 0 ? numBlocks - 1 : 0;
-      const maxConc = nbpr ? Math.floor(usableBlocksV4 / nbpr) * dp : 0;
-      const maxConcTyp = nbprTyp ? Math.floor(usableBlocksV4 / nbprTyp) * dp : 0;
-      // max_concurrent_batches 统一在 evaluateCombo 顶部按源码三态算好
-      const maxConcurrentBatches = asyncDepth;
-      // V4 transient (每请求 prefill 峰值):
-      //   full-history MLA 组 (g0=mla*4, g1=mla*128) 不受滑窗释放，持有未命中全部 prompt 块 (cdiv(privatePrompt, bs));
-      //   其余 4 个滑窗/压缩状态组仅保留窗口/在飞峰值 min(prompt, async_depth × mnbts) 的块数。
-      //   usableBlocks = max(0, numBlocks - 1) 扣除 BlockPool null_block。
-      const mnbts = Math.trunc(dget(opts, "maxNumBatchedTokens", null)
-        || dget(defaults, "v4_max_num_batched_tokens", 8192) || 8192);
-      const inFlightCap = maxConcurrentBatches * mnbts;
-      const groupBlockSizes = (sd0) => (sd0 && sd0.mla_block)
-        ? [sd0.mla_block * 4, sd0.mla_block * 128, sd0.mla_block, sd0.swa_block,
-          sd0.c4_block, sd0.c128_block]
-        : [];
-      const sd = dget(v4Layout, "steady_dims", null) || {};
-      const _groupBs = groupBlockSizes(sd);
-      function _v4TransientBlocks(fullPromptTokens, privatePromptTokens) {
-        const priv = Math.max(0, Math.trunc(privatePromptTokens !== undefined ? privatePromptTokens : fullPromptTokens || 0));
-        const W = Math.max(0, Math.min(Math.trunc(fullPromptTokens || 0), inFlightCap));
-        if (!sd || !sd.mla_block || (!priv && !W)) return 0;
-        const mlaTrans = (priv > 0 ? cdiv(priv, sd.mla_block * 4) + cdiv(priv, sd.mla_block * 128) : 0);
-        const winTrans = W > 0
-          ? (2 * cdiv(W, sd.swa_block) + cdiv(W, sd.c4_block) + cdiv(W, sd.c128_block))
-          : 0;
-        return mlaTrans + winTrans;
-      }
-      // transient_blocks_runtime 保持 p=0 时"参与并发公式的瞬时块数"(每请求口径)
-      const transientRuntime = _v4TransientBlocks(inputLen, inputLen);
-      // 准入口径(与 vLLM 日志 "Maximum concurrency for {max_model_len} tokens" 一致):
-      //   每组 cdiv(max_memory_usage_bytes(@max_model_len), page)；
-      //   window 组 = cdiv(min(window−1 + in_flight, max_model_len), block) + 1
-      const _admPages = (win, bs) => cdiv(
-        Math.min(Math.max(Math.trunc(win || 0) - 1, 0) + inFlightCap, maxModelLenV4 || 0),
-        bs) + 1;
-      const admissionBlocksPerReq = sd.mla_block
-        ? cdiv(maxModelLenV4, sd.mla_block * 4)
-          + cdiv(maxModelLenV4, sd.mla_block * 128)
-          + 2 * _admPages(sd.window, sd.swa_block)
-          + _admPages(sd.c4_window, sd.c4_block)
-          + _admPages(sd.c128_window, sd.c128_block)
-        : 0;
-      const maxConcVllm = admissionBlocksPerReq ? usableBlocksV4 / admissionBlocksPerReq : 0.0;
-      const peakKvCacheSize = maxModelLenV4 ? Math.trunc(maxConcVllm * maxModelLenV4) : 0;
-      const blockSize = Math.trunc(v4Layout.block_size_resolved);
-      const kvPoolTokens = numBlocks * blockSize;
-      let v4Kvsize, v4KvsizeSrc;
-      if (peakKvCacheSize) {
-        v4Kvsize = peakKvCacheSize;
-        v4KvsizeSrc = "v4_peak_kv_cache_size";
-      } else {
-        v4Kvsize = kvPoolTokens;
-        v4KvsizeSrc = "kv_pool_tokens_fallback";
-      }
-      const ilW = Math.trunc(inputLen || 0), olW = Math.trunc(outputLen || 0);
-      // 稳态持有量按 vLLM 源码逐组精确计算（不区分 MTP / DSpark）：
-      //   allocated = cdiv(L + spec, bs)               最后一步 total_computed=L-1，+1 后抵消
-      //   freed     = floor(max(0, L - f - window)/bs) 释放边界扣 num_in_flight_tokens
-      //   held      = allocated - freed                full-history 组不回收
-      // f = num_in_flight_tokens：一个 batch 在飞的典型值 = 1 × (1 + spec)。
-      //   源码见 kv_cache_manager.py:526-542、single_type_kv_cache_manager.py:211/1176-1180。
-      const specTok = Math.max(0, Math.trunc(runtimeSpecTokens || 0));
-      const inFlight = specTok > 0 ? (1 + specTok) : 0;
-      function _v4SteadyPages(L) {
-        if (!sd || Object.keys(sd).length === 0 || L <= 0) return 0;
-        const Ls = L + 2 * specTok;
-        const g0 = cdiv(Ls, sd.mla_block * 4);
-        const g1 = cdiv(Ls, sd.mla_block * 128);
-        const g2 = cdiv(Ls, sd.swa_block)
-          - Math.floor(Math.max(0, L - inFlight - sd.window) / sd.swa_block);
-        const g4 = cdiv(Ls, sd.c4_block)
-          - Math.floor(Math.max(0, L - inFlight - sd.c4_window) / sd.c4_block);
-        const g5 = cdiv(Ls, sd.c128_block)
-          - Math.floor(Math.max(0, L - inFlight - sd.c128_window) / sd.c128_block);
-        return g0 + g1 + 2 * g2 + g4 + g5;
-      }
-      let v4Ec;
-      if (sd && Object.keys(sd).length > 0) {
-        const sweep = [];
-        for (const p of hrs) {
-          const sharedLen = Math.trunc(ilW * Math.max(0, Number(p) || 0));
-          const shared = sharedLen > 0
-            ? (cdiv(sharedLen, sd.mla_block * 4) + cdiv(sharedLen, sd.mla_block * 128)) : 0;
-          const privateInput = Math.max(0, ilW - sharedLen);
-          const Lp = privateInput + olW;
-          const st = _v4SteadyPages(Lp);
-          const transAtP = _v4TransientBlocks(ilW, privateInput);
-          const raw = st ? 1 + (usableBlocksV4 - transAtP - shared) / st : 0.0;
-          // 实际运行还受 max_num_seqs 封顶;负值截断为 0。
-          const eff = st ? Math.max(0, Math.min(mns, Math.floor(raw))) : mns;
-          sweep.push({
-            hit_rate: p,
-            shared_prefix_blocks: shared,
-            private_len: Lp,
-            steady_blocks: st,
-            raw_concurrency: roundN(raw, 4),
-            effective_concurrency: eff,
-          });
-        }
-        v4Ec = {
-          kv_cache_size: v4Kvsize,
-          kv_cache_size_source: v4KvsizeSrc,
-          max_num_seqs: mns,
-          max_num_seqs_source: mnsSource,
-          input_len: ilW,
-          output_len: olW,
-          hit_rates: hrs.slice(),
-          sweep: sweep,
-          max_concurrent_batches: maxConcurrentBatches,
-          transient_blocks_runtime: transientRuntime,
-          formula: "v4_steady_transient_prefix_mcb: (usableN−T(p)−shared(p))/steady(L')",
-        };
-      } else {
-        v4Ec = effectiveConcurrency(v4Kvsize, inputLen, outputLen, mns, hrs,
-          { kvCacheSizeSource: v4KvsizeSrc, maxNumSeqsSource: mnsSource });
-      }
-      const v4PerReq = (inputLen + outputLen) * v4Layout.effective_bytes_per_token / GIB;
-      return Object.assign({}, combo, {
-        context_len: ctx,
-        weight_per_npu_gb: roundN(weightPerNpu, 4),
-        weight_per_npu_source: weightSrc,
-        weight_per_rank_split: weightSplit || null,
-        os_reserved_gb: roundN(osRes, 4),
-        gpu_memory_utilization: roundN(util, 4),
-        free_hbm_gb: roundN(freeHbm, 4),
-        vllm_budget_gb: roundN(vllmBudget, 4),
-        peak_activation_gb: roundN(peakAct, 4),
-        non_torch_gb: roundN(nonTorch, 4),
-        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
-        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
-        budget_per_npu_gb: roundN(budgetPerNpu, 4),
-        available_kv_gb: roundN(availableKvDp, 4),
-        kv_bytes_per_token: v4Layout.effective_bytes_per_token,
-        kv_bytes_source: "v4_structural_layered",
-        per_request_kv_gb: roundN(v4PerReq, 6),
-        max_concurrency_memory_linear: v4PerReq > 0 ? Math.trunc(Math.floor(availableKvDp / v4PerReq)) * dp : 0,
-        block_size: blockSize,
-        bytes_per_block: poolBpb,
-        num_blocks: numBlocks,
-        num_blocks_per_request: nbpr,
-        typical_num_blocks_per_request: nbprTyp,
-        overhead_blocks: 0,
-        per_request_blocks: nbpr,
-        kv_pool_tokens: kvPoolTokens,
-        max_concurrency_memory: Math.max(0, maxConc),
-        max_concurrency_typical: Math.max(0, maxConcTyp),
-        nbpr_vllm: nbprVllm,
-        steady_blocks_per_request: steadyBpr,
-        transient_blocks_per_pool: transientPool,
-        max_concurrent_batches: maxConcurrentBatches,
-        transient_blocks_runtime: transientRuntime,
-        max_concurrency_vllm: roundN(maxConcVllm, 4),
-        peak_kv_cache_size: peakKvCacheSize,
-        kv_cache_size: v4Kvsize,
-        kv_cache_size_source: v4KvsizeSrc,
-        effective_concurrency: dpScaleEffectiveConcurrency(v4Ec, dp, mns),
-        v4_layout: {
-          num_layers: v4Layout.num_layers,
-          ratio_counts: v4Layout.ratio_counts,
-          num_blocks_per_request: nbpr,
-          typical_num_blocks_per_request: nbprTyp,
-          nbpr_vllm: nbprVllm,
-          steady_blocks_per_request: steadyBpr,
-          transient_blocks_per_pool: transientPool,
-          steady_dims: dget(v4Layout, "steady_dims", null),
-          admission_length: dget(v4Layout, "admission_length", null),
-          typical_length: dget(v4Layout, "typical_length", null),
-          pool_bytes_per_block: poolBpb,
-          layer_tuple_page_bytes: v4Layout.layer_tuple_page_bytes,
-          num_layer_tuples: v4Layout.num_layer_tuples,
-          sum_stride_bytes: v4Layout.sum_stride_bytes,
-          unify_pad_factor: v4Layout.unify_pad_factor,
-          in_flight_tokens: v4Layout.in_flight_tokens,
-          block_size_resolved: blockSize,
-        },
-      });
-    }
+    if (v41Layout) return evalV41Branch(combo, opts, ctx, mem, v41Layout, asyncDepth, mns, mnsSource, hrs);
+    if (v4Layout) return evalV4Branch(combo, opts, ctx, mem, v4Layout, defaults, asyncDepth, mns, mnsSource, hrs);
 
     // ---------- GLM-DSA 分支 ----------
     if (glmDsa) {
@@ -537,74 +546,52 @@
       const nbpr = Math.trunc(glmDsa.num_blocks_per_request) || 0;
       const nbprTyp = Math.trunc(dget(glmDsa, "typical_num_blocks_per_request", null) || nbpr) || 0;
       const mml = Math.trunc(dget(glmDsa, "admission_length", null) || maxModelLen || 0);
-      const numBlocks = sumPage ? Math.floor(poolBytes / sumPage) : 0;
+      const numBlocks = sumPage ? Math.floor(mem.poolBytes / sumPage) : 0;
       const usableBlocksGlm = numBlocks > 0 ? numBlocks - 1 : 0;
       const maxConc = nbpr ? Math.floor(usableBlocksGlm / nbpr) * dp : 0;
       const maxConcTyp = nbprTyp ? Math.floor(usableBlocksGlm / nbprTyp) * dp : 0;
       const maxConcVllm = nbpr ? (usableBlocksGlm / nbpr) : 0.0;
       const peakKvCacheSize = mml ? Math.trunc(maxConcVllm * mml) : 0;
       const kvPoolTokens = numBlocks * blockSize;
-      let dsaKvsize, dsaKvsizeSrc;
-      if (peakKvCacheSize) {
-        dsaKvsize = peakKvCacheSize;
-        dsaKvsizeSrc = "glm_dsa_peak_kv_cache_size";
-      } else {
-        dsaKvsize = kvPoolTokens;
-        dsaKvsizeSrc = "kv_pool_tokens_fallback";
-      }
-      const ilG = Math.trunc(inputLen || 0), olG = Math.trunc(outputLen || 0);
+      const dsaKvsize = peakKvCacheSize || kvPoolTokens;
+      const dsaKvsizeSrc = peakKvCacheSize ? "glm_dsa_peak_kv_cache_size" : "kv_pool_tokens_fallback";
       const glmBlk = Math.trunc(dget(glmDsa, "block_size_resolved", null) || 128);
-      const dsaSweep = [];
-      for (const p of hrs) {
-        const sharedLen = Math.trunc(ilG * Math.max(0, Number(p) || 0));
-        const shared = sharedLen > 0 ? Math.floor(sharedLen / glmBlk) : 0;
-        const Lp = Math.max(1, ilG - sharedLen + olG);
-        const st = glmBlk ? cdiv(Lp, glmBlk) : 0;
-        const raw = st ? (usableBlocksGlm - shared) / st : 0.0;
-        const eff = st ? Math.max(0, Math.min(mns, Math.floor(raw))) : mns;
-        dsaSweep.push({
-          hit_rate: p,
-          shared_prefix_blocks: shared,
-          private_len: Lp,
-          steady_blocks: st,
-          raw_concurrency: roundN(raw, 4),
-          effective_concurrency: eff,
-        });
-      }
+      const dsaSweep = buildLinearSweep(usableBlocksGlm, glmBlk, inputLen, outputLen, 0, mns, hrs);
       const dsaEc = {
         kv_cache_size: dsaKvsize,
         kv_cache_size_source: dsaKvsizeSrc,
         max_num_seqs: mns,
         max_num_seqs_source: mnsSource,
-        input_len: ilG,
-        output_len: olG,
+        input_len: Math.trunc(inputLen || 0),
+        output_len: Math.trunc(outputLen || 0),
         hit_rates: hrs.slice(),
         sweep: dsaSweep,
         formula: "glm_dsa_block: (usableN−shared(p))/cdiv(L',blk), cap mns",
       };
       const dsaPerReq = (inputLen + outputLen) * glmDsa.effective_bytes_per_token / GIB;
+      const mnbtsVal = Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+        || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192;
+      const blocksFitPerRank = dsaSweep.length ? Math.max(0, Math.floor(dsaSweep[0].raw_concurrency || 0)) : 0;
       return Object.assign({}, combo, {
         context_len: ctx,
-        weight_per_npu_gb: roundN(weightPerNpu, 4),
-        weight_per_npu_source: weightSrc,
+        weight_per_npu_gb: roundN(mem.weightPerNpu, 4),
+        weight_per_npu_source: mem.weightSrc,
         weight_per_rank_split: weightSplit || null,
-        os_reserved_gb: roundN(osRes, 4),
-        gpu_memory_utilization: roundN(util, 4),
-        free_hbm_gb: roundN(freeHbm, 4),
-        vllm_budget_gb: roundN(vllmBudget, 4),
-        peak_activation_gb: roundN(peakAct, 4),
-        non_torch_gb: roundN(nonTorch, 4),
-        // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
-        npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
-        budget_per_npu_gb: roundN(budgetPerNpu, 4),
-        available_kv_gb: roundN(availableKvDp, 4),
+        os_reserved_gb: roundN(mem.osRes, 4),
+        gpu_memory_utilization: roundN(mem.util, 4),
+        free_hbm_gb: roundN(mem.freeHbm, 4),
+        vllm_budget_gb: roundN(mem.vllmBudget, 4),
+        peak_activation_gb: roundN(mem.peakAct, 4),
+        non_torch_gb: roundN(mem.nonTorch, 4),
+        npu_graph_gb: roundN(mem.npuGraphGb, 4),
+        budget_per_npu_gb: roundN(mem.budgetPerNpu, 4),
+        available_kv_gb: roundN(mem.availableKvDp, 4),
         kv_bytes_per_token: glmDsa.effective_bytes_per_token,
         kv_bytes_source: "glm_dsa_structural_layered",
         max_concurrent_batches: asyncDepth,
-        in_flight_tokens: asyncDepth * (Math.trunc(dget(opts, "maxNumBatchedTokens", null)
-          || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192),
+        in_flight_tokens: asyncDepth * mnbtsVal,
         per_request_kv_gb: roundN(dsaPerReq, 6),
-        max_concurrency_memory_linear: dsaPerReq > 0 ? Math.trunc(Math.floor(availableKvDp / dsaPerReq)) * dp : 0,
+        max_concurrency_memory_linear: dsaPerReq > 0 ? Math.trunc(Math.floor(mem.availableKvDp / dsaPerReq)) * dp : 0,
         block_size: blockSize,
         bytes_per_block: sumPage,
         num_blocks: numBlocks,
@@ -635,6 +622,15 @@
           typical_length: dget(glmDsa, "typical_length", null),
           block_size_resolved: blockSize,
         },
+        mem_components: mem.memComponents,
+        runtime_meta: {
+          mns_per_rank: mns,
+          max_num_batched_tokens: mnbtsVal,
+          blocks_fit_per_rank: blocksFitPerRank,
+          kv_cache_dtype: opts.kvCacheDtype || "auto",
+          enable_sparse_li_c8: Boolean(opts.enableSparseLiC8),
+          enable_sparse_sfa_c8: Boolean(opts.enableSparseSfaC8),
+        },
       });
     }
 
@@ -660,7 +656,7 @@
     const bytesPerBlock = kvBptPerRank ? Math.round(blockSize * kvBptPerRank) : 0;
     const workloadLen = Math.trunc(inputLen) + Math.trunc(outputLen);
     const perRequestBlocks = cdiv(workloadLen, blockSize) + overheadRt;
-    const numBlocks = bytesPerBlock ? Math.floor(poolBytes / bytesPerBlock) : 0;
+    const numBlocks = bytesPerBlock ? Math.floor(mem.poolBytes / bytesPerBlock) : 0;
     const usableBlocks = numBlocks > 0 ? numBlocks - 1 : 0;
     const maxConc = perRequestBlocks > 0 ? Math.floor(usableBlocks / perRequestBlocks) * dp : 0;
     const kvPoolTokens = numBlocks * blockSize;
@@ -680,31 +676,14 @@
 
     let legEc;
     if (blockSize) {
-      const ilW = Math.trunc(inputLen || 0), olW = Math.trunc(outputLen || 0);
-      const sweep = [];
-      for (const p of hrs) {
-        const sharedLen = Math.trunc(ilW * Math.max(0, Number(p) || 0));
-        const shared = sharedLen > 0 ? Math.floor(sharedLen / blockSize) : 0;
-        const Lp = Math.max(1, ilW - sharedLen + olW);
-        const st = cdiv(Lp, blockSize) + overheadRt;
-        const raw = st ? (usableBlocks - shared) / st : 0.0;
-        const eff = st ? Math.max(0, Math.min(mns, Math.floor(raw))) : mns;
-        sweep.push({
-          hit_rate: p,
-          shared_prefix_blocks: shared,
-          private_len: Lp,
-          steady_blocks: st,
-          raw_concurrency: roundN(raw, 4),
-          effective_concurrency: eff,
-        });
-      }
+      const sweep = buildLinearSweep(usableBlocks, blockSize, inputLen, outputLen, overheadRt, mns, hrs);
       legEc = {
         kv_cache_size: kvCacheSize,
         kv_cache_size_source: kvCacheSizeSource,
         max_num_seqs: mns,
         max_num_seqs_source: mnsSource,
-        input_len: ilW,
-        output_len: olW,
+        input_len: Math.trunc(inputLen || 0),
+        output_len: Math.trunc(outputLen || 0),
         hit_rates: hrs.slice(),
         sweep: sweep,
         formula: "legacy_block: (usableN−shared(p))/(cdiv(L',blk)+overhead_runtime), cap mns",
@@ -713,29 +692,32 @@
       legEc = effectiveConcurrency(kvCacheSize, inputLen, outputLen, mns, hrs,
         { kvCacheSizeSource: kvCacheSizeSource, maxNumSeqsSource: mnsSource });
     }
+    const mnbtsVal = Math.trunc(dget(opts, "maxNumBatchedTokens", null)
+      || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192;
+    const perReq = (inputLen + outputLen) * kvBptPerRank / GIB;
+    const blocksFitPerRank = (legEc.sweep && legEc.sweep.length)
+      ? Math.max(0, Math.floor(legEc.sweep[0].raw_concurrency || 0))
+      : 0;
 
     return Object.assign({}, combo, {
       context_len: ctx,
-      weight_per_npu_gb: roundN(weightPerNpu, 4),
+      weight_per_npu_gb: roundN(mem.weightPerNpu, 4),
       weight_per_rank_split: weightSplit || null,
-      os_reserved_gb: roundN(osRes, 4),
-      gpu_memory_utilization: roundN(util, 4),
-      free_hbm_gb: roundN(freeHbm, 4),
-      vllm_budget_gb: roundN(vllmBudget, 4),
-      peak_activation_gb: roundN(peakAct, 4),
-      non_torch_gb: roundN(nonTorch, 4),
-      // NPU graph memory:不计入 KV 预算(worker.py:634),单独展示
-      npu_graph_gb: roundN(parseFloat(dget(defaults, "npu_graph_gb", null) || 0), 4),
-      budget_per_npu_gb: roundN(budgetPerNpu, 4),
-      available_kv_gb: roundN(availableKvDp, 4),
+      os_reserved_gb: roundN(mem.osRes, 4),
+      gpu_memory_utilization: roundN(mem.util, 4),
+      free_hbm_gb: roundN(mem.freeHbm, 4),
+      vllm_budget_gb: roundN(mem.vllmBudget, 4),
+      peak_activation_gb: roundN(mem.peakAct, 4),
+      non_torch_gb: roundN(mem.nonTorch, 4),
+      npu_graph_gb: roundN(mem.npuGraphGb, 4),
+      budget_per_npu_gb: roundN(mem.budgetPerNpu, 4),
+      available_kv_gb: roundN(mem.availableKvDp, 4),
       kv_bytes_per_token: opts.kvBpt,
-      // 来源:legacy 分支的 per-token 是单常数公式(MLA 结构 / GQA 2×k×d),带上便于核对
       kv_bytes_source: opts.kvSource || "",
       max_concurrent_batches: asyncDepth,
-      in_flight_tokens: asyncDepth * (Math.trunc(dget(opts, "maxNumBatchedTokens", null)
-        || dget(defaults, "v4_max_num_batched_tokens", 8192)) || 8192),
+      in_flight_tokens: asyncDepth * mnbtsVal,
       per_request_kv_gb: roundN(perReq, 6),
-      max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(availableKvDp / perReq)) * dp : 0,
+      max_concurrency_memory_linear: perReq > 0 ? Math.trunc(Math.floor(mem.availableKvDp / perReq)) * dp : 0,
       block_size: blockSize,
       bytes_per_block: bytesPerBlock,
       kv_page_alignment_factor: dget(bl, "kv_page_alignment_factor", null),
@@ -749,6 +731,15 @@
       max_concurrency_vllm: maxConcVllm,
       effective_concurrency: dpScaleEffectiveConcurrency(legEc, dp, mns),
       max_concurrency_memory: Math.max(0, maxConc),
+      mem_components: mem.memComponents,
+      runtime_meta: {
+        mns_per_rank: mns,
+        max_num_batched_tokens: mnbtsVal,
+        blocks_fit_per_rank: blocksFitPerRank,
+        kv_cache_dtype: opts.kvCacheDtype || "auto",
+        enable_sparse_li_c8: Boolean(opts.enableSparseLiC8),
+        enable_sparse_sfa_c8: Boolean(opts.enableSparseSfaC8),
+      },
     });
   }
 
@@ -906,15 +897,48 @@
     // 家族级 peak activation 校准(peak_activation_by_family)已删除:
     // peak activation / non-torch 一律由 evaluateCombo 内调 KVC.memModel 结构估算。
     const peakActivationOverride = null;
-    // PP stage 权重分解需要的 config 级字段(经 profile 传递;与 Python pp_inner 同构)
-    const ppInner = {
-      hidden_size: dget(profile, "hidden_size", null),
-      vocab_size: dget(profile, "vocab_size", null),
-      tie_word_embeddings: dget(profile, "tie_word_embeddings", null),
-      first_k_dense_replace: dget(profile, "first_k_dense_replace", null),
-      num_experts: dget(profile, "n_routed_experts", null),
-      n_routed_experts: dget(profile, "n_routed_experts", null),
-    };
+
+    function buildComboOpts(stageProfile, stageKv, stageBl, stageV4, stageV41, stageGlm, epWeight, epSrc) {
+      return {
+        weightGb: dget(stageProfile, "weight_gb", weightGb),
+        kvSource: stageKv.source,
+        kvBpt: stageKv.bpt,
+        inputLen: inputLen,
+        outputLen: outputLen,
+        kvCacheMemoryGb: kvCacheMemoryGb,
+        defaults: defaults,
+        contextLen: contextLen,
+        blockLayout: stageBl,
+        v4Layout: stageV4,
+        v41Layout: stageV41,
+        glmDsa: stageGlm,
+        maxModelLen: resolvedMaxModelLen,
+        maxNumSeqs: resolvedMaxNumSeqs,
+        maxNumBatchedTokens: maxNumBatchedTokens,
+        hitRates: hitRates,
+        maxNumSeqsSource: mnsSource,
+        weightPerNpuOverride: epWeight,
+        weightPerNpuSource: epSrc,
+        weightSplit: null,
+        weightFullGb: weightFullGb,
+        numKeyValueHeads: dget(stageProfile, "num_key_value_heads", null),
+        profile: stageProfile,
+        runtimeSpecTokens: runtimeSpec,
+        quantization: dget(parallel, "quantization", null) || "",
+        kvCacheDtype: kvCacheDtype,
+        useV2ModelRunner: useV2ForBatches,
+        enableExpertParallel: enableEpParallel !== null ? Boolean(enableEpParallel) : Boolean(profile && profile.is_moe),
+        expertDtype: expertDtype,
+        enableDsaCp: enableDsaCp,
+        enableSparseSfaC8: enableSparseSfaC8,
+        enableSparseLiC8: enableSparseLiC8,
+        peakActivationOverride: peakActivationOverride,
+        asyncScheduling: asyncScheduling,
+        pipelineParallelSize: pipelineParallelSize,
+        deviceType: deviceType,
+        memModelDims: memModelDims,
+      };
+    }
 
     for (const combo of (dget(parallel, "combinations", null) || [])) {
       // ---- PP 分stage:切片视图 → 每 stage 全链路评估 → 瓶颈聚合 ----
@@ -929,6 +953,12 @@
         const hasCkptAll = Number.isFinite(ckptWeightAll) && ckptWeightAll > 0;
         const stageWeightsOverride = Array.isArray(dget(parallel, "pp_stage_weights_gb", null))
           ? parallel.pp_stage_weights_gb : null;
+        if (!hasCkptAll && !stageWeightsOverride) {
+          throw new Error(
+            "无法计算每卡权重：未取得 checkpoint 实读值。"
+            + "请等待左上角「权重清单」加载完成（会从 ModelScope 拉取 safetensors header 求和），"
+            + "或确认该模型的权重仓库可访问。");
+        }
         // 计算各 stage 从 checkpoint 总每卡权重按层数(+emb/lm/mtp)比例分摊的权重
         let stageCkptWeights = null;
         if (hasCkptAll) {
@@ -953,6 +983,8 @@
         }
         // V4.1 PP tuple 切片（若每个 stage 都有 kv_source_layer_ids）
         const v41KvSrc = v41Layout ? dget(profile, "kv_source_layer_ids", null) : null;
+        const v41IdxSrc = v41Layout ? dget(profile, "index_source_layer_ids", null) : null;
+        const v41CandSrc = v41Layout ? dget(profile, "candidate_source_layer_id", null) : null;
         const v41AllStagesHaveKvSrc = Array.isArray(v41KvSrc) && v41KvSrc.length > 0
           && views.every((v) => v41KvSrc.some((id) => id >= v._pp_stage.start && id < v._pp_stage.end));
         const stageResults = [];
@@ -963,21 +995,24 @@
           if (stageWeightsOverride && Number.isFinite(Number(stageWeightsOverride[vi]))) {
             sEpWeight = Number(stageWeightsOverride[vi]);
             sEpSrc = "pp_stage_weights_override";
-          } else if (stageCkptWeights) {
+          } else {
             sEpWeight = stageCkptWeights[vi];
             sEpSrc = "checkpoint_actual_stage_scaled";
-          } else {
-            const viewBd = KVC.pp.stageWeightBreakdown(profile, view, ppInner);
-            view.weight_breakdown = viewBd;
-            view.weight_gb = dget(viewBd || {}, "weight_gb", weightGb);
-            const stageFull = parseFloat(dget(view, "weight_gb", null));
-            const tpDiv = Math.max(1, Math.trunc(dget(combo, "tp", null) || 1));
-            sEpWeight = Number.isFinite(stageFull) && stageFull > 0 ? stageFull / tpDiv : 0;
-            sEpSrc = "pp_stage_structural_fallback";
           }
-          const sEpSplit = null;
           if (v41AllStagesHaveKvSrc) {
-            view.kv_source_layer_ids = v41KvSrc.filter((id) => id >= st.start && id < st.end);
+            // 平移到 stage 内局部层索引(0..layers-1),匹配 slice 后的 compress_ratios
+            view.kv_source_layer_ids = v41KvSrc
+              .filter((id) => id >= st.start && id < st.end)
+              .map((id) => id - st.start);
+            if (Array.isArray(v41IdxSrc)) {
+              view.index_source_layer_ids = v41IdxSrc
+                .filter((id) => id >= st.start && id < st.end)
+                .map((id) => id - st.start);
+            }
+            if (v41CandSrc !== null && v41CandSrc !== undefined) {
+              const cid = Math.trunc(v41CandSrc);
+              view.candidate_source_layer_id = (cid >= st.start && cid < st.end) ? (cid - st.start) : null;
+            }
           }
           const sKv = kvBytesPerToken(view, model, defaults, runtimeSpec, kvCacheDtype);
           const sBl = resolveBlockLayout(view, defaults, runtimeSpec, prefixOn);
@@ -1006,46 +1041,17 @@
             deviceFamily: normalizeDeviceFamily(deviceType),
             kvCacheDtype: kvCacheDtype,
           }) : null;
-          stageResults.push(evaluateCombo(combo, {
-            weightGb: view.weight_gb,
-            kvSource: sKv.source,
-            kvBpt: sKv.bpt,
-            inputLen: inputLen,
-            outputLen: outputLen,
-            kvCacheMemoryGb: kvCacheMemoryGb,
-            defaults: defaults,
-            contextLen: contextLen,
-            blockLayout: sBl,
-            v4Layout: sV4,
-            v41Layout: sV41,
-            glmDsa: sGlm,
-            maxModelLen: resolvedMaxModelLen,
-            maxNumSeqs: resolvedMaxNumSeqs,
-            maxNumBatchedTokens: maxNumBatchedTokens,
-            hitRates: hitRates,
-            maxNumSeqsSource: mnsSource,
-            weightPerNpuOverride: sEpWeight,
-            weightPerNpuSource: sEpSrc,
-            weightSplit: sEpSplit,
-            weightFullGb: weightFullGb,
-            numKeyValueHeads: dget(view, "num_key_value_heads", null),
-            profile: view,
-            runtimeSpecTokens: runtimeSpec,
-            quantization: dget(parallel, "quantization", null) || "",
-            kvCacheDtype: kvCacheDtype,
-            useV2ModelRunner: useV2ForBatches,
-            enableExpertParallel: enableEpParallel !== null ? Boolean(enableEpParallel) : Boolean(profile && profile.is_moe),
-            peakActivationOverride: peakActivationOverride,
-            asyncScheduling: asyncScheduling,
-            pipelineParallelSize: pipelineParallelSize,
-            deviceType: deviceType,
-            memModelDims: memModelDims,
-          }));
+          stageResults.push(evaluateCombo(combo, buildComboOpts(
+            view, sKv, sBl, sV4, sV41, sGlm, sEpWeight, sEpSrc)));
         }
-        // 聚合:binding stage = 可用 KV 最小级;并发/kvs = 各 stage 最小值
+        // 聚合:binding stage = 真实 KV 容量瓶颈级(先比 kv_cache_size,再比 available_kv_gb);并发/kvs = 各 stage 最小值
         let bindingI = 0;
         for (let i = 1; i < stageResults.length; i++) {
-          if ((stageResults[i].available_kv_gb || 0) < (stageResults[bindingI].available_kv_gb || 0)) bindingI = i;
+          const curKvs = stageResults[i].kv_cache_size || 0;
+          const bestKvs = stageResults[bindingI].kv_cache_size || 0;
+          const curKvGb = stageResults[i].available_kv_gb || 0;
+          const bestKvGb = stageResults[bindingI].available_kv_gb || 0;
+          if (curKvs < bestKvs || (curKvs === bestKvs && curKvGb < bestKvGb)) bindingI = i;
         }
         const binding = stageResults[bindingI];
         const final = Object.assign({}, binding);
@@ -1088,56 +1094,16 @@
       }
 
       // 每卡权重只来自 checkpoint 实读（weight_full_gb 由目录仓库总量给出）。
-      // 结构推导已删除：它是按模型族硬编码的常量表，与真实 checkpoint 逐行不符
-      // （V4.1 缺 head、compressor/indexer 层数错），且会掩盖实读失败。
       const ckptWeightGb = parseFloat(dget(parallel, "checkpoint_weight_gb_per_npu", null));
-      const fullGb = parseFloat(dget(parallel, "weight_full_gb", null));
       if (!(Number.isFinite(ckptWeightGb) && ckptWeightGb > 0)) {
         throw new Error(
           "无法计算每卡权重：未取得 checkpoint 实读值。"
           + "请等待左上角「权重清单」加载完成（会从 ModelScope 拉取 safetensors header 求和），"
           + "或确认该模型的权重仓库可访问。");
       }
-      const epWeight = ckptWeightGb;
-      const epSrc = "checkpoint_actual";
-      const epSplit = null;
-      results.push(evaluateCombo(combo, {
-        weightGb: weightGb,
-        kvSource: kvSource,
-        kvBpt: kvBpt,
-        inputLen: inputLen,
-        outputLen: outputLen,
-        kvCacheMemoryGb: kvCacheMemoryGb,
-        defaults: defaults,
-        contextLen: contextLen,
-        blockLayout: blockLayout,
-        v4Layout: v4Layout,
-        v41Layout: v41Layout,
-        glmDsa: glmDsa,
-        maxModelLen: resolvedMaxModelLen,
-        maxNumSeqs: resolvedMaxNumSeqs,
-        maxNumBatchedTokens: maxNumBatchedTokens,
-        hitRates: hitRates,
-        maxNumSeqsSource: mnsSource,
-        weightPerNpuOverride: epWeight,
-        weightPerNpuSource: epSrc,
-        weightSplit: epSplit,
-        weightFullGb: weightFullGb,
-        numKeyValueHeads: dget(profile, "num_key_value_heads", null),
-        profile: profile,
-        runtimeSpecTokens: runtimeSpec,
-        quantization: dget(parallel, "quantization", null) || "",
-        kvCacheDtype: kvCacheDtype,
-        useV2ModelRunner: useV2ForBatches,
-        enableExpertParallel: enableEpParallel !== null ? Boolean(enableEpParallel) : Boolean(profile && profile.is_moe),
-        expertDtype: expertDtype,
-        enableDsaCp: enableDsaCp,
-        peakActivationOverride: peakActivationOverride,
-        asyncScheduling: asyncScheduling,
-        pipelineParallelSize: pipelineParallelSize,
-        deviceType: deviceType,
-        memModelDims: memModelDims,
-      }));
+      results.push(evaluateCombo(combo, buildComboOpts(
+        profile, { source: kvSource, bpt: kvBpt }, blockLayout, v4Layout, v41Layout, glmDsa,
+        ckptWeightGb, "checkpoint_actual")));
     }
 
     const kvPageAlignFactor = dget(profile, "has_linear_attention", null)

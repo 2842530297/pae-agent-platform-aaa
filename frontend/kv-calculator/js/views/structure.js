@@ -7,10 +7,12 @@
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
   const F = KVC.format;
-  const { dget } = KVC.util;
+  const { dget, innerConfig: utilInnerConfig, isMoeConfig } = KVC.util;
 
   const GIB = 1024 * 1024 * 1024;
   let renderSeq = 0;
+  let inFlightKey = null;
+  let pendingOpts = null;
 
   function esc(s) { return F.escapeHtml(String(s)); }
   function byteStr(v) {
@@ -25,14 +27,13 @@
   function innerConfig() {
     const st = KVC.app && KVC.app.state;
     if (!st) return null;
-    let raw = (st.currentModel && st.currentModel.model_config) || null;
-    if (!raw && st.currentVariant) raw = st.currentVariant.config;
-    if (!raw) return null;
-    let inner = KVC.profile.unwrapModelConfig(raw);
-    for (const nest of ["text_config", "llm_config", "language_config"]) {
-      if (inner && typeof inner[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
+    if (KVC.catalog && KVC.catalog.activeInnerConfig) {
+      const cfg = KVC.catalog.activeInnerConfig(st.currentModel, st);
+      return (cfg && Object.keys(cfg).length) ? cfg : null;
     }
-    return (inner && typeof inner === "object") ? inner : null;
+    const raw = (st.currentModel && st.currentModel.model_config)
+      || (st.currentVariant && st.currentVariant.config) || null;
+    return raw ? utilInnerConfig(raw) : null;
   }
 
   // ---------- 渲染 ----------
@@ -107,8 +108,7 @@
   function isMoeFromConfig(cfg, kv) {
     const bd = dget(kv, "weight_breakdown", null) || {};
     if (Number(bd.routed_experts_params_b) > 0) return true;
-    return Boolean(cfg && (cfg.n_routed_experts || cfg.num_experts || cfg.num_local_experts
-      || cfg.moe_intermediate_size));
+    return isMoeConfig(cfg);
   }
 
   function checkpointOptions(kv, c) {
@@ -132,7 +132,16 @@
   }
 
   function loadCheckpoint(kv, c, host, opts, owner, repo) {
+    const key = `${owner}/${repo}`;
+    const st = KVC.app && KVC.app.state;
+    // 同一仓库已在拉取中:仅更新最新参数，不取消已发出请求也不重置进度条
+    if (inFlightKey === key && st && st.weightStatus === "loading") {
+      pendingOpts = opts;
+      return;
+    }
     const seq = ++renderSeq;
+    inFlightKey = key;
+    pendingOpts = opts;
     host.innerHTML = "";
     const app = KVC.app || {};
     if (app.beginWeightLoad) app.beginWeightLoad(owner, repo);
@@ -144,20 +153,23 @@
       if (seq === renderSeq && app.weightLoadProgress) app.weightLoadProgress(p.done, p.total);
     }).then((res) => {
       if (seq !== renderSeq) return;
-      if (!res || !res.rows.length) {
+      inFlightKey = null;
+      const latest = (pendingOpts && KVC.checkpoint.rowsFromCache)
+        ? (KVC.checkpoint.rowsFromCache(owner, repo, pendingOpts) || res)
+        : res;
+      if (!latest || !latest.rows.length) {
         if (app.endWeightLoad) app.endWeightLoad({ error: true });
         return;
       }
-      renderBlocks(host, res.rows);
-      // 权重文件里真实存在的 MTP 张量 → 回填 spec 方式选项
-      if (res.caps && app.onWeightCaps) app.onWeightCaps(res.caps);
+      renderBlocks(host, latest.rows);
+      if (latest.caps && app.onWeightCaps) app.onWeightCaps(latest.caps);
       if (app.endWeightLoad) {
-        app.endWeightLoad({ owner: owner, repo: repo, fullBytes: res.totalFullBytes,
-          perBytes: totalPer(res.rows) });
+        app.endWeightLoad({ owner: owner, repo: repo, fullBytes: latest.totalFullBytes,
+          perBytes: totalPer(latest.rows) });
       }
     }).catch((err) => {
       if (seq !== renderSeq) return;
-      // 结构推导已删除：读不到 checkpoint 直接给原因，不再回退到硬编码常量表
+      inFlightKey = null;
       const reason = (err && err.message) ? err.message : String(err);
       renderError(host, reason);
       if (app.endWeightLoad) app.endWeightLoad({ error: true, reason: reason });
@@ -168,30 +180,27 @@
   function renderWeightSplit(kv) {
     const host = document.getElementById("weight-split");
     if (!host) return;
-    const c = kv.combinations[0];
+    const c = (kv.combinations && kv.combinations[0]) || null;
     if (!c) { host.innerHTML = ""; return; }
-    renderSeq += 1;   // 取消上一次的异步渲染
-    // 所有模型统一走 checkpoint 实读(engram 记 host、不计显存);没有仓库才用引擎兜底表
     const st = KVC.app && KVC.app.state;
     const variant = st && st.currentVariant;
     const owner = (variant && variant.owner) || "Eco-Tech";
     const repo = variant && variant.repo;
     if (!repo || !KVC.checkpoint) {
-      // 无仓库(自定义 config)：无法实读，直接报错
+      renderSeq += 1;
+      inFlightKey = null;
       const reason = !repo
-        ? `该模型在目录中没有权重仓库（model=${c.model || "?"}），无法实读权重。`
+        ? `该模型在目录中没有权重仓库（model=${kv.model || c.model || "?"}），无法实读权重。`
         : "checkpoint 模块未加载。";
       renderError(host, reason);
       if (KVC.app && KVC.app.endWeightLoad) KVC.app.endWeightLoad({ error: true, reason: reason });
       return;
     }
     const opts = checkpointOptions(kv, c);
-    // 缓存里已有这个仓库的原始张量列表时，直接同步出表（不重复请求网络）。
-    // 参数（TP/EP/spec/DSA CP）变化会改变分片结果，所以每次都要重算 rowsFromTensors，
-    // 但原始张量来自缓存，无网络开销。
     const cached = KVC.checkpoint.rowsFromCache(owner, repo, opts);
     if (cached && cached.rows.length) {
-      // 已拉过该仓库:同步渲染,参数(TP/EP/spec)变化时不闪烁
+      renderSeq += 1;
+      inFlightKey = null;
       renderBlocks(host, cached.rows);
       if (cached.caps && KVC.app && KVC.app.onWeightCaps) KVC.app.onWeightCaps(cached.caps);
       if (KVC.app && KVC.app.endWeightLoad) {

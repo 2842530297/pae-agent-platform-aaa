@@ -77,7 +77,6 @@
 
     <div class="panel">
       <div id="kpi-tiles" class="kpi-tiles"></div>
-      <div id="mem-metrics" hidden></div>
     </div>
 
     <div class="panel">
@@ -112,7 +111,7 @@
   </section>
 </main>
 
-<!-- 依赖序:util → data → common → device → profile → layout → layout_v4 → layout_glm → analysis → evaluate → presets → format → views → app -->
+<!-- 依赖序:engine(util → data → common → device → profile → layout → layout_v4 → layout_v41 → layout_glm → kv_index → analysis → pp → evaluate) → models → visualizer_catalog → repo_meta → checkpoint → mem_model → format → catalog → views → app → query -->
 <script src="js/engine/util.js"></script>
 <script src="js/engine/data.js"></script>
 <script src="js/engine/common.js"></script>
@@ -132,6 +131,7 @@
 <script src="js/checkpoint.js"></script>
 <script src="js/mem_model.js"></script>
 <script src="js/format.js"></script>
+<script src="js/catalog.js"></script>
 <script src="js/views/kpi.js"></script>
 <script src="js/views/kv_memory.js"></script>
 <script src="js/views/structure.js"></script>

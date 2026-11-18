@@ -140,8 +140,9 @@ const SKIP_PATH_RES = [
   /^(glm-5|dsv32).*\.(kv_bytes_per_token|effective_bytes_per_token)$/,
   /\.kv_page_alignment_factor$/,
   /qwen.*\.(block_size|per_request_blocks_at_max_model_len)$/,
-  // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)
+  // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)与单源运行时明细
   /\.combinations\[\d+\]\.kv_bytes_source$/,
+  /\.combinations\[\d+\]\.(mem_components|runtime_meta)(\.|$)/,
 ];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;

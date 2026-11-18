@@ -269,9 +269,15 @@
   }
 
   function classifyTensor(name) {
-    // Engram(n-gram 条件记忆表):默认 CPU offload,计入 host 内存,不占 NPU 显存
-    if (includes(name, ENGRAM) || /(^|\.)engram\./i.test(name) || /(^|\.)ple\./i.test(name)) {
+    // Engram(n-gram 条件记忆表):
+    //   - CPU offload 的超大 embedding 表(ple.* / engram.*embed* / engram.*table* / *_codes / *_scales)计入 host 内存,per_bytes=0
+    //   - NPU 常驻的投影/门控参数(engram.wkv / q_weight / k_weight / short_conv / norm)留在显存(replicated)
+    if (/(^|\.)ple\./i.test(name)
+      || (includes(name, ENGRAM) && /(^|\.)(engram\.embed|engram_emb|engram\.table)|embeddings?|table|_codes|_scales/i.test(name))) {
       return "engram";
+    }
+    if (includes(name, ENGRAM) || /(^|\.)engram\./i.test(name)) {
+      return "engram_npu";
     }
     if (includes(name, VISION)) return "vision";
     if (includes(name, EMBEDDING) || /(^|\.)(embed|tok_emb)\./i.test(name)) return "embedding";
@@ -293,14 +299,14 @@
 
   const CATEGORY_ORDER = {
     attention: 0, shared_expert: 1, routed_expert: 2, dense_mlp: 3, router: 4,
-    norm: 5, embedding: 6, lm_head: 7, engram: 8, vision: 9, other: 10,
+    norm: 5, embedding: 6, lm_head: 7, engram_npu: 8, engram: 9, vision: 10, other: 11,
   };
 
-  /** MTP/draft 张量:独立 mtp 命名、shared_head/eh_proj、或层号 ≥ 主干层数。 */
+  /** MTP/draft 张量:独立 mtp 命名、shared_head/eh_proj/markov_w[12]/confidence_head、或层号 ≥ 主干层数。 */
   function isMtpTensor(name, mainLayers) {
     if (/(^|\.)(mtp|mtp_layers|nextn_predict_layers)(\.|_)/i.test(name)) return true;
     if (/(^|\.)shared_head(\.|$)/i.test(name)) return true;
-    if (/(^|\.)eh_proj(\.|$)/i.test(name)) return true;
+    if (/(^|\.)(eh_proj|e_proj|h_proj|enorm|hnorm|markov_w[12]|confidence_head|main_proj)(\.|$)/i.test(name)) return true;
     const m = name.match(/(?:^|\.)layers\.(\d+)(?:\.|$)/);
     return Boolean(m && mainLayers > 0 && Number(m[1]) >= mainLayers);
   }
@@ -310,30 +316,40 @@
    *   "tp"          — Column/RowParallelLinear：按 TP 切分       → 除数 tp
    *   "dsa_cp_gated"— DSA CP 开 = ReplicatedLinear(1)，关 = ColumnParallel(tp)
    *
-   * 源码（DeepSeek V4 / V4.1 共用同一套 attention 构造）：
-   *   vllm_ascend/models/deepseek_v4/model.py:500-541
-   *   vllm_ascend/models/deepseek_v41/model.py:397-441
-   *     wq_a  = ReplicatedLinear             → replicated
-   *     wkv   = ReplicatedLinear             → replicated
-   *     wq_b  = ReplicatedLinear if self.enable_dsa_cp else ColumnParallelLinear
-   *     wo_a  = ColumnParallelLinear         → tp
-   *     wo_b  = RowParallelLinear            → tp
-   *   vllm_ascend/models/deepseek_v41/indexer.py:58/66/75
-   *     wq_b / weights_proj = ReplicatedLinear，wk = nn.Linear → 全部 replicated
-   *   vllm_ascend/models/deepseek_v41/compressor.py:21/24
-   *     wkv / wgate = nn.Linear              → replicated
-   *   vllm_ascend/models/glm5next/attention.py:79/190
-   *     wq_b / kv_a_proj_with_mqa = ReplicatedLinear → replicated
-   *
-   * 已核对真实 checkpoint（DeepSeek-V4.1-Flash-1017，96,085 张量）：
-   *   张量名形如 layers.N.attn.{wq_a,wkv,wq_b,wo_a,wo_b}，无 fused_wqa_wkv
-   *   （fused 只是 NVIDIA 路径的运行时属性名）。
-   *
-   * 未登记 model_type → 不查表，回退到通用的 ÷TP。 */
+   * 源码(V3/V3.2/V4/V4.1/GLM-5):
+   *   deepseek_v2.py:493/517: q_a_proj, kv_a_proj_with_mqa = ReplicatedLinear
+   *   deepseek_v4/model.py & deepseek_v41/model.py: wq_a/wkv=replicated, wq_b=dsa_cp_gated, wo_a/wo_b=tp
+   *   indexer.py / compressor.py: wq_b, weights_proj, wk, k_norm, wkv, wgate = replicated */
   const ATTENTION_SUBMODULE = {
+    deepseek_v2: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+    },
+    deepseek_v3: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+      wq_a: "replicated",
+      wkv: "replicated",
+    },
+    deepseek_v32: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+      wq_a: "replicated",
+      wkv: "replicated",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
+    },
     deepseek_v4: {
       wq_a: "replicated", wkv: "replicated", wq_b: "dsa_cp_gated",
       wo_a: "tp", wo_b: "tp",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
+      "compressor.wkv": "replicated",
+      "compressor.wgate": "replicated",
     },
     deepseek_v41: {
       wq_a: "replicated", wkv: "replicated", wq_b: "dsa_cp_gated",
@@ -341,22 +357,27 @@
       "indexer.wq_b": "replicated",
       "indexer.weights_proj": "replicated",
       "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
       "compressor.wkv": "replicated",
       "compressor.wgate": "replicated",
     },
     glm_moe_dsa: {
+      q_a_proj: "replicated",
       wq_b: "replicated",
       kv_a_proj_with_mqa: "replicated",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
     },
   };
 
-  /** 张量名 → attention 子模块键；非 attention 张量返回 null。
-   *  'layers.14.attn.indexer.wq_b.weight' → 'indexer.wq_b'
-   *  'layers.0.attn.wq_a.weight'          → 'wq_a' */
+  /** 张量名 → attention 子模块键；支持 HF `.self_attn.` 与量化仓库 `.attn.`。 */
   function attentionSubmodule(name) {
     const n = String(name).toLowerCase();
-    if (!/(^|\.)attn\./.test(n)) return null;
-    const parts = n.split(".attn.").pop().split(".");
+    const m = n.match(/(?:^|\.)(?:self_attn|attn)\.(.+)$/);
+    if (!m) return null;
+    const parts = m[1].split(".");
     if ((parts[0] === "indexer" || parts[0] === "compressor") && parts.length > 1) {
       return parts[0] + "." + parts[1];
     }
@@ -366,30 +387,38 @@
   /** 分片「语义类别」——决定标签文字，与除数分开：
    *    "replicated" — 复制到每个 rank，与 TP/EP 无关 → 标签「全量」
    *    "tp"         — 按 TP 切分（TP=1 时数值不变，但语义仍是 ÷TP1）
-   *    "ep"         — 按 EP 切分
-   *  标签不能由除数反推：TP=1 时 divisor === 1 与「复制」同值，但语义不同。 */
+   *    "ep"         — 按 EP 切分 */
   function shardKindFor(category, mod, isMoe, tp, ep, ctx) {
-    if (category === "MTP") return mod === "routed_expert" ? "ep" : "tp";
+    const c = ctx || {};
+    const tName = String(c.tensorName || "");
+    // DSpark / MTP 中的 ReplicatedLinear / Embedding / confidence head / norm 固定全量复制
+    if (/(^|\.)(markov_w[12]|confidence_head|e_proj|h_proj|eh_proj|enorm|hnorm)(\.|$)/i.test(tName)) {
+      return "replicated";
+    }
     switch (mod) {
       case "routed_expert": return "ep";
       case "attention": {
-        const c = ctx || {};
-        const table = Object.prototype.hasOwnProperty.call(ATTENTION_SUBMODULE, c.modelType || "")
-          ? ATTENTION_SUBMODULE[c.modelType] : null;
-        const sub = attentionSubmodule(c.tensorName || "");
+        const mt = String(c.modelType || "").toLowerCase();
+        const table = Object.prototype.hasOwnProperty.call(ATTENTION_SUBMODULE, mt)
+          ? ATTENTION_SUBMODULE[mt] : null;
+        const sub = attentionSubmodule(tName);
         const cls = (table && sub && Object.prototype.hasOwnProperty.call(table, sub))
           ? table[sub] : "tp";
         if (cls === "replicated") return "replicated";
         if (cls === "dsa_cp_gated") return c.dsaCp ? "replicated" : "tp";
         return "tp";
       }
+      case "shared_expert":
+        return c.useSequenceParallelMoe ? "replicated" : "tp";
       case "embedding":
       case "lm_head":
-      case "shared_expert":
       case "dense_mlp":
       case "vision":
         return "tp";
+      case "engram_npu":
       case "engram":
+      case "router":
+      case "norm":
       default:
         return "replicated";
     }
@@ -453,9 +482,10 @@
     const isMoe = Boolean(opts.isMoe);
     const mainLayers = Math.trunc(opts.mainLayers || 0);
     const enableMtp = Boolean(opts.enableMtp);
-    // attention 分片规则需要的上下文：模型族 + DSA CP 开关
+    // attention 分片规则需要的上下文：模型族 + DSA CP 开关 + SP MoE
     const modelType = String(opts.modelType || "");
     const dsaCp = Boolean(opts.dsaCp);
+    const useSequenceParallelMoe = Boolean(opts.useSequenceParallelMoe);
     const groups = new Map();
     let totalFull = 0;
     for (const t of tensors) {
@@ -465,7 +495,10 @@
       const mod = classifyTensor(t.name);
       const category = mtp ? "MTP" : mod;
       const shardKind = shardKindFor(category, mod, isMoe, tp, ep,
-        { tensorName: t.name, modelType: modelType, dsaCp: dsaCp });
+        {
+          tensorName: t.name, modelType: modelType, dsaCp: dsaCp,
+          useSequenceParallelMoe: useSequenceParallelMoe,
+        });
       const divisor = divisorForKind(shardKind, tp, ep);
       const display = shortName(t.name.replace(/\.\d+(?=\.|$)/g, ".*")).replace(PARAM_SUFFIX, "");
       const key = [category, display, divisor].join("|");

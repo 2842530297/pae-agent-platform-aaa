@@ -267,5 +267,49 @@ eq(CP.capabilitiesFromTensors([
   T("model.layers.61.markov_w1.weight", "BF16", [256, 4096]),
 ], 61).dspark, true, "markov head → DSpark");
 
+// ---------- self_attn / DSpark / MTP / Engram / SP 分片回归测试 ----------
+console.log("self_attn / DSpark / Engram 分片回归:");
+{
+  const hfTensors = [
+    T("model.layers.0.self_attn.q_a_proj.weight", "BF16", [1536, 7168]),
+    T("model.layers.0.self_attn.kv_a_proj_with_mqa.weight", "BF16", [576, 7168]),
+    T("model.layers.0.self_attn.indexer.wq_b.weight", "BF16", [64, 1536]),
+    T("model.layers.0.self_attn.o_proj.weight", "BF16", [7168, 4096]),
+    T("model.layers.0.mlp.shared_experts.gate_proj.weight", "BF16", [2048, 7168]),
+    T("model.layers.1.engram.embeddings.weight", "I8", [1000000, 128]),
+    T("model.layers.1.engram.wkv.weight", "BF16", [20480, 1280]),
+    T("model.layers.1.engram.q_weight", "BF16", [4, 5120]),
+    T("model.layers.61.markov_w1.weight", "BF16", [129280, 256]),
+    T("model.layers.61.markov_w2.weight", "BF16", [256, 129280]),
+    T("model.layers.61.confidence_head.proj.weight", "F32", [1, 5376]),
+    T("model.layers.61.e_proj.weight", "BF16", [5120, 5120]),
+    T("model.layers.61.h_proj.weight", "BF16", [5120, 5120]),
+  ];
+  const r1 = CP.rowsFromTensors(hfTensors, {
+    tp: 8, ep: 8, isMoe: true, mainLayers: 61, enableMtp: true, modelType: "deepseek_v32", dsaCp: true,
+  }).rows;
+  const byMod = (substr) => r1.find((r) => r.module.includes(substr));
+  eq(byMod("q_a_proj").shard, "全量", "HF .self_attn.q_a_proj 全量复制");
+  eq(byMod("kv_a_proj_with_mqa").shard, "全量", "HF .self_attn.kv_a_proj_with_mqa 全量复制");
+  eq(byMod("indexer.wq_b").shard, "全量", "HF .self_attn.indexer.wq_b 全量复制");
+  eq(byMod("o_proj").shard, "÷TP8", "HF .self_attn.o_proj 按 TP8 切分");
+  eq(byMod("shared_experts.gate_proj").shard, "÷TP8", "shared_expert 默认按 TP8 切分");
+  eq(byMod("engram.embeddings").host, true, "engram.embeddings 放 host (per_bytes=0)");
+  eq(byMod("engram.embeddings").per_bytes, 0, "engram.embeddings 不占显存");
+  eq(byMod("engram.wkv").host, undefined, "engram.wkv 留在 NPU 显存");
+  eq(byMod("engram.wkv").shard, "全量", "engram.wkv 全量复制");
+  eq(byMod("engram.q_weight").shard, "全量", "engram.q_weight 全量复制");
+  eq(byMod("markov_w1").shard, "全量", "DSpark markov_w1 全量复制");
+  eq(byMod("markov_w2").shard, "全量", "DSpark markov_w2 全量复制");
+  eq(byMod("confidence_head.proj").shard, "全量", "DSpark confidence_head 全量复制");
+  eq(byMod("MTP·e_proj").shard, "全量", "MTP e_proj ReplicatedLinear 全量复制");
+  eq(byMod("MTP·h_proj").shard, "全量", "MTP h_proj ReplicatedLinear 全量复制");
+
+  const rSp = CP.rowsFromTensors([
+    T("model.layers.0.mlp.shared_experts.gate_proj.weight", "BF16", [2048, 7168]),
+  ], { tp: 8, ep: 8, isMoe: true, mainLayers: 61, modelType: "deepseek_v41", useSequenceParallelMoe: true }).rows;
+  eq(rSp[0].shard, "全量", "use_sequence_parallel_moe=true 时 shared_expert 全量复制");
+}
+
 console.log(`\ncheckpoint: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

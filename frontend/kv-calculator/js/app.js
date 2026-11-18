@@ -754,9 +754,9 @@
     const epVal = numFromForm("ep");
     serving.enable_expert_parallel = true;
     if (epVal === 0) {
-      // EP=0 = 不开专家并行:专家不做 EP 切分(权重分片里 ÷EP 的行变全量)
+      // EP=0 = 不开专家并行:专家按 TP 切分(routed÷TP,发 ep=TP,enable_expert_parallel=false)
       serving.enable_expert_parallel = false;
-      serving.ep = 1;
+      serving.ep = Math.max(1, Math.trunc(serving.tp || 1));
     } else if (epVal !== null && epVal > 0) {
       serving.ep = Math.trunc(epVal);
     }
@@ -786,12 +786,19 @@
     //   激活 = 2×2B×hidden×mnbts + MoE 路由项
     //   非 torch = HCCL buffer + CANN(+PTA/算子);NPU graph memory 单列,不进预算链
     const inner = modelInnerConfig(m);
+    const nExpForm = inner.n_routed_experts || inner.num_experts || inner.num_local_experts || 0;
+    const topkForm = inner.num_experts_per_tok || inner.moe_topk || 0;
+    const isMoeForm = Boolean(nExpForm > 0 || topkForm > 0);
     const graphCountForm = numFromForm("aclgraph_count");
     const memC = KVC.memModel ? KVC.memModel.compute({
       hidden: inner.hidden_size,
-      topk: inner.num_experts_per_tok || inner.moe_topk || 0,
-      nExp: inner.n_routed_experts || inner.num_experts || inner.num_local_experts || 0,
-      dp: serving.dp || 1, tp: serving.tp || 1, ep: serving.ep || (serving.dp || 1) * (serving.tp || 1),
+      topk: topkForm,
+      nExp: nExpForm,
+      dp: serving.dp || 1, tp: serving.tp || 1,
+      ep: isMoeForm ? (serving.ep || (serving.dp || 1) * (serving.tp || 1)) : 1,
+      isMoe: isMoeForm,
+      enableEp: isMoeForm && serving.enable_expert_parallel !== false,
+      deviceType: el("f-device_type").value,
       mnbts: serving.max_num_batched_tokens || 8192,
       maxBS: serving.max_num_seqs || 64,
       graphCount: graphCountForm,
@@ -838,9 +845,11 @@
       defaults: Object.keys(engineDefaults).length ? engineDefaults : null,
       serving: serving,
       enable_prefix_caching: enablePrefix,
-      // DSA c8 不再提供 UI 开关:跟随模型条目的参考部署默认(如 GLM-5.2 li_c8)
-      enable_sparse_sfa_c8: Boolean(base.enable_sparse_sfa_c8),
-      enable_sparse_li_c8: Boolean(base.enable_sparse_li_c8),
+      // DSA c8 不再提供 UI 开关:跟随模型条目的参考部署默认(仅 A2/A3 生效;A5 禁用以免报错)
+      enable_sparse_sfa_c8: D.normalizeDeviceFamily(el("f-device_type").value) !== "A5"
+        && Boolean(base.enable_sparse_sfa_c8),
+      enable_sparse_li_c8: D.normalizeDeviceFamily(el("f-device_type").value) !== "A5"
+        && Boolean(base.enable_sparse_li_c8),
       // config 统一来自 ModelScope 仓库(实读 config.json),取不到用目录拍平 config / 内置
       model_config: (m && m.synthetic)
         ? (state.repoConfig

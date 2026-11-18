@@ -98,8 +98,10 @@
           // DSA indexer:index_head_dim × index_num_key_heads × dtype,只在 full indexer 层
           const idxDim = num(dget(profile, "index_head_dim", null));
           const idxHeads = Math.trunc(num(dget(profile, "index_num_key_heads", null)) || 1);
-          const hasDsa = dget(profile, "index_topk", null) !== null
-            && dget(profile, "index_topk", null) !== undefined;
+          const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
+          const hasDsa = (dget(profile, "index_topk", null) !== null
+            && dget(profile, "index_topk", null) !== undefined)
+            || ((mt === "glm_moe_dsa" || mt === "deepseek_v32") && idxDim > 0);
           let idx = 0, idxLayers = 0;
           if (hasDsa && idxDim) {
             // indexer_types 里 full 的层才独立建 cache;缺省按全 full
@@ -107,7 +109,9 @@
             idxLayers = (Array.isArray(types) && types.length >= nL)
               ? types.slice(0, nL).filter((t) => String(t).toLowerCase() === "full").length
               : nL;
-            idx = idxLayers * idxDim * idxHeads * dtypeB;
+            // DeepseekV32IndexerCache: fp8(1B) pairs with 4B fp32 scale per 128-dim block
+            const scaleB = dtypeB === 1 ? Math.max(1, Math.floor(idxDim / 128)) * 4 : 0;
+            idx = idxLayers * idxHeads * (idxDim * dtypeB + scaleB);
           }
           return {
             bpt: main + idx,

@@ -131,6 +131,15 @@ const SKIP_PATH_RES = [
   /\.num_blocks_per_request$/,
   /\.overhead_blocks$/,
   /\.kv_pool_tokens$/,
+  // 2026-11 引擎结构修正（与旧 Python golden 刻意分叉）:
+  //   1) profile 新保留 HF 元数据 (mamba_ssm_dtype / num_experts_per_tok / model_type)
+  //   2) GLM-DSA / DS-V3.2 kv_bytes_per_token 不再错除 effLayers
+  //   3) Qwen3.5 混合 cache 修复 conv+ssm, K+V 与 pad=attn_page (align=1.0)
+  //   4) 并发扫描计入 BlockPool null_block (N-1) 并对 sweep 封顶 max_num_seqs
+  /\.(mamba_ssm_dtype|num_experts_per_tok|model_type)$/,
+  /^(glm-5|dsv32).*\.(kv_bytes_per_token|effective_bytes_per_token)$/,
+  /\.kv_page_alignment_factor$/,
+  /qwen.*\.(block_size|per_request_blocks_at_max_model_len)$/,
   // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)
   /\.combinations\[\d+\]\.kv_bytes_source$/,
 ];

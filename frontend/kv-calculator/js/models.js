@@ -849,7 +849,7 @@
       "output_len": 1024,
       "serving": {
        "tp": 8,
-       "max_model_len": 16384,
+       "max_model_len": 131072,
        "max_num_seqs": 64,
        "max_num_batched_tokens": 8192,
        "gpu_memory_utilization": 0.97,

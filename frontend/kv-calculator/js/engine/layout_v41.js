@@ -188,13 +188,23 @@
     const asyncDepth = Math.max(1, Math.trunc(
       "asyncDepth" in opts ? opts.asyncDepth : 2));
     const inFlight = asyncDepth * mnbts;
-    // 准入后首段 chunked prefill 的实际分配（12 个 block-128 组 + state 组）
-    const prefillChunk = (12 * cdiv(Math.min(Math.max(1, promptTokens), mnbts + spec), bs))
+    const swaGroups = swaGroupCount(profile);
+    // DSpark drafting additional slots = K - 1 (vllm/config/speculative.py:1865); MTP = 0
+    const specMethod = String(opts.specMethod || "").toLowerCase();
+    const hasDsparkCfg = Boolean(dget(profile, "dspark_markov_rank", null)
+      || (Array.isArray(dget(profile, "dspark_target_layer_ids", null))
+        && dget(profile, "dspark_target_layer_ids", null).length));
+    const isDspark = spec > 0 && (specMethod === "dspark" || (!specMethod && hasDsparkCfg));
+    const draftSlots = isDspark ? Math.max(0, spec - 1) : 0;
+    // 准入后首段 chunked prefill 的实际分配（(1 + swaGroups) 个 block-128 组 + state 组）
+    // input_budget - draft_slots (vllm/v1/core/sched/scheduler.py:1035), 再加 lookahead=spec
+    const firstChunkMain = Math.min(Math.max(1, promptTokens), Math.max(1, mnbts - draftSlots));
+    const prefillChunk = ((1 + swaGroups) * cdiv(Math.min(Math.max(1, maxModelLen || (firstChunkMain + spec)), firstChunkMain + spec), bs))
       + (hasStateGroup ? 1 : 0);
-    // running 请求的终态持有：纯源码式（12 × group_held + 1），无校准系数
+    // running 请求的终态持有：纯源码式（(1 + swaGroups × group_held) + 1），无校准系数
     const outputTokens = Math.max(0, Math.trunc(opts.outputTokens || 0));
     const finalContext = Math.max(1, promptTokens) + outputTokens;
-    const heldInfo = v41RunningHeldTerminal(finalContext, bs, spec, window, swaGroupCount(profile));
+    const heldInfo = v41RunningHeldTerminal(finalContext, bs, spec, window, swaGroups);
     const runningHeld = heldInfo.total_blocks;
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
@@ -204,11 +214,11 @@
     const fullNumTokens = Math.min(Math.max(1, promptTokens),
       Math.max(1, maxModelLen || promptTokens));
     const fullAttnBlocks = cdiv(fullNumTokens, bs);
-    const swaBlocksPerReq = swaCap(fullNumTokens);
-    const admissionRequired = fullAttnBlocks + stateBlocks
-      + swaGroupCount(profile) * swaBlocksPerReq;
+    const swaBlocksPerReq = Math.min(fullAttnBlocks, swaCap(fullNumTokens));
+    const admissionGateBlocks = fullAttnBlocks + stateBlocks + swaGroups * swaBlocksPerReq;
+    const admissionRequired = Math.max(admissionGateBlocks, prefillChunk);
     const admissionAtMax = cdiv(Math.max(1, maxModelLen), bs) + stateBlocks
-      + swaGroupCount(profile) * swaCap(maxModelLen);
+      + swaGroups * Math.min(cdiv(Math.max(1, maxModelLen), bs), swaCap(maxModelLen));
 
     return {
       is_v41: true,
@@ -238,8 +248,9 @@
       state_blocks_per_request: stateBlocks,
       full_attention_blocks_per_request: fullAttnBlocks,
       sliding_window_blocks_per_request: swaBlocksPerReq,
-      sliding_window_groups: swaGroupCount(profile),
+      sliding_window_groups: swaGroups,
       admission_required_blocks: admissionRequired,
+      admission_gate_blocks: admissionGateBlocks,
       admission_at_max_model_len: admissionAtMax,
       admission_length: maxModelLen,
       prompt_tokens: promptTokens,
@@ -247,6 +258,7 @@
       typical_num_blocks_per_request: steady,
       effective_bytes_per_token: pool / Math.max(1, bs),
       in_flight_tokens: inFlight,
+      draft_slots: draftSlots,
       spec_tokens: spec,
       max_num_batched_tokens: mnbts,
       sliding_window: window,
@@ -255,40 +267,39 @@
   }
 
 
-  /** V4.1 最大并发：源码准入判据 + 每请求终态持有。
+  /** V4.1 最大并发：源码准入判据 + 每请求终态持有（含 BlockPool 扣除 1 个 null_block）。
    *
+   *  block_pool.py:193
+   *      null_block = free_block_queue.popleft() → usable = max(0, num_gpu_blocks - 1)
    *  kv_cache_manager.py:522-524
-   *      required_blocks(856) > block_pool.get_num_free_blocks() → 拒绝
-   *  block_pool.py:861
-   *      free = num_gpu_blocks − 已用块
+   *      required_blocks > block_pool.get_num_free_blocks() → 拒绝
    *
-   *  设 N = num_gpu_blocks、R = admission_required_blocks(856)、
-   *     h = running_held_blocks_per_request（12 × group_held + 1，见
-   *     v41RunningHeldTerminal；16k/1k 默认配置下为 160），则
-   *      C = 1 + ⌊(N − R) / h⌋，再按 max_num_seqs 封顶。
-   *
-   *  h 取的是终态持有（context = prompt + output）：请求跑满输出后占用的块最多，
-   *  用它做分母保证稳态不超卖。准入时刻的持有更小（16k/1k 时 152），
-   *  所以按终态算出的 C 是保守下界，不是准入瞬间的硬顶。 */
+   *  设 usableN = max(0, N - 1)、R = admission_required_blocks、h = running_held_blocks_per_request，
+   *  C = 1 + ⌊(usableN − R) / h⌋，再按 max_num_seqs 封顶。 */
   function v41MaxConcurrency(numBlocks, layout, mnsPerRank) {
     if (!layout) return 0;
     const N = Math.trunc(numBlocks || 0);
+    const usableN = N > 0 ? N - 1 : 0;
     const req = Math.trunc(layout.admission_required_blocks || 0);
     const held = Math.trunc(layout.running_held_blocks_per_request
       || layout.steady_blocks_per_request || 0);
-    if (N <= req || held <= 0) return 0;
-    const raw = 1 + Math.floor((N - req) / held);
+    if (usableN < req || held <= 0) return 0;
+    const raw = 1 + Math.floor((usableN - req) / held);
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
-  /** 前缀命中率扫描：共享前缀只占一份块(shared)，私有长度重算准入需求与 running 持有。
-   *    conc(p) = 1 + ⌊(N − required(p) − shared(p)) / h(p)⌋，再按 mnsPerRank 封顶
-   *  h(p) 与 v41MaxConcurrency 同源：v41RunningHeldTerminal(privateLen, …, swaGroups).total_blocks */
+  /** 前缀命中率扫描：共享前缀只占一份块(shared)，全序列闸门仍用 prompt 的 full_num_tokens，
+   *  SWA 窗口组不受前缀命中缩短私有长度影响（single_type_kv_cache_manager.py:211-246）。
+   *    usableN = max(0, N - 1)  (扣除 null_block)
+   *    conc(p) = 1 + ⌊(usableN − required(p) − shared(p)) / h(p)⌋，按 mnsPerRank 封顶 */
   function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
     if (!layout) return [];
     const N = Math.trunc(numBlocks || 0);
+    const usableN = N > 0 ? N - 1 : 0;
     const bs = Math.trunc(layout.block_size_resolved || 128);
     const spec = Math.trunc(layout.spec_tokens || 0);
+    const draftSlots = Math.trunc(layout.draft_slots || 0);
+    const mnbts = Math.trunc(layout.max_num_batched_tokens || 4096);
     const inFlight = Math.trunc(layout.in_flight_tokens || 0);
     const window = Math.trunc(layout.sliding_window || 128);
     const mml = Math.trunc(layout.admission_length || 0);
@@ -296,19 +307,23 @@
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
     const swaGroups = Math.trunc(layout.sliding_window_groups || 0);
-    const swaTerm = swaGroups * swaCap(mml);   // SWA 窗口组：与私有长度无关
+    const fullPromptNumTokens = Math.min(Math.max(1, Math.trunc(inputLen || 0)),
+      Math.max(1, mml || Math.trunc(inputLen || 0) || 1));
+    const swaTerm = swaGroups * Math.min(cdiv(fullPromptNumTokens, bs), swaCap(fullPromptNumTokens));
     const rates = (Array.isArray(hitRates) && hitRates.length) ? hitRates : [0];
     const out = [];
     for (const p of rates) {
       const sharedLen = Math.trunc(Math.trunc(inputLen || 0) * Math.max(0, Number(p) || 0));
       const privatePrompt = Math.max(1, Math.trunc(inputLen || 0) - sharedLen);
       const privateLen = privatePrompt + Math.trunc(outputLen || 0);
-      const shared = sharedLen > 0 ? cdiv(sharedLen, bs) : 0;
-      const fullNumTokens = Math.min(privatePrompt, Math.max(1, mml || privatePrompt));
-      const required = cdiv(fullNumTokens, bs) + stateTerm + swaGroups * swaCap(fullNumTokens);
+      const shared = sharedLen > 0 ? Math.floor(sharedLen / bs) : 0;
+      const fullAttnNew = Math.max(0, cdiv(fullPromptNumTokens, bs) - shared);
+      const chunkMain = Math.min(Math.max(1, privatePrompt), Math.max(1, mnbts - draftSlots));
+      const prefillChunk = (1 + swaGroups) * cdiv(chunkMain + spec, bs) + stateTerm;
+      const required = Math.max(fullAttnNew + stateTerm + swaTerm, prefillChunk);
       const steady = cdiv(privateLen + 2 * spec, bs);
       const held = v41RunningHeldTerminal(privateLen, bs, spec, window, swaGroups).total_blocks;
-      const raw = (N > required + shared) ? 1 + Math.floor((N - required - shared) / held) : 0;
+      const raw = (usableN >= required + shared) ? 1 + Math.floor((usableN - required - shared) / held) : 0;
       out.push({
         hit_rate: p,
         shared_prefix_blocks: shared,

@@ -144,14 +144,14 @@ const glmCfg = {
 };
 let kr = KI.compute(glmCfg, { tokens: T, sequences: S, tp: 8, modelName: "GLM-5.2" });
 eq(kr.family, "dsa_mla", "GLM 走 DSA/MLA");
-eq(kr.kvBytes, 5888802816, "GLM KV = 8×131072×78×576÷8");
-eq(kr.indexBytes, 2818572288, "GLM Index = 8×131072×21×128");
-eq(kr.total, 8707375104, "GLM KV + Index 合计");
+eq(kr.kvBytes, S * T * 78 * 576, "GLM KV = 8×131072×78×576 (MLA 不除以 TP)");
+eq(kr.indexBytes, S * T * 21 * (128 + 4), "GLM Index = 8×131072×21×(128+4)");
+eq(kr.total, S * T * (78 * 576 + 21 * 132), "GLM KV + Index 合计");
 // 无 indexer_types 时按全 full(与 layout_glm.py 一致)
 kr = KI.compute({ num_hidden_layers: 61, kv_lora_rank: 512, qk_rope_head_dim: 64,
   index_head_dim: 128 }, { tokens: T, sequences: S, tp: 8, modelName: "DeepSeek-V3.2" });
 eq(kr.family, "dsa_mla", "DSV3.2 走 DSA/MLA");
-eq(kr.indexBytes, 8 * T * 61 * 128, "DSV3.2 index 层数 = 全部层");
+eq(kr.indexBytes, S * T * 61 * (128 + 4), "DSV3.2 index 层数 = 全部层(含 fp8 scale)");
 // 纯 MLA(无 index_head_dim)
 kr = KI.compute({ num_hidden_layers: 61, kv_lora_rank: 512, qk_rope_head_dim: 64 },
   { tokens: T, sequences: S, tp: 8, modelName: "DeepSeek-V3" });
@@ -162,8 +162,43 @@ kr = KI.compute({ num_hidden_layers: 4, head_dim: 512, sliding_window: 128,
   compress_ratios: [0, 4, 128, 2], index_head_dim: 128 },
   { tokens: T, sequences: S, tp: 8, modelName: "DeepSeek-V4-Flash" });
 eq(kr.family, "deepseek_v4_hybrid", "V4 走 compress_ratios");
-eq(kr.kvBytes, S * (4 * 128 + 32768 + 1024 + 65536) * 512 / 8, "V4 KV 元素");
-eq(kr.indexBytes, S * (32768 + 65536) * 128, "V4 index = rate2 + rate4 层");
+eq(kr.kvBytes, S * (4 * 128 + 32768 + 1024 + 65536) * 512, "V4 KV 元素 (MLA 不除以 TP)");
+eq(kr.indexBytes, S * (32768 + 65536) * (128 + 4), "V4 index = rate2 + rate4 层(含 scale)");
+
+// V4.1 kv_source_layer_ids + index_source_layer_ids (含 r=1/r=2)
+kr = KI.compute({
+  num_hidden_layers: 4, head_dim: 512, sliding_window: 128,
+  compress_ratios: [0, 2, 0, 1], kv_source_layer_ids: [1, 3], index_source_layer_ids: [1, 3],
+  index_head_dim: 128,
+}, { tokens: 1024, sequences: 2, tp: 8, modelName: "DeepSeek-V4.1-Flash-1017" });
+eq(kr.kvBytes, 2 * (4 * 128 + 512 + 1024) * 512, "V4.1 仅 kv_source_layer_ids 计压缩 KV 且不除以 TP");
+eq(kr.indexBytes, 2 * (512 + 1024) * (128 + 4), "V4.1 index_source_layer_ids 覆盖 r=2 与 r=1");
+
+// Hybrid block size + GLM-DSA effBpt + layerSplit 回归验证
+load("js/engine/layout.js");
+load("js/engine/layout_glm.js");
+load("js/engine/profile.js");
+{
+  const q27 = {
+    linear_num_value_heads: 48, linear_value_head_dim: 128,
+    linear_key_head_dim: 128, linear_num_key_heads: 16, linear_conv_kernel_dim: 4,
+    head_dim: 256, num_key_value_heads: 4, mamba_ssm_dtype: "float32",
+  };
+  const [hbs, , align] = KVC.layout.resolveHybridBlockSize(q27, 2, defaults, 0, "auto");
+  eq(hbs, 896, "Qwen3.5-27B TP=2 hybrid block_size = 896 (conv+ssm, K+V)");
+  eq(align, 1.0, "hybrid pad alignment = 1.0");
+
+  const glmLay = KVC.layoutGlm.glmDsaLayout({
+    model_type: "glm_moe_dsa", kv_lora_rank: 512, qk_rope_head_dim: 64,
+    index_head_dim: 128, num_hidden_layers: 78, mtp_num_layers: 1,
+  }, defaults, 128, 17408, { maxModelLen: 131072, runtimeSpecTokens: 0, enableSparseLiC8: true });
+  eq(glmLay.effective_bytes_per_token, 78 * ((512 + 64) * 2 + 128 + 2),
+    "GLM-DSA effective_bytes_per_token 不再错除 effLayers");
+
+  const [qnKv, qnLin] = KVC.profile.layerSplit({ model_type: "qwen3_next" }, 48);
+  eq(qnKv, 12, "Qwen3-Next 缺省 full_attention_interval=4 → 12 full 层");
+  eq(qnLin, 36, "Qwen3-Next → 36 linear 层");
+}
 // Qwen3.5 linear + full:只有 full 层计 per-token KV
 kr = KI.compute({ num_hidden_layers: 64, num_key_value_heads: 4, head_dim: 256,
   layer_types: Array.from({ length: 64 }, (_, i) => (i % 4 === 0 ? "full_attention" : "linear_attention")) },

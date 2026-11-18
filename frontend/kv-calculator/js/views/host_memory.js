@@ -91,11 +91,12 @@
     const promptLen = zero ? 0
       : (sw0 && sw0.private_len != null ? Number(sw0.private_len)
         : ((num(kv.input_len) || 0) + (num(kv.output_len) || 0)));
+    const usableNb = zero ? 0 : (nb > 0 ? nb - 1 : 0);
     const byBlocks = zero ? 0 : (steady > 0
       ? (isV41
-        ? byBlocksV41(nb, num(c.admission_required_blocks) || 0, shared,
+        ? byBlocksV41(usableNb, num(c.admission_required_blocks) || 0, shared,
           num(c.running_held_blocks_per_request) || steady)
-        : (isV4 ? 1 + Math.floor(Math.max(0, nb - trans - shared) / steady) : Math.floor(nb / steady)))
+        : (isV4 ? 1 + Math.floor(Math.max(0, usableNb - trans - shared) / steady) : Math.floor(Math.max(0, usableNb - shared) / steady)))
       : 0);
     const fnum = (id, fb) => {
       const node = document.getElementById(id);
@@ -145,9 +146,9 @@
         + ` + ${numTxt(swaGroups)} × SlidingWindow(${numTxt(swaCap)})`,
         `${numTxt(admReq)} 块`));
       rows.push(step("每请求prefill分块block数",
-        `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}))`
+        `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}) - draft_slots)`
         + ` + lookahead(${numTxt(specTok)}),`
-        + ` block_size(${bs})) × 12 + state_blocks_per_request(${numTxt(stateTerm)})`,
+        + ` block_size(${bs})) × ${numTxt(1 + swaGroups)} + state_blocks_per_request(${numTxt(stateTerm)})`,
         `${numTxt(prefillChunk)} 块`));
       rows.push(step("每请求decode占用block数(终态)",
         `cdiv(final_context_tokens(${numTxt(finalCtx)})`
@@ -161,10 +162,10 @@
         + ` ÷ block_size(${bs})⌋ ]`,
         `${numTxt(held)} 块`));
       rows.push(step("KV Cache限制最大并发",
-        `1 + ⌊(num_blocks(${numTxt(nb)}) − admission_required_blocks(${numTxt(admReq)})`
+        `1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − admission_required_blocks(${numTxt(admReq)})`
         + ` − shared_prefix_blocks(${numTxt(shared)}))`
         + ` ÷ running_held_blocks_per_request(${numTxt(held)})⌋`,
-        `${numTxt(byBlocksV41(nb, admReq, shared, held))} 个`));
+        `${numTxt(byBlocksV41(usableNb, admReq, shared, held))} 个`));
     } else if (isV4) {
       const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
       const inFlight = specTok > 0 ? 1 + specTok : 0;
@@ -187,12 +188,11 @@
           + `</td></tr>`);
       }
       rows.push(step("每请求prefill占用block数",
-        `Σ_kv_groups(6) ⌈min(prompt_tokens(${numTxt(inputLen)}),`
-        + ` async_depth(2) × max_num_batched_tokens(${numTxt(mnbts)}))`
-        + ` ÷ group_block_size_g⌉`,
+        `Σ_mla(2) ⌈private_prompt(${numTxt(inputLen)}) ÷ bs_g⌉`
+        + ` + Σ_win(4) ⌈min(prompt(${numTxt(inputLen)}), max_concurrent_batches(${numTxt(num(c.max_concurrent_batches) || 2)}) × mnbts(${numTxt(mnbts)})) ÷ bs_g⌉`,
         `${numTxt(trans)} 块`));
       rows.push(step("KV Cache限制最大并发",
-        `1 + ⌊(num_blocks(${numTxt(nb)}) − transient_blocks_per_request(${numTxt(trans)})`
+        `1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − transient_blocks_per_request(${numTxt(trans)})`
         + ` − shared_prefix_blocks(${numTxt(shared)})) ÷ steady_blocks_per_request(${numTxt(steady)})⌋`,
         `${numTxt(byBlocks)} 个`));
     } else {
@@ -200,7 +200,7 @@
         `⌈context_len_tokens(${numTxt(promptLen)}) ÷ block_size(${bs})⌉`,
         `${numTxt(steady)} 块`));
       rows.push(step("KV Cache限制最大并发",
-        `⌊num_blocks(${numTxt(nb)}) ÷ blocks_per_request(${numTxt(steady)})⌋`,
+        `⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − shared_prefix_blocks(${numTxt(shared)})) ÷ blocks_per_request(${numTxt(steady)})⌋`,
         `${numTxt(byBlocks)} 个`));
     }
     // effective_concurrency / max_num_seqs 是 DP 总量,块数是每卡口径:DP>1 时先 ×DP 再取小
@@ -281,7 +281,12 @@
     const kvSupported = Boolean(KVC.kvIndex
       && (KVC.kvIndex.supports(modelName) || KVC.kvIndex.supports(computeName)));
     const kvDtypeNode = document.getElementById("f-kv_cache_dtype");
-    const kvB = (kvDtypeNode && String(kvDtypeNode.value) === "bf16") ? 2 : 1;
+    const kvDtVal = kvDtypeNode ? String(kvDtypeNode.value).toLowerCase() : "auto";
+    const devFam = KVC.device ? KVC.device.normalizeDeviceFamily(kv.device_type || "") : "";
+    const isV4Family = Boolean(kv.v4_structural || c.v41_layout);
+    const kvB = kvDtVal === "fp8" ? 1
+      : (kvDtVal === "bf16" ? 2
+        : ((isV4Family && devFam === "A5") ? 1 : 2));
     // DSA li_c8 已无 UI 开关,跟随模型参考默认(如 GLM-5.2 = int8 index)
     const modelDefaults = (KVC.app && KVC.app.state && KVC.app.state.currentModel
       && KVC.app.state.currentModel.defaults) || {};
@@ -301,6 +306,8 @@
     // NPU graph 张数与 CANN+PTA+算子预估来自「服务参数」表单。
     const graphCount = zero ? 0 : formNum("f-aclgraph_count", 5);
     const cannGB = zero ? 0 : formNum("f-cann_gb", 1);
+    const epNode = document.getElementById("f-ep");
+    const enableEp = isMoeModel && !(epNode && String(epNode.value).trim() === "0");
     // 上游经验值「5 张 ≈ 0.27 GB」换算成 GiB 展示(0.27 GB = 0.251 GiB)
     const aclBaseGiB = (KVC.memModel && KVC.memModel.ACLGRAPH_BASE_GIB)
       ? KVC.memModel.ACLGRAPH_BASE_GIB : (0.27 * 1e9 / GIB);
@@ -308,9 +315,12 @@
       ? { activation: 0, hccl: 0, hcclDP: 0, hcclTP: 0, hcclEP: 0, hcclMC2: 0,
         aclgraph: 0, cann: 0, os: 0 }
       : (KVC.memModel
-        ? KVC.memModel.compute({ hidden, topk, nExp, dp, tp, ep, mnbts, maxBS, graphCount, cannGB })
+        ? KVC.memModel.compute({
+          hidden, topk, nExp, dp, tp, ep, mnbts, maxBS, graphCount, cannGB,
+          isMoe: isMoeModel, enableEp, deviceType: kv.device_type || "",
+        })
         : { activation: 0, hccl: 0, hcclDP: 0, hcclTP: 0, hcclEP: 0, hcclMC2: 0,
-          aclgraph: 0, cann: 0, os: 4.25 });
+          aclgraph: 0, cann: 0, os: devFam === "A5" && String(kv.device_type || "").toUpperCase() === "950DT" ? 4.25 : 3.5 });
     const activation = mem.activation;
     const hccl = mem.hccl;
     const graph = mem.aclgraph;
@@ -367,26 +377,30 @@
       }
       steps.push({ label: "peak activation", value: activation, color: "var(--pie-act)", steps: st });
     }
-    // ---- HCCL buffer ----
+    // ---- HCCL buffer（直接复用 KVC.memModel 计算分项，避免公式漂移） ----
     {
-      const align = (v, a) => Math.ceil(v / a) * a;
-      const dpBuf = zero ? 0 : Math.max(Math.ceil((dp + 1) * 4 / MB), 50) * 2 * MB;
-      const tpBuf = zero ? 0 : 200 * 2 * MB;
-      const epBuf = zero ? 0 : 200 * 2 * MB;
-      const mc2 = zero ? 0 : 2 * (localExp * maxBS * ep * align(align(2 * hidden, 32) + 64, 512)
-        + topk * maxBS * align(2 * hidden, 512));
+      const dpBuf = zero ? 0 : Math.round(mem.hcclDP * GIB);
+      const tpBuf = zero ? 0 : Math.round(mem.hcclTP * GIB);
+      const epBuf = zero ? 0 : Math.round(mem.hcclEP * GIB);
+      const mc2 = zero ? 0 : Math.round(mem.hcclMC2 * GIB);
       const st = [
         ["① DP buffer",
-          `max(⌈(DP(${dp}) + hccl_dp_rank_offset(1)) × hccl_dp_scale_bytes(4 B) ÷ hccl_dp_unit_bytes(1 MiB)⌉, hccl_dp_min_entries(50))`
-          + ` × hccl_entry_bytes(2 MiB)`, B(dpBuf)],
-        ["② TP buffer", `hccl_tp_buffer(200 MiB) × hccl_buffer_copies(2)`, B(tpBuf)],
-        ["③ EP buffer", `hccl_ep_buffer(200 MiB) × hccl_buffer_copies(2)`, B(epBuf)],
+          dp > 1
+            ? `max(⌈(DP(${dp}) + 1) × 4 B ÷ 1 MiB⌉, 50) × 1 MiB`
+            : `DP(${dp}) ≤ 1 → 无 DP 通信域`, B(dpBuf)],
+        ["② TP buffer",
+          tp > 1 ? `hccl_tp_buffer(200 MiB)` : `TP(${tp}) ≤ 1 → 无 TP 通信域`, B(tpBuf)],
+        ["③ EP buffer",
+          (isMoeModel && enableEp && ep > 1)
+            ? `hccl_ep_buffer(200 MiB)` : `未启用 EP(ep=${ep}) → 0`, B(epBuf)],
       ];
       if (isMoeModel) {
         st.push(["④ MC2 buffer",
-          `mc2_buffer_count(2) × (local_experts(${localExp}) × max_num_seqs(${maxBS}) × EP(${ep})`
-          + ` × align512(align32(activation_dtype_bytes(2 B) × hidden_size(${hidden})) + hccl_pad_bytes(64))`
-          + ` + top_k(${topk}) × max_num_seqs(${maxBS}) × align512(activation_dtype_bytes(2 B) × hidden_size(${hidden})))`,
+          (enableEp && ep > 1)
+            ? `mc2_buffer_count(2) × (local_experts(${localExp}) × max_num_seqs(${maxBS}) × EP(${ep})`
+              + ` × align512(align32(2 B × hidden(${hidden})) + 64)`
+              + ` + top_k(${topk}) × max_num_seqs(${maxBS}) × align512(2 B × hidden(${hidden})))`
+            : `未启用 EP(ep=${ep}) → 0`,
           B(mc2)]);
         st.push(["⑤ 合计", `① + ② + ③ + ④`, B(dpBuf + tpBuf + epBuf + mc2)]);
       } else {

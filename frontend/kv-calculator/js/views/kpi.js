@@ -39,10 +39,7 @@
     tiles.push(tileHtml("KV Cache Size",
       [{ value: F.fmtTokens(c.kv_cache_size), mid: true }]));
 
-    // GLM-DSA 的 kv_bytes_per_token 是"每层平均"口径,展示层换算为全模型口径(×有效层数)
-    let bpt = kv.kv_bytes_per_token;
-    const glmLay = kv.glm_dsa_structural;
-    if (glmLay && glmLay.num_layers) bpt = bpt * (glmLay.num_layers + (glmLay.mtp_layers || 0));
+    const bpt = kv.kv_bytes_per_token;
     tiles.push(tileHtml("Per Token Size", [{ value: F.fmtBytes(bpt) }], {}));
 
     // Max Concurrency:命中率 0%(无前缀共享)的最大并发,且不超过 max_num_seqs

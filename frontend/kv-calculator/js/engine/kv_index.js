@@ -140,36 +140,46 @@
       || num(cfg.num_attention_groups) || 1);
     const localKvHeads = Math.max(1, Math.ceil(kvh / tp));
 
-    // ---- 1. DeepSeek-V4:compress_ratios + sliding_window + c4 indexer ----
+    // ---- 1. DeepSeek-V4 / V4.1:compress_ratios + sliding_window + indexer ----
+    // MLA 与 Indexer KV Cache 在 TP 间复制(vllm-ascend 不按 TP 切分)
     const ratiosAll = Array.isArray(cfg.compress_ratios) ? cfg.compress_ratios.map(Number) : null;
     if (ratiosAll && ratiosAll.length && hd) {
       const ratios = ratiosAll.slice(0, layers);   // 尾部 draft 行不参与层元组
       const window = Math.trunc(num(cfg.sliding_window) || 128);
       const ihd = Math.trunc(num(cfg.index_head_dim) || 128);
       const iheads = Math.trunc(num(cfg.index_num_key_heads) || 1);
+      const kvSources = Array.isArray(cfg.kv_source_layer_ids) && cfg.kv_source_layer_ids.length
+        ? new Set(cfg.kv_source_layer_ids.map((x) => Math.trunc(x)))
+        : null;
+      const idxSources = Array.isArray(cfg.index_source_layer_ids) && cfg.index_source_layer_ids.length
+        ? new Set(cfg.index_source_layer_ids.map((x) => Math.trunc(x)))
+        : null;
       let sliding = 0, compressed = 0;
       const ratioCounts = new Map();   // compress_ratio → 层数
-      for (const r of ratios) {
+      ratios.forEach((r, lid) => {
         sliding += window;
-        if (r > 0) {
+        if (r > 0 && (!kvSources || kvSources.has(lid))) {
           compressed += Math.floor(tokens / r);
           ratioCounts.set(r, (ratioCounts.get(r) || 0) + 1);
         }
-      }
+      });
       const elems = sliding + compressed;
-      const kvBytes = sequences * elems * hd * kvB / tp;
-      // indexer 只挂在压缩层上:V4 是 ratio=4(V4.1 是 ratio=2),
-      // 每层 index 元素数 = ⌊tokens ÷ ratio⌋。行结构按层判断,加载中序列为 0 时也保留。
+      const kvBytes = sequences * elems * hd * kvB;
+      // indexer 只挂在压缩层上:V4 是 ratio=4, V4.1 是 index_source_layer_ids (或 ratio=2/1),
+      // 每层 index 元素数 = ⌊tokens ÷ ratio⌋。
       let idxLayers = 0, idxElems = 0;
       const idxCounts = new Map();     // indexer 层的 ratio → 层数
-      for (const r of ratios) {
-        if (r === 4 || r === 2) {
+      ratios.forEach((r, lid) => {
+        const isIdxLayer = idxSources ? idxSources.has(lid) : (r === 4 || r === 2);
+        if (isIdxLayer && r > 0) {
           idxLayers++;
           idxElems += Math.floor(tokens / r);
           idxCounts.set(r, (idxCounts.get(r) || 0) + 1);
         }
-      }
-      const indexBytes = sequences * idxElems * iheads * ihd * idxB;
+      });
+      const indexScaleB = idxB === 1 ? Math.max(1, Math.floor(ihd / 128)) * 4 : 0;
+      const indexPerElemBytes = iheads * (ihd * idxB + indexScaleB);
+      const indexBytes = sequences * idxElems * indexPerElemBytes;
       const ratioParts = Array.from(ratioCounts.entries()).sort((a, b) => b[0] - a[0])
         .map(([r, c]) => `ratio_${r}_layers(${fmtN(c)}) × ⌊tokens(${fmtN(tokens)}) ÷ compress_ratio(${r})⌋`);
       const idxParts = Array.from(idxCounts.entries()).sort((a, b) => b[0] - a[0])
@@ -185,13 +195,13 @@
           `sliding(${fmtN(sliding)}) + compressed(${fmtN(compressed)})`,
           fmtN(elems)),
         bytesRow("④ KV Cache 字节",
-          `sequences(${sequences}) × KV元素(${fmtN(elems)}) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B) ÷ TP(${tp})`,
+          `sequences(${sequences}) × KV元素(${fmtN(elems)}) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
           kvBytes),
       ];
       if (idxLayers > 0 && idxElems > 0) {
         rows.push(bytesRow("⑤ Index Cache 字节",
           `sequences(${sequences}) × [${idxParts.join(" + ")}]`
-          + ` × index_num_key_heads(${iheads}) × index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)`,
+          + ` × (${iheads} × ${ihd} × ${idxB} B${indexScaleB ? ` + ${indexScaleB} B scale` : ""})`,
           indexBytes));
         rows.push(bytesRow("⑥ 合计", `④ + ⑤`, kvBytes + indexBytes));
       }
@@ -299,14 +309,15 @@
     const kvRank = num(cfg.kv_lora_rank);
     const ropeDim = num(cfg.qk_rope_head_dim);
     if (kvRank && ropeDim) {
+      // vllm-ascend 中 MLA latent 与 Indexer KV Cache 在 TP 间全量复制，不按 TP 切分
       const mainPerTok = kvRank + ropeDim;
-      const kvBytes = sequences * tokens * layers * mainPerTok * kvB / tp;
+      const kvBytes = sequences * tokens * layers * mainPerTok * kvB;
       const rows = [
         textRow("① KV 每层每 token",
           `(kv_lora_rank(${kvRank}) + qk_rope_head_dim(${ropeDim})) × kv_cache_bytes_per_element(${kvB} B)`,
           `${fmtN(mainPerTok * kvB)} B`),
         bytesRow("② KV Cache 字节",
-          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × main_per_token_bytes(${fmtN(mainPerTok * kvB)} B) ÷ TP(${tp})`,
+          `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × main_per_token_bytes(${fmtN(mainPerTok * kvB)} B)`,
           kvBytes),
       ];
       let indexBytes = 0;
@@ -314,11 +325,12 @@
       if (ihd) {
         const plan = indexerFullLayers(cfg, layers);
         const iheads = Math.trunc(num(cfg.index_num_key_heads) || 1);
-        const idxPerTok = ihd * iheads * idxB;
+        const idxScaleB = idxB === 1 ? Math.max(1, Math.floor(ihd / 128)) * 4 : 0;
+        const idxPerTok = iheads * (ihd * idxB + idxScaleB);
         indexBytes = sequences * tokens * plan.count * idxPerTok;
         const shared = layers - plan.count;
         rows.push(textRow("③ Index 每层每 token",
-          `index_head_dim(${ihd}) × index_num_key_heads(${iheads}) × index_cache_bytes_per_element(${idxB} B)`,
+          `index_num_key_heads(${iheads}) × (index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)${idxScaleB ? ` + ${idxScaleB} B scale` : ""})`,
           `${fmtN(idxPerTok)} B`));
         rows.push(bytesRow("④ Index Cache 字节",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_indexer_layers(${plan.count}${plan.source === "all_full" ? ", 配置无 indexer_types → 全 full" : ""})`
@@ -326,7 +338,7 @@
           indexBytes));
         rows.push(bytesRow("⑤ 合计", `② + ④`, kvBytes + indexBytes));
         return build("dsa_mla", kvBytes, indexBytes, rows,
-          "MLA latent 每层只存 (kv_lora_rank + qk_rope_head_dim);DSA indexer 只在 full 层分配独立 index cache。");
+          "MLA latent 每层只存 (kv_lora_rank + qk_rope_head_dim) 且 TP 间复制;DSA indexer 只在 full 层分配独立 index cache。");
       }
       return build("mla", kvBytes, 0, rows);
     }

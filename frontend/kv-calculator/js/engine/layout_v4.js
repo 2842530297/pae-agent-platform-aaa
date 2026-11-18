@@ -218,15 +218,25 @@
     const sumMaxMem = vllmGroups.reduce((acc, [mp, sp]) => acc + mp * sp, 0);
     const nbprVllm = g0Page ? cdiv(sumMaxMem, g0Page) : 0;
 
-    // --- v0.23.0-final steady/transient 并发公式 ---
-    function _swaSteady(Lv, win, blk) { return Lv ? cdiv(Math.min(win - 1, Lv), blk) + 1 : 0; }
-    const g2St = _swaSteady(La, window, swaBlock);
+    // --- 稳态持有口径（按 actual seqLen = input + output 与 spec_tokens 计算，不再错用 max_model_len） ---
+    const runtimeSpec = Math.max(0, Math.trunc(opts.runtimeSpecTokens || 0));
+    const inFlightSteady = runtimeSpec > 0 ? (1 + runtimeSpec) : 0;
+    function _v4SteadyGroup(Lv, win, blk) {
+      if (!Lv) return 0;
+      const alloc = cdiv(Lv + 2 * runtimeSpec, blk);
+      const freed = Math.floor(Math.max(0, Lv - inFlightSteady - win) / blk);
+      return Math.max(0, alloc - freed);
+    }
+    const LSteady = Lt || La;
+    const g0St = nR4 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 4) : 0;
+    const g1St = nR128 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 128) : 0;
+    const g2St = _v4SteadyGroup(LSteady, window, swaBlock);
     const g3St = g2St;
-    const g4St = nR4 ? _swaSteady(La, c4Window, c4Block) : 0;
-    const g5St = nR128 ? _swaSteady(La, c128Window, c128Block) : 0;
-    const steadyPagesPerGroup = [g0Max, g1Max, g2St, g3St, g4St, g5St];
+    const g4St = nR4 ? _v4SteadyGroup(LSteady, c4Window, c4Block) : 0;
+    const g5St = nR128 ? _v4SteadyGroup(LSteady, c128Window, c128Block) : 0;
+    const steadyPagesPerGroup = [g0St, g1St, g2St, g3St, g4St, g5St];
     const maxPagesPerGroup = [g0Max, g1Max, g2Max, g3Max, g4Max, g5Max];
-    const transientPagesPerGroup = maxPagesPerGroup.map((mx, i) => mx - steadyPagesPerGroup[i]);
+    const transientPagesPerGroup = maxPagesPerGroup.map((mx, i) => Math.max(0, mx - steadyPagesPerGroup[i]));
     const steadyBlocksPerRequest = steadyPagesPerGroup.reduce((a, b) => a + b, 0);
     const transientBlocksPerPool = transientPagesPerGroup.reduce((a, b) => a + b, 0);
     const sumStride = Math.max(g0Page, g1Page, g2Page, g3Page, g4Page, g5Page);

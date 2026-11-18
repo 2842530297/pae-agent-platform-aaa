@@ -119,6 +119,10 @@
     const interval = dget(inner, "full_attention_interval", null);
     let iv = 0;
     if (interval) { iv = Math.trunc(interval); }
+    else {
+      const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
+      if (mt === "qwen3_next" || mt.startsWith("qwen3_5")) iv = 4;
+    }
     if (iv > 0) {
       const numKv = Math.ceil(totalLayers / iv);
       return [numKv, Math.max(0, totalLayers - numKv), "full_attention_interval"];
@@ -558,6 +562,11 @@
         ? { kv_cache_dtype: dget(inner, "kv_cache_dtype", null) } : {}),
       ...(dget(inner, "indexer_dtype", null) !== null
         ? { indexer_dtype: dget(inner, "indexer_dtype", null) } : {}),
+      ...(dget(inner, "mamba_ssm_dtype", null) !== null
+        ? { mamba_ssm_dtype: String(dget(inner, "mamba_ssm_dtype", null)) } : {}),
+      ...(dget(inner, "num_experts_per_tok", null) !== null || dget(inner, "moe_topk", null) !== null
+        ? { num_experts_per_tok: _intOrNull(dget(inner, "num_experts_per_tok", null) || dget(inner, "moe_topk", null)) } : {}),
+      ...(_modelType ? { model_type: _modelType } : {}),
       kv_lora_rank: _intOrNull(dget(inner, "kv_lora_rank", null)),
       qk_nope_head_dim: _intOrNull(dget(inner, "qk_nope_head_dim", null)),
       v_head_dim: _intOrNull(dget(inner, "v_head_dim", null)),

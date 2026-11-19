@@ -72,217 +72,6 @@
    *  attention 与 experts 可分别取不同量化。缺 dims 或未知量化 → null(走 marketed)。
    *  PP stage:调用方传切片视图(compress_ratios 已切、非末级 mtp=0);
    *  emb 首级、lm_head 末级由 stageFirst/stageLast 摆位。 */
-  function v4WeightPerRankStructural(profile, tp, ep, quantization, stageFirst, stageLast, opts) {
-    if (quantization === undefined) quantization = "";
-    if (stageFirst === undefined) stageFirst = true;
-    if (stageLast === undefined) stageLast = true;
-    if (opts === undefined) opts = {};
-    // experts 不设置 = 与 quantization 相同(不读 config 的 expert_dtype)。
-    const expertDtype = opts.expertDtype || quantization;
-    const spec = v4QuantModuleSpec(quantization, expertDtype);
-    if (!spec) return null;
-    const iv = (k, fb) => Math.trunc(dget(profile, k, null) || fb || 0);
-    const H = iv("hidden_size");
-    const V = iv("vocab_size");
-    const QL = iv("q_lora_rank");
-    const heads = iv("num_attention_heads");
-    const headDim = iv("head_dim");
-    const E = iv("n_routed_experts");
-    const NS = iv("n_shared_experts");
-    const MI = iv("moe_intermediate_size");
-    const ihd = iv("index_head_dim", 128);
-    const inh = iv("index_n_heads", 64);
-    const ratiosAll = (dget(profile, "compress_ratios", null) || []).slice();
-    if (!(H && V && QL && heads && headDim && E && MI && ratiosAll.length)) return null;
-    const nLayersCfg = Math.trunc(dget(profile, "num_hidden_layers", null) || ratiosAll.length);
-    const ratios = ratiosAll.slice(0, nLayersCfg);
-    const nR4 = ratios.filter((r) => r === 4).length;
-    const nR128 = ratios.filter((r) => r === 128).length;
-    const N = ratios.length;
-    if (N === 0) return null;
-
-    function bf16(o, i) { return o * i * 2; }
-    function f32(o, i) { return o * i * 4; }
-    // 量化模块字节:
-    //   w8a8 = I8 + F32 scale + F32 offset;fp8 = 1 B(块 scale 可忽略);
-    //   w4a8 = 4 bit + 每输出 8 B scale/offset;fp4 = 0.5 B + 1/32 B E8M0 块 scale = 0.53125。
-    function mod(o, i, kind) {
-      if (kind === "w8a8") return o * i + 2 * o * 4;
-      if (kind === "fp8") return o * i;
-      if (kind === "w4a8") return o * i * 0.5 + 2 * o * 4;
-      if (kind === "fp4") return o * i * 0.537;   // 4 bit + 1/32 E8M0 scale + 打包 padding
-      if (kind === "bf16") return o * i * 2;
-      return o * i;
-    }
-    const attnQ = spec.attn;
-    const expertQ = spec.expert;
-
-    // DSA CP(vLLM additional-config enable_dsa_cp,DSV4 默认开):
-    //   开 → wq_b 走 ReplicatedLinear,TP 复制(全量);
-    //   关 → wq_b 走 ColumnParallelLinear,按 TP 切分。
-    // wq_a / wkv 恒复制(num_key_value_heads=1,无法按头切)。
-    const dsaCp = opts.dsaCp === undefined ? true : Boolean(opts.dsaCp);
-    const wqaB = mod(QL, H, attnQ);
-    const wkvB = mod(512, H, attnQ);
-    const wqbB = mod(heads * headDim, QL, attnQ);
-    const attnC = wqaB + wkvB + wqbB;                       // 每层 attention 全量字节
-    const wqbDiv = dsaCp ? 1 : tp;
-    const attnPerRankLayer = wqaB + wkvB + wqbB / wqbDiv;   // 每层 attention 每卡字节
-    const wo = bf16(2 * H, H) + bf16(H, 2 * H);
-    const gate = bf16(E, H) + E * 4;
-    const shared = NS ? (mod(MI, H, expertQ) + mod(H, MI, expertQ) + mod(MI, H, expertQ)) : 0;
-    const experts = E * (mod(MI, H, expertQ) + mod(H, MI, expertQ) + mod(MI, H, expertQ));
-    const comp4 = f32(Math.floor(H / 4), H) * 2 + 4 * Math.floor(H / 4) * 4;
-    const comp128 = f32(Math.floor(H / 8), H) * 2 + Math.floor(H / 32) * Math.floor(H / 8) * 4;
-    const idx = (mod(inh * ihd, QL, attnQ) + bf16(Math.floor(H / 64), H)
-      + f32(Math.floor(H / 16), H) * 2 + 4 * Math.floor(H / 16) * 4);
-    const wqbAll = N * wqbB;
-    // 复制桶(不含 wq_b,便于 breakdown 与表格区分 DSA CP 开关)
-    const replNoWqb = N * (wqaB + wkvB + gate) + nR4 * (comp4 + idx) + nR128 * comp128;
-    const repl = replNoWqb + wqbAll;                        // 全量口径(表格/审计用)
-    const routed = N * experts;
-    const sharedB = N * shared;
-    const woB = N * wo;
-    const emb = stageFirst ? bf16(V, H) : 0;
-    const lmHead = stageLast ? f32(V, H) : 0;
-    const mainPerRank = (replNoWqb + wqbAll / wqbDiv
-      + routed / ep + sharedB + woB / tp + (emb + lmHead) / tp);
-
-    let mtpPerRank = 0.0;
-    let mtpFull = 0.0;
-    // checkpoint 的 compress_ratios 比 num_hidden_layers 多出的条目就是 draft/MTP 层:
-    // 普通 MTP 多 1 条;DeepSeek-V4-Flash-0731 的 DSpark 多 3 条(dspark_target_layer_ids 长度)。
-    // PP 分 stage 的切片会丢掉尾部条目,以 pp.stageViews 的 _pp_draft_layers 为准。
-    const _ppDraftW = dget(profile, "_pp_draft_layers", null);
-    const draftLayersCfg = (_ppDraftW !== null && _ppDraftW !== undefined)
-      ? Math.trunc(_ppDraftW)
-      : ((nLayersCfg > 0 && ratiosAll.length > nLayersCfg) ? ratiosAll.length - nLayersCfg : 0);
-    const specOn = Math.trunc(dget(profile, "runtime_spec_tokens", null) || 0) > 0;
-    if (stageLast && specOn) {
-      const mtpLayerTerm = attnPerRankLayer + gate + experts / ep + shared + wo / tp
-        + 2 * bf16(H, H)            // e_proj + h_proj
-        + 2 * bf16(V, H) / tp;      // draft emb + head (BF16, /TP)
-      if (draftLayersCfg > 1) {
-        // ---- DSpark(0731):checkpoint 里还有 1 个 MTP 层 + 3 个 mtp.N draft 层。
-        // draft 复用 target 层(dspark_target_layer_ids [40,41,42])的 MoE,新增的是:
-        //   · draftLayersCfg 层 attention(TP 复制)
-        //   · main_proj:[target_layers×H] → H,ReplicatedLinear(量化)
-        //   · markov head:markov_w1(embedding,BF16)+ markov_w2(量化 LM head),两者
-        //     **都不切 TP**(qwen3_dspark.py:48 注释 "Both weights are replicated")
-        //   · 独立的 embed_tokens(BF16)/ lm_head(F32),按 TP 切
-        const markovRank = 256;          // 0731 config dspark_markov_rank
-        const targetLayerIds = 3;        // 0731 config dspark_target_layer_ids [40,41,42]
-        const dsparkExtra = draftLayersCfg * attnPerRankLayer        // draft 层 attention
-          + mod(H, targetLayerIds * H, attnQ)                        // main_proj(复制、量化)
-          + bf16(V, markovRank) + mod(V, markovRank, attnQ)          // markov_w1 + w2(复制)
-          + (bf16(V, H) + f32(V, H)) / tp;                           // 独立 embed + lm_head
-        mtpPerRank = mtpLayerTerm + dsparkExtra;
-        mtpFull = (attnC + gate + experts + shared + wo + 2 * bf16(H, H) + 2 * bf16(V, H))
-          + draftLayersCfg * attnC + mod(H, targetLayerIds * H, attnQ)
-          + bf16(V, markovRank) + mod(V, markovRank, attnQ) + bf16(V, H) + f32(V, H);
-      } else if (dget(profile, "mtp_num_layers", null)) {
-        // ---- 普通 MTP(1 层):整层权重都算在 draft 上
-        mtpPerRank = mtpLayerTerm;
-        mtpFull = (attnC + gate + experts + shared + wo
-          + 2 * bf16(H, H) + 2 * bf16(V, H));
-      }
-    }
-
-    const perRankBytes = mainPerRank + mtpPerRank;
-    const G = Math.pow(2, 30);
-    // 文档风格逐模块表（B）：模块 / 计算式 / 全模型 B / 分片 / 每卡 B。
-    const rows = [];
-    const addRow = (module, formula, fullBytes, shard, perBytes) => rows.push({
-      module, formula,
-      full_bytes: Math.round(fullBytes),
-      shard,
-      per_bytes: Math.round(perBytes === undefined ? fullBytes : perBytes),
-    });
-    const f = (x) => Math.trunc(x).toLocaleString("en-US");
-    addRow(`wq_a（${N} 层）`,
-      `attention_weight_bytes(q_lora_rank(${QL}), hidden_size(${H}), quant=${attnQ}) × num_hidden_layers(${N})`,
-      mod(QL, H, attnQ) * N, "全量");
-    addRow(`wkv（${N} 层）`,
-      `attention_weight_bytes(kv_lora_rank(512), hidden_size(${H}), quant=${attnQ}) × num_hidden_layers(${N})`,
-      mod(512, H, attnQ) * N, "全量");
-    addRow(`wq_b（${N} 层）`,
-      `attention_weight_bytes(num_attention_heads(${heads}) × head_dim(${headDim}), q_lora_rank(${QL}), quant=${attnQ}) × num_hidden_layers(${N})` +
-      (dsaCp ? "" : " · DSA CP 关 → ColumnParallel"),
-      wqbAll, dsaCp ? "全量" : `÷TP(${tp})`, wqbAll / wqbDiv);
-    addRow(`wo_a（${N} 层）`,
-      `bf16_bytes(2 × hidden_size(${H}), hidden_size(${H})) × num_hidden_layers(${N})`,
-      bf16(2 * H, H) * N, `÷TP(${tp})`, bf16(2 * H, H) * N / tp);
-    addRow(`wo_b（${N} 层）`,
-      `bf16_bytes(hidden_size(${H}), 2 × hidden_size(${H})) × num_hidden_layers(${N})`,
-      bf16(H, 2 * H) * N, `÷TP(${tp})`, bf16(H, 2 * H) * N / tp);
-    addRow(`gate.weight（${N} 层）`,
-      `n_routed_experts(${E}) × hidden_size(${H}) × bf16_bytes(2 B/param) × num_hidden_layers(${N})`,
-      bf16(E, H) * N, "全量");
-    addRow(`gate.bias（${N} 层）`,
-      `n_routed_experts(${E}) × fp32_bytes(4 B) × num_hidden_layers(${N})`,
-      E * 4 * N, "全量");
-    addRow(`compressor_c4（${nR4} 层）`,
-      `compressor_c4_bytes(${f(comp4)}) × ratio_4_layers(${nR4})`,
-      comp4 * nR4, "全量");
-    addRow(`compressor_c128（${nR128} 层）`,
-      `compressor_c128_bytes(${f(comp128)}) × ratio_128_layers(${nR128})`,
-      comp128 * nR128, "全量");
-    addRow(`indexer（${nR4} 层）`,
-      `indexer_bytes(${f(idx)}) × ratio_4_layers(${nR4})`,
-      idx * nR4, "全量");
-    addRow(`shared_experts.w1（${N} 层）`,
-      `shared_w1_bytes(${f(mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      mod(MI, H, expertQ) * N, "全量");
-    addRow(`shared_experts.w2（${N} 层）`,
-      `shared_w2_bytes(${f(mod(H, MI, expertQ))}) × num_hidden_layers(${N})`,
-      mod(H, MI, expertQ) * N, "全量");
-    addRow(`shared_experts.w3（${N} 层）`,
-      `shared_w3_bytes(${f(mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      mod(MI, H, expertQ) * N, "全量");
-    addRow(`routed_experts.w1（${N} 层）`,
-      `routed_w1_bytes(${f(E * mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(MI, H, expertQ) * N, `÷EP(${ep})`, E * mod(MI, H, expertQ) * N / ep);
-    addRow(`routed_experts.w2（${N} 层）`,
-      `routed_w2_bytes(${f(E * mod(H, MI, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(H, MI, expertQ) * N, `÷EP(${ep})`, E * mod(H, MI, expertQ) * N / ep);
-    addRow(`routed_experts.w3（${N} 层）`,
-      `routed_w3_bytes(${f(E * mod(MI, H, expertQ))}) × num_hidden_layers(${N})`,
-      E * mod(MI, H, expertQ) * N, `÷EP(${ep})`, E * mod(MI, H, expertQ) * N / ep);
-    addRow("embed",
-      `vocab_size(${V}) × hidden_size(${H}) × bf16_bytes(2 B/param)`,
-      emb, `÷TP(${tp})`, emb / tp);
-    addRow("lm_head",
-      `vocab_size(${V}) × hidden_size(${H}) × fp32_bytes(4 B/param)`,
-      lmHead, `÷TP(${tp})`, lmHead / tp);
-    if (mtpFull > 0) {
-      addRow("MTP / DSpark",
-        `mtp_full_bytes(${f(mtpFull)})`,
-        mtpFull, "混合（EP/TP/复制）", mtpPerRank);
-    }
-    const totalFullRows = rows.reduce((a, r) => a + r.full_bytes, 0);
-    const totalPerRows = rows.reduce((a, r) => a + r.per_bytes, 0);
-
-    return [perRankBytes / G, {
-      // replicated 桶:DSA CP 开时含 wq_b(全模型复制);关时 wq_b 进 attn_tp
-      replicated: (replNoWqb + (dsaCp ? wqbAll : 0)) / G,
-      attn_tp: dsaCp ? 0 : wqbAll / tp / G,
-      routed_ep: routed / ep / G,
-      shared_replicated: sharedB / G,
-      wo_tp: woB / tp / G,
-      embed_lmhead_tp: (emb + lmHead) / tp / G,
-      mtp: mtpPerRank / G,
-      replicated_full: repl / G,
-      attn_tp_full: dsaCp ? 0 : wqbAll / G,
-      routed_full: routed / G,
-      shared_full: sharedB / G,
-      wo_full: woB / G,
-      embed_lmhead_full: (emb + lmHead) / G,
-      mtp_full: mtpFull / G,
-      total_full: (repl + routed + sharedB + woB + emb + lmHead + mtpFull) / G,
-      dsa_cp: dsaCp,
-      rule: "ckpt-analytic: repl + wq_b(DSA CP 开复制/关÷TP) + routed/EP + shared(repl) + wo/TP + emb,head/TP (+MTP)",
-    }, { rows, total_full_bytes: totalFullRows, total_per_bytes: totalPerRows }];
-  }
 
   /** vllm/v1/core/kv_cache_utils.py:1588 _approximate_gcd 对译。 */
   function approximateGcd(values, lowerBound) {
@@ -429,15 +218,25 @@
     const sumMaxMem = vllmGroups.reduce((acc, [mp, sp]) => acc + mp * sp, 0);
     const nbprVllm = g0Page ? cdiv(sumMaxMem, g0Page) : 0;
 
-    // --- v0.23.0-final steady/transient 并发公式 ---
-    function _swaSteady(Lv, win, blk) { return Lv ? cdiv(Math.min(win - 1, Lv), blk) + 1 : 0; }
-    const g2St = _swaSteady(La, window, swaBlock);
+    // --- 稳态持有口径（按 actual seqLen = input + output 与 spec_tokens 计算，不再错用 max_model_len） ---
+    const runtimeSpec = Math.max(0, Math.trunc(opts.runtimeSpecTokens || 0));
+    const inFlightSteady = runtimeSpec > 0 ? (1 + runtimeSpec) : 0;
+    function _v4SteadyGroup(Lv, win, blk) {
+      if (!Lv) return 0;
+      const alloc = cdiv(Lv + 2 * runtimeSpec, blk);
+      const freed = Math.floor(Math.max(0, Lv - inFlightSteady - win) / blk);
+      return Math.max(0, alloc - freed);
+    }
+    const LSteady = Lt || La;
+    const g0St = nR4 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 4) : 0;
+    const g1St = nR128 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 128) : 0;
+    const g2St = _v4SteadyGroup(LSteady, window, swaBlock);
     const g3St = g2St;
-    const g4St = nR4 ? _swaSteady(La, c4Window, c4Block) : 0;
-    const g5St = nR128 ? _swaSteady(La, c128Window, c128Block) : 0;
-    const steadyPagesPerGroup = [g0Max, g1Max, g2St, g3St, g4St, g5St];
+    const g4St = nR4 ? _v4SteadyGroup(LSteady, c4Window, c4Block) : 0;
+    const g5St = nR128 ? _v4SteadyGroup(LSteady, c128Window, c128Block) : 0;
+    const steadyPagesPerGroup = [g0St, g1St, g2St, g3St, g4St, g5St];
     const maxPagesPerGroup = [g0Max, g1Max, g2Max, g3Max, g4Max, g5Max];
-    const transientPagesPerGroup = maxPagesPerGroup.map((mx, i) => mx - steadyPagesPerGroup[i]);
+    const transientPagesPerGroup = maxPagesPerGroup.map((mx, i) => Math.max(0, mx - steadyPagesPerGroup[i]));
     const steadyBlocksPerRequest = steadyPagesPerGroup.reduce((a, b) => a + b, 0);
     const transientBlocksPerPool = transientPagesPerGroup.reduce((a, b) => a + b, 0);
     const sumStride = Math.max(g0Page, g1Page, g2Page, g3Page, g4Page, g5Page);
@@ -496,6 +295,6 @@
   KVC.layoutV4 = {
     DSV4_BLOCK_SIZES, DSV4_BLOCK_SIZES_A5, DSV4_BLOCK_SIZES_A5_BF16,
     dsv4BlockSizes, v4QuantModuleSpec,
-    v4WeightPerRankStructural, approximateGcd, v4kvLayout,
+    approximateGcd, v4kvLayout,
   };
 })(globalThis);

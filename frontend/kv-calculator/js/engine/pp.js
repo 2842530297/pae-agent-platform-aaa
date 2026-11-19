@@ -75,7 +75,11 @@
         view.num_linear_groups = ng;
         view.kv_padding_waste = KVC.util.roundN(waste, 4);
       }
-      view._pp_stage = { index: idx, start, end, first, last };
+      view._pp_stage = {
+        index: idx, start, end, first, last,
+        has_emb: first, has_lm_head: last,
+        mtp_layers: last ? Math.trunc(dget(profile, "mtp_num_layers", null) || 0) : 0,
+      };
       views.push(view);
       start = end;
     }

@@ -98,8 +98,9 @@ const shared = row(noMtp, "mlp.shared_experts.gate_proj");
 eq(shared.shard, "÷TP8", "共享专家 ÷TP");
 
 eq(row(noMtp, "mlp.gate").shard, "全量", "router gate 全量");
-eq(row(noMtp, "embed_tokens").shard, "全量", "MoE 的 embedding 全量");
-eq(row(noMtp, "lm_head").shard, "全量", "MoE 的 lm_head 全量");
+// embedding/lm_head 恒按词表维 ÷TP（VocabParallelEmbedding 语义），与是否 MoE 无关
+eq(row(noMtp, "embed_tokens").shard, "÷TP8", "MoE 的 embedding ÷TP（VPP 按词表切分）");
+eq(row(noMtp, "lm_head").shard, "÷TP8", "MoE 的 lm_head ÷TP（ParallelLMHead 同上）");
 eq(row(noMtp, "input_layernorm").shard, "全量", "norm 全量");
 
 eq(row(noMtp, "MTP·eh_proj"), null, "spec=0 时剔除 MTP");
@@ -129,6 +130,78 @@ const dense = CP.rowsFromTensors([
 ], { tp: 4, ep: 4, isMoe: false, mainLayers: 32, enableMtp: false });
 eq(row(dense, "embed_tokens").shard, "÷TP4", "稠密模型 embedding ÷TP");
 eq(row(dense, "lm_head").shard, "÷TP4", "稠密模型 lm_head ÷TP");
+
+// TP=1 时仍显示 ÷TP1（语义上是按 TP 切分，只是当前 TP=1），不能与「全量」混淆
+const tp1 = CP.rowsFromTensors([
+  T("embed.weight", "BF16", [32000, 4096]),
+  T("head.weight", "BF16", [32000, 4096]),
+], { tp: 1, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false, modelType: "deepseek_v41" });
+eq(row(tp1, "embed").shard, "÷TP1", "TP=1 的 embedding 标签是 ÷TP1（不是全量）");
+eq(row(tp1, "embed").per_bytes, 32000 * 4096 * 2, "÷TP1 时每卡 = 全量数值");
+
+// ---------- attention 子模块按模型族分片（Bug 2） ----------
+// 源码：vllm_ascend/models/deepseek_v41/model.py:397-441
+//   wq_a/wkv = ReplicatedLinear（复制）；wq_b = ReplicatedLinear if enable_dsa_cp；
+//   wo_a = ColumnParallel、wo_b = RowParallel（÷TP）
+//   indexer.wq_b/weights_proj/wk、compressor.wkv/wgate = 复制
+const v41AttnT = [
+  T("layers.0.attn.wq_a.weight", "BF16", [1280, 5120]),
+  T("layers.0.attn.wkv.weight", "BF16", [512, 5120]),
+  T("layers.0.attn.wq_b.weight", "BF16", [32768, 1280]),
+  T("layers.0.attn.wo_a.weight", "BF16", [8192, 65536]),
+  T("layers.0.attn.wo_b.weight", "BF16", [5120, 8192]),
+  T("layers.0.attn.indexer.wq_b.weight", "F8_E4M3", [4096, 1280]),
+  T("layers.0.attn.indexer.weights_proj.weight", "BF16", [32, 5120]),
+  T("layers.0.attn.indexer.wk.weight", "BF16", [128, 512]),
+  T("layers.0.attn.compressor.wkv.weight", "BF16", [512, 5120]),
+];
+const v41Base = { tp: 8, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false,
+  modelType: "deepseek_v41" };
+const v41Cp = CP.rowsFromTensors(v41AttnT, Object.assign({}, v41Base, { dsaCp: true }));
+eq(row(v41Cp, "attn.wq_a").shard, "全量", "V4.1 wq_a = ReplicatedLinear → 复制");
+eq(row(v41Cp, "attn.wkv").shard, "全量", "V4.1 wkv = ReplicatedLinear → 复制");
+eq(row(v41Cp, "attn.wq_b").shard, "全量", "DSA CP 开 → wq_b 复制");
+eq(row(v41Cp, "attn.wo_a").shard, "÷TP8", "wo_a = ColumnParallel → ÷TP");
+eq(row(v41Cp, "attn.wo_b").shard, "÷TP8", "wo_b = RowParallel → ÷TP");
+eq(row(v41Cp, "attn.indexer.wq_b").shard, "全量", "indexer.wq_b 复制");
+eq(row(v41Cp, "attn.indexer.weights_proj").shard, "全量", "indexer.weights_proj 复制");
+eq(row(v41Cp, "attn.indexer.wk").shard, "全量", "indexer.wk 复制");
+eq(row(v41Cp, "attn.compressor.wkv").shard, "全量", "compressor.wkv 复制");
+// 每卡字节与分片标签一致
+eq(row(v41Cp, "attn.wq_a").per_bytes, 1280 * 5120 * 2, "wq_a 每卡 = 全量（不切）");
+
+const v41NoCp = CP.rowsFromTensors(v41AttnT, Object.assign({}, v41Base, { dsaCp: false }));
+eq(row(v41NoCp, "attn.wq_b").shard, "÷TP8", "DSA CP 关 → wq_b ÷TP");
+eq(row(v41NoCp, "attn.wq_a").shard, "全量", "关 DSA CP 不影响 wq_a");
+
+// V4 与 V4.1 共用同一套 attention 构造
+const v4Attn = CP.rowsFromTensors([
+  T("layers.0.attn.wq_a.weight", "BF16", [1024, 4096]),
+  T("layers.0.attn.wq_b.weight", "BF16", [32768, 1024]),
+], { tp: 4, ep: 8, isMoe: true, mainLayers: 43, enableMtp: false,
+  modelType: "deepseek_v4", dsaCp: true });
+eq(row(v4Attn, "attn.wq_a").shard, "全量", "V4 wq_a 复制");
+eq(row(v4Attn, "attn.wq_b").shard, "全量", "V4 DSA CP 开 → wq_b 复制");
+
+// GLM：wq_b / kv_a_proj_with_mqa 是 ReplicatedLinear
+const glmAttn = CP.rowsFromTensors([
+  T("layers.0.attn.wq_b.weight", "BF16", [4096, 4096]),
+  T("layers.0.attn.kv_a_proj_with_mqa.weight", "BF16", [576, 5120]),
+  T("layers.0.attn.q_b_proj.weight", "BF16", [8192, 4096]),
+], { tp: 8, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false, modelType: "glm_moe_dsa" });
+eq(row(glmAttn, "attn.wq_b").shard, "全量", "GLM wq_b 复制");
+eq(row(glmAttn, "attn.kv_a_proj_with_mqa").shard, "全量", "GLM kv_a_proj_with_mqa 复制");
+eq(row(glmAttn, "attn.q_b_proj").shard, "÷TP8", "GLM q_b_proj 未登记 → ÷TP");
+
+// 未登记模型族 → 退回旧行为（全部 ÷TP），保证向后兼容
+const unknownFam = CP.rowsFromTensors([
+  T("layers.0.attn.wq_a.weight", "BF16", [1024, 4096]),
+], { tp: 8, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false, modelType: "qwen3_5" });
+eq(row(unknownFam, "attn.wq_a").shard, "÷TP8", "未登记族 → attention ÷TP（向后兼容）");
+const noModelType = CP.rowsFromTensors([
+  T("layers.0.attn.wq_a.weight", "BF16", [1024, 4096]),
+], { tp: 8, ep: 8, isMoe: true, mainLayers: 40, enableMtp: false });
+eq(row(noModelType, "attn.wq_a").shard, "÷TP8", "缺 modelType → ÷TP");
 
 // 排序:attention 在 routed 之前,MTP 永远在最后
 const order = withMtp.rows.map((r) => r.module);
@@ -193,6 +266,50 @@ eq(CP.capabilitiesFromTensors([
 eq(CP.capabilitiesFromTensors([
   T("model.layers.61.markov_w1.weight", "BF16", [256, 4096]),
 ], 61).dspark, true, "markov head → DSpark");
+
+// ---------- self_attn / DSpark / MTP / Engram / SP 分片回归测试 ----------
+console.log("self_attn / DSpark / Engram 分片回归:");
+{
+  const hfTensors = [
+    T("model.layers.0.self_attn.q_a_proj.weight", "BF16", [1536, 7168]),
+    T("model.layers.0.self_attn.kv_a_proj_with_mqa.weight", "BF16", [576, 7168]),
+    T("model.layers.0.self_attn.indexer.wq_b.weight", "BF16", [64, 1536]),
+    T("model.layers.0.self_attn.o_proj.weight", "BF16", [7168, 4096]),
+    T("model.layers.0.mlp.shared_experts.gate_proj.weight", "BF16", [2048, 7168]),
+    T("model.layers.1.engram.embeddings.weight", "I8", [1000000, 128]),
+    T("model.layers.1.engram.wkv.weight", "BF16", [20480, 1280]),
+    T("model.layers.1.engram.q_weight", "BF16", [4, 5120]),
+    T("model.layers.61.markov_w1.weight", "BF16", [129280, 256]),
+    T("model.layers.61.markov_w2.weight", "BF16", [256, 129280]),
+    T("model.layers.61.confidence_head.proj.weight", "F32", [1, 5376]),
+    T("model.layers.61.e_proj.weight", "BF16", [5120, 5120]),
+    T("model.layers.61.h_proj.weight", "BF16", [5120, 5120]),
+  ];
+  const r1 = CP.rowsFromTensors(hfTensors, {
+    tp: 8, ep: 8, isMoe: true, mainLayers: 61, enableMtp: true, modelType: "deepseek_v32", dsaCp: true,
+  }).rows;
+  const byMod = (substr) => r1.find((r) => r.module.includes(substr));
+  eq(byMod("q_a_proj").shard, "全量", "HF .self_attn.q_a_proj 全量复制");
+  eq(byMod("kv_a_proj_with_mqa").shard, "全量", "HF .self_attn.kv_a_proj_with_mqa 全量复制");
+  eq(byMod("indexer.wq_b").shard, "全量", "HF .self_attn.indexer.wq_b 全量复制");
+  eq(byMod("o_proj").shard, "÷TP8", "HF .self_attn.o_proj 按 TP8 切分");
+  eq(byMod("shared_experts.gate_proj").shard, "÷TP8", "shared_expert 默认按 TP8 切分");
+  eq(byMod("engram.embeddings").host, true, "engram.embeddings 放 host (per_bytes=0)");
+  eq(byMod("engram.embeddings").per_bytes, 0, "engram.embeddings 不占显存");
+  eq(byMod("engram.wkv").host, undefined, "engram.wkv 留在 NPU 显存");
+  eq(byMod("engram.wkv").shard, "全量", "engram.wkv 全量复制");
+  eq(byMod("engram.q_weight").shard, "全量", "engram.q_weight 全量复制");
+  eq(byMod("markov_w1").shard, "全量", "DSpark markov_w1 全量复制");
+  eq(byMod("markov_w2").shard, "全量", "DSpark markov_w2 全量复制");
+  eq(byMod("confidence_head.proj").shard, "全量", "DSpark confidence_head 全量复制");
+  eq(byMod("MTP·e_proj").shard, "全量", "MTP e_proj ReplicatedLinear 全量复制");
+  eq(byMod("MTP·h_proj").shard, "全量", "MTP h_proj ReplicatedLinear 全量复制");
+
+  const rSp = CP.rowsFromTensors([
+    T("model.layers.0.mlp.shared_experts.gate_proj.weight", "BF16", [2048, 7168]),
+  ], { tp: 8, ep: 8, isMoe: true, mainLayers: 61, modelType: "deepseek_v41", useSequenceParallelMoe: true }).rows;
+  eq(rSp[0].shard, "全量", "use_sequence_parallel_moe=true 时 shared_expert 全量复制");
+}
 
 console.log(`\ncheckpoint: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

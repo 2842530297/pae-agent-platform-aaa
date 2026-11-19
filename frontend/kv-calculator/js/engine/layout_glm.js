@@ -23,10 +23,13 @@
         + "does not model. Remove the c8 flags or run on A2/A3.");
     }
     const indexTopk = dget(profile, "index_topk", null);
-    if (!indexTopk) return null;
+    const indexHeadDim = Math.trunc(dget(profile, "index_head_dim", null) || 0);
+    const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
+    const isDsaModel = Boolean(indexTopk)
+      || ((mt === "glm_moe_dsa" || mt === "deepseek_v32") && indexHeadDim > 0);
+    if (!isDsaModel) return null;
     const kvLoraRank = Math.trunc(dget(profile, "kv_lora_rank", null) || 0);
     const qkRopeHeadDim = Math.trunc(dget(profile, "qk_rope_head_dim", null) || 0);
-    const indexHeadDim = Math.trunc(dget(profile, "index_head_dim", null) || 0);
     const numLayers = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
     if (!(kvLoraRank && numLayers)) return null;
 
@@ -80,8 +83,7 @@
 
     const sumPageBytes = nFull * fullPage + nShared * sharedPage + mtpLayers * mtpPage;
 
-    const effLayers = numLayers + mtpLayers;
-    const effBpt = effLayers ? sumPageBytes / block / effLayers : 0.0;
+    const effBpt = block ? sumPageBytes / block : 0.0;
 
     const mml = Math.trunc(maxModelLen || seqLen || 0);
     const nbprAdmission = block ? cdiv(mml, block) : 0;

@@ -25,8 +25,9 @@
   --pie-weight: #eb6834;    /* slot2 orange */
   --pie-act: #1baf7a;       /* slot3 aqua */
   --pie-nontorch: #eda100;  /* slot4 yellow */
-  --pie-os: #e87ba4;        /* slot5 magenta */
-  --pie-rest: #e1e0d9;      /* 表面近邻灰 = 空闲 */
+  --pie-os: #e87ba4;        /* slot5 magenta (NPU graph) */
+  --pie-device-os: #8e9099; /* slot6 neutral slate (Device OS 预留) */
+  --pie-rest: #e1e0d9;      /* 表面近邻灰 = 剩余未分配 */
   --shadow: 0 1px 3px rgba(31, 30, 28, 0.08);
 }
 
@@ -54,6 +55,7 @@
   --pie-act: #199e70;
   --pie-nontorch: #c98500;
   --pie-os: #d55181;
+  --pie-device-os: #777985;
   --pie-rest: #33343a;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
@@ -64,7 +66,7 @@
     --accent: #3987e5; --accent-strong: #5c9fec; --accent-soft: #1d3a5f; --danger: #e5695e; --danger-soft: #4a221e;
     --seq-1: #3987e5; --seq-2: #2c6cb8; --seq-3: #23548f; --seq-4: #1b3d66;
     --pie-kv: #3987e5; --pie-weight: #d95926; --pie-act: #199e70; --pie-nontorch: #c98500;
-    --pie-os: #d55181; --pie-rest: #33343a;
+    --pie-os: #d55181; --pie-device-os: #777985; --pie-rest: #33343a;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
 }
 
@@ -475,6 +477,16 @@ body::after { background: var(--pie-weight); bottom: -300px; left: -180px; opaci
 .weight-block > summary::before { content: "▸"; color: var(--text-faint); font-size: 11px; margin-right: 6px; }
 .weight-block[open] > summary::before { content: "▾"; }
 .weight-block-empty { margin: 2px 0; font-size: 12px; color: var(--text-faint); }
+
+/* 权重读取失败:结构推导已删除,读不到 checkpoint 时直接展示原因 */
+.weight-block-error { margin: 4px 0; padding: 10px 12px;
+  border-left: 3px solid var(--status-critical, #c0392b);
+  background: var(--surface-2, #fafafa); border-radius: 4px; }
+.weight-block-error .wb-error-title { font-size: 13px; font-weight: 600;
+  color: var(--status-critical, #c0392b); margin-bottom: 4px; }
+.weight-block-error .wb-error-body { font-size: 12px; line-height: 1.5;
+  color: var(--text); margin-bottom: 6px; word-break: break-word; }
+.weight-block-error .wb-error-hint { font-size: 11.5px; line-height: 1.5; color: var(--text-faint); }
 
 /* KV Cache Memory 预算链:non-torch 展开子行 */
 #kv-memory tr.budget-sub td { color: var(--text-muted); font-size: 12px; }

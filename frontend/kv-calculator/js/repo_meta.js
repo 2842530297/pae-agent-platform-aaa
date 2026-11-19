@@ -15,7 +15,8 @@
     return `https://modelscope.cn/models/${owner}/${repo}/resolve/${ref || REF}/${file}`;
   }
 
-  const configCache = new Map();   // "owner/repo" → Promise<object|null>
+  const configCache = new Map();   // "owner/repo" → 成功拉取的 config object
+  const pendingConfigs = new Map(); // "owner/repo" → Promise<object|null>
 
   async function req(url) {
     const ctl = new AbortController();
@@ -25,28 +26,38 @@
   }
 
   function innerConfig(cfg) {
-    if (!cfg || typeof cfg !== "object") return {};
-    let inner = KVC.profile && KVC.profile.unwrapModelConfig
-      ? KVC.profile.unwrapModelConfig(cfg) : cfg;
-    for (const nest of ["text_config", "llm_config", "language_config"]) {
-      if (inner && typeof inner[nest] === "object" && inner[nest] !== null) { inner = inner[nest]; break; }
+    return (KVC.util && KVC.util.innerConfig) ? KVC.util.innerConfig(cfg) : (cfg || {});
+  }
+
+  /** 兼容把 "owner/repo" 整体写进 repo 字段的目录条目。 */
+  function parseRepoRef(rawOwner, rawRepo) {
+    const r = String(rawRepo || "").trim();
+    const o = String(rawOwner || "").trim();
+    if (r.includes("/")) {
+      const idx = r.indexOf("/");
+      return { owner: r.slice(0, idx), repo: r.slice(idx + 1) };
     }
-    return (inner && typeof inner === "object") ? inner : {};
+    return { owner: o, repo: r };
   }
 
   function fetchConfig(owner, repo) {
     const key = `${owner}/${repo}`;
-    if (configCache.has(key)) return configCache.get(key);
+    if (configCache.has(key)) return Promise.resolve(configCache.get(key));
+    if (pendingConfigs.has(key)) return pendingConfigs.get(key);
     const p = (async () => {
       try {
         const res = await req(resolveUrl(owner, repo, "config.json"));
         if (!res.ok) return null;
-        return await res.json();
+        const cfg = await res.json();
+        if (cfg && typeof cfg === "object") configCache.set(key, cfg);
+        return cfg;
       } catch (e) {
         return null;
+      } finally {
+        pendingConfigs.delete(key);
       }
     })();
-    configCache.set(key, p);
+    pendingConfigs.set(key, p);
     return p;
   }
 
@@ -117,6 +128,7 @@
 
   KVC.repo = {
     resolveUrl: resolveUrl,
+    parseRepoRef: parseRepoRef,
     fetchConfig: fetchConfig,
     describe: describe,
     quantFromConfig: quantFromConfig,

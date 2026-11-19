@@ -7,49 +7,30 @@
   const { cdiv, dget } = KVC.util;
   const GIB = 1024 * 1024 * 1024;
 
-  // 1017 checkpoint 的逐层实测字节（safetensors header）。
-  const V41 = {
-    hidden: 5120,
-    // attention 每层 126,743,040 B 的逐模块拆分(checkpoint safetensors header):
-    //   fused_wqa_wkv=ReplicatedLinear(disable_tp) → wq_a/wkv 复制;
-    //   wq_b 由 DSA CP 决定(见 model.py:407):开=ReplicatedLinear 复制,关=ColumnParallel ÷TP;
-    //   wo_a=ColumnParallel、wo_b=RowParallel → 恒 ÷TP;
-    //   q_norm/kv_norm/attn_sink 复制。
-    attnPerLayer: 126743040,
-    attnWqA: 6560000,
-    attnWkv: 2624000,
-    attnWqB: 41984000,
-    attnWoA: 33587200,
-    attnWoB: 41984000,
-    attnNormSink: 3840,
-    compRatio2: 10486784,
-    compRatio1: 5243904,
-    indexerPerLayer: 5707008,
-    sharedPerLayer: 35424000,
-    gatePerLayer: 3935232,
-    expertsPerLayer: 7219445760,
-    hcPerLayer: 3932376,
-    normsPerLayer: 24320,
-    embed: 1323827200,
-    visionAligner: 970506240,
-    remainder: 931178980,
-    dspark: {
-      attention: 386158404,
-      attnWqA: 6560000 * 3,
-      attnWkv: 2624000 * 3,
-      attnWqB: 41984000 * 3,
-      attnWoA: 33587200 * 3,
-      attnWoB: 41984000 * 3,
-      attnRest: 386158404 - 3 * (6560000 + 2624000 + 41984000 + 33587200 + 41984000),
-      routed: 7219445760,
-      shared: 106272000,
-      mainProj: 78720000,
-      markov: 132382720,
-      other: 87900000,
-    },
-    engram: 203073076240,
-    swaGroups: 11,
-  };
+  /** SWA 组数 —— 由 config 推导，不存常量。
+   *
+   *  vllm_ascend/models/deepseek_v41/cache_config.py:209-220
+   *    swa_columns = [每个 layer tuple 里的非 draft SWA 层]   （共 len(kv_source) 个 tuple）
+   *    for names in zip(*swa_columns): groups.append(...)     （组数 = 每个 tuple 的 SWA 层数）
+   *    draft_names 非空时再追加 1 组                          （3 个 draft SWA 合成一组）
+   *
+   *  每个主层都建一个 SWA cache（swa_cache_layer 对所有层创建），
+   *  按 target_swa[slot :: len(full)] 分到各 tuple → 每个 tuple 有
+   *  cdiv(num_hidden_layers, num_tuples) 个。
+   *
+   *  1017：num_hidden_layers(40) / num_tuples(4) = 10 组 + draft(3 层) 1 组 = 11 */
+  function swaGroupCount(profile) {
+    const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
+    const src = dget(profile, "kv_source_layer_ids", null);
+    const tuples = Array.isArray(src) && src.length ? src.length : 4;
+    const ratios = _ratios(profile);
+    const ppDraft = dget(profile, "_pp_draft_layers", null);
+    const draft = (ppDraft !== null && ppDraft !== undefined)
+      ? Math.max(0, Math.trunc(ppDraft))
+      : Math.max(0, ratios.length - nL);
+    if (!nL || !tuples) return 0;
+    return Math.ceil(nL / tuples) + (draft > 0 ? 1 : 0);
+  }
 
   function isV41(profile) {
     const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
@@ -63,102 +44,6 @@
     return Array.isArray(r) ? r.map((x) => Math.trunc(x)) : [];
   }
 
-  /** 1017 每 rank 权重的结构值（GiB），expert 按 EP 切、其余全量。 */
-  function v41WeightPerRank(profile, tp, ep, opts) {
-    if (opts === undefined) opts = {};
-    const ratios = _ratios(profile);
-    const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 40);
-    const n2 = ratios.slice(0, nL).filter((r) => r === 2).length;
-    const n1 = ratios.slice(0, nL).filter((r) => r === 1).length;
-    const nDraft = Math.max(0, ratios.length - nL);
-    const epC = Math.max(1, Math.trunc(ep || 1));
-    const tpC = Math.max(1, Math.trunc(tp || 1));
-    // embed_tokens 是 VocabParallelEmbedding → 按 TP 切;其余模块:
-    //  attention/compressor/indexer/shared/gate/hc/norms 复制,routed experts ÷EP。
-    const embedPerRank = V41.embed / tpC;
-    // attention:vLLM deepseek_v41/attention.py —
-    //   wq_a/wkv(fused_wqa_wkv,disable_tp=True)、q_norm/kv_norm/attn_sink 复制;
-    //   DSA CP(vllm-ascend models/deepseek_v41/model.py:407):
-    //     wq_b_cls = ReplicatedLinear if self.enable_dsa_cp else ColumnParallelLinear
-    //     → 开=DSA CP 时 wq_b 复制；关时按 TP 切。
-    //   wo_a(ColumnParallel)/wo_b(RowParallel) 恒按 TP 切。
-    const dsaCp = opts.dsaCp === undefined ? true : Boolean(opts.dsaCp);
-    // attn_sink 的头数也随 DSA CP 变(model.py:395):
-    //   attn_sink_heads = n_heads if enable_dsa_cp else n_local_heads
-    // 3,840 B = q_norm(1,280×2) + kv_norm(512×2) + attn_sink(n_heads×4, fp32)，
-    // 按 TP1 标定；CP 关时 sink 部分降到 n_heads/TP。
-    const nHeads = Math.trunc(dget(profile, "num_attention_heads", null) || 64);
-    const sinkFull = nHeads * 4;
-    const sinkDelta = dsaCp ? 0 : sinkFull - Math.max(1, Math.floor(nHeads / tpC)) * 4;
-    const attnNormSink = V41.attnNormSink - sinkDelta;
-    const attnRepl = V41.attnWqA + V41.attnWkv + attnNormSink;
-    const wqbDiv = dsaCp ? 1 : tpC;
-    const attnTp = V41.attnWoA + V41.attnWoB;
-    const mainDense = nL * (attnRepl + V41.sharedPerLayer + V41.gatePerLayer
-      + V41.hcPerLayer + V41.normsPerLayer) + nL * (attnTp / tpC + V41.attnWqB / wqbDiv)
-      + n2 * V41.compRatio2 + n1 * V41.compRatio1 + n2 * V41.indexerPerLayer
-      + embedPerRank + V41.visionAligner + V41.remainder;
-    const mainRouted = nL * V41.expertsPerLayer / epC;
-    // DSpark draft 的 attention 同一套并行类(同一个 enable_dsa_cp)
-    const dAttnRepl = V41.dspark.attnWqA + V41.dspark.attnWkv + V41.dspark.attnRest;
-    const dAttnTp = V41.dspark.attnWoA + V41.dspark.attnWoB;
-    const dspark = dAttnRepl + dAttnTp / tpC + V41.dspark.attnWqB / wqbDiv
-      + V41.dspark.shared + V41.dspark.mainProj
-      + V41.dspark.markov + V41.dspark.other + V41.dspark.routed / epC;
-    const bytes = mainDense + mainRouted + dspark;
-    const gib = bytes / GIB;
-    const breakdown = {
-      weight_gb: Math.round(gib * 10000) / 10000,
-      embed_tp_gb: Math.round(embedPerRank / GIB * 10000) / 10000,
-      main_dense_gb: Math.round(mainDense / GIB * 10000) / 10000,
-      main_routed_gb: Math.round(mainRouted / GIB * 10000) / 10000,
-      dspark_gb: Math.round(dspark / GIB * 10000) / 10000,
-      engram_host_gb: Math.round(V41.engram / GIB * 10000) / 10000,
-      tp: tpC, ep: epC, draft_layers: nDraft,
-      dsa_cp: dsaCp, wq_b_div: wqbDiv,
-    };
-    const otherRepl = nL * (V41.sharedPerLayer + V41.gatePerLayer + V41.hcPerLayer + V41.normsPerLayer)
-      + n2 * V41.compRatio2 + n1 * V41.compRatio1 + n2 * V41.indexerPerLayer;
-    const wqbAll = nL * V41.attnWqB;
-    const dWqbAll = V41.dspark.attnWqB;
-    const split = {
-      "wq_a/wkv + compressor/indexer + shared/gate/hc/norms（复制）":
-        [Math.round((nL * attnRepl + otherRepl) / GIB * 10000) / 10000,
-          "复制", Math.round((nL * attnRepl + otherRepl) / GIB * 10000) / 10000],
-      [`wq_b（${dsaCp ? "DSA CP 开 → 复制" : `DSA CP 关 → ÷TP${tpC}`}）`]:
-        [Math.round(wqbAll / GIB * 10000) / 10000,
-          dsaCp ? "全量" : `÷TP(${tpC})`,
-          Math.round((wqbAll / wqbDiv) / GIB * 10000) / 10000],
-      [`wo_a/wo_b（÷TP${tpC}）`]:
-        [Math.round(nL * attnTp / GIB * 10000) / 10000, `÷TP${tpC}`,
-          Math.round((nL * attnTp / tpC) / GIB * 10000) / 10000],
-      "routed experts（÷EP）":
-        [Math.round(nL * V41.expertsPerLayer / GIB * 10000) / 10000, "÷EP",
-          Math.round(mainRouted / GIB * 10000) / 10000],
-      "embed_tokens（BF16 · ÷TP）":
-        [Math.round(V41.embed / GIB * 10000) / 10000, `÷TP${tpC}`,
-          Math.round(embedPerRank / GIB * 10000) / 10000],
-      "vision + remainder（全量）":
-        [Math.round((V41.visionAligner + V41.remainder) / GIB * 10000) / 10000,
-          "全量", Math.round((V41.visionAligner + V41.remainder) / GIB * 10000) / 10000],
-      "DSpark attention 投影 + main_proj + markov（复制）":
-        [Math.round((dAttnRepl + V41.dspark.shared + V41.dspark.mainProj + V41.dspark.markov
-          + V41.dspark.other) / GIB * 10000) / 10000, "复制",
-          Math.round((dAttnRepl + V41.dspark.shared + V41.dspark.mainProj + V41.dspark.markov
-            + V41.dspark.other) / GIB * 10000) / 10000],
-      [`DSpark wq_b（${dsaCp ? "复制" : `÷TP${tpC}`}）`]:
-        [Math.round(dWqbAll / GIB * 10000) / 10000,
-          dsaCp ? "全量" : `÷TP(${tpC})`,
-          Math.round((dWqbAll / wqbDiv) / GIB * 10000) / 10000],
-      [`DSpark wo_a/wo_b（÷TP${tpC}）`]:
-        [Math.round(dAttnTp / GIB * 10000) / 10000, `÷TP${tpC}`,
-          Math.round((dAttnTp / tpC) / GIB * 10000) / 10000],
-      "DSpark routed experts（÷EP）":
-        [Math.round(V41.dspark.routed / GIB * 10000) / 10000, "÷EP",
-          Math.round(V41.dspark.routed / epC / GIB * 10000) / 10000],
-    };
-    return [gib, breakdown, split];
-  }
 
   /** V4.1 页大小；block 32/64/128。state 页固定 32×1024×4。
    *  kvCacheDtype: auto/fp8 → A5 packed(FP4/FP8 + scale 打包);bf16 → 非 packed 分支。
@@ -202,15 +87,53 @@
     };
   }
 
-  /* 1017 参考实测（8×950DT DP8/EP8、util 0.6、16k+1k、mnbts 4,096、spec 5）：
-   *   37 个 running 时 free_blocks = 890 → 每请求物理持有 (6,567 − 890) / 37 = 153.4。
-   *   与终态 steady = cdiv(17,448, 128) = 137 相差 16 块，来自“有请求正在 chunked
-   *   prefill、在飞 chunk 尚未回收”（kv_cache_manager.py:546-551 的回收边界
-   *   = computed − num_in_flight_tokens）。
-   *   16 ≈ cdiv(in_flight_tokens(8,192), 128) × 0.25：平均每 4 个 running 请求
-   *   有 1 个处于 chunked prefill，其未回收块摊到整个 running 集合。
-   *   这是唯一一个校准系数；没有它只能得到源码区间 30 ≤ C ≤ 44（见桌面推导文档 §11）。 */
-  const V41_PREFILL_OVERLAP = 0.25;
+  /** 终态 decode 每请求持有块数 —— 纯源码推导，无校准系数。
+   *
+   *  三类组的回收行为不同，必须分开算：
+   *    ① FullAttention 组（1 个）：不回收，持有 = 已分配
+   *         ← 基类 get_num_skipped_tokens 恒返回 0（single_type_kv_cache_manager.py:720-731）
+   *    ② 环形 state 组（1 个）：恒占 1 块 ← :1218
+   *    ③ SlidingWindow 组（swaGroupCount(profile) 个，参数相同）：持有 = 已分配 − 已回收
+   *
+   *      need_slot = final_context_tokens + 2 × spec_tokens
+   *                  ← kv_cache_manager.py:526-529
+   *                      num_tokens_need_slot = (context − 1) + (1 + spec) + spec
+   *      alloc     = cdiv(need_slot, block_size)        ← single_type_kv_cache_manager.py:211
+   *      processed = max(0, final_context_tokens − 2 − spec_tokens)
+   *                  ← kv_cache_manager.py:540-544
+   *                      回收边界 = total_computed_tokens − num_in_flight_tokens
+   *                      = (context − 1) − (1 + spec)
+   *      skipped   = ⌊max(0, processed − sliding_window_tokens + 1) / block_size⌋
+   *                  ← single_type_kv_cache_manager.py:1178-1181 + :712
+   *      swa_held  = alloc − skipped                    ← :243-246
+   *      total     = alloc + 1 + swaGroupCount(profile) × swa_held
+   *                  （FullAttention 用 alloc，state 用 1，SWA 用 swa_held）
+   *
+   *  注意 skipped 的基准是 processed 而不是 need_slot：两者相差 2 × spec + 2 个 token，
+   *  在 block_size 较小时会落进不同块。 */
+  function v41RunningHeldTerminal(finalContextTokens, blockSize, specTokens, windowTokens, swaGroups) {
+    const ctx = Math.max(1, Math.trunc(finalContextTokens || 0));
+    const bs = Math.max(1, Math.trunc(blockSize || 0));
+    const spec = Math.max(0, Math.trunc(specTokens || 0));
+    const window = Math.max(1, Math.trunc(windowTokens || 0));
+    const needSlot = ctx + 2 * spec;
+    const alloc = cdiv(needSlot, bs);
+    const processed = Math.max(0, ctx - 2 - spec);
+    const skippedTokens = Math.max(0, processed - window + 1);
+    const skipped = Math.floor(skippedTokens / bs);
+    const swaHeld = Math.max(0, alloc - skipped);
+    return {
+      final_context_tokens: ctx,
+      need_slot_tokens: needSlot,
+      alloc_blocks: alloc,
+      processed_computed_tokens: processed,
+      skipped_tokens: skippedTokens,
+      skipped_blocks: skipped,
+      swa_held_blocks: swaHeld,
+      state_held_blocks: 1,
+      total_blocks: alloc + 1 + Math.max(0, Math.trunc(swaGroups || 0)) * swaHeld,
+    };
+  }
 
   /** 各 layer tuple 的页容量。
    *  capacity = max(long_kv + index + folded, state, swa)
@@ -264,25 +187,41 @@
     // 在飞 token 窗口 = async depth × max_num_batched_tokens。
     // async scheduling 开 = 2 个 batch 在飞;关 = 1。这直接决定:
     //   (a) SWA 准入 cap 里的 max_in_flight_tokens
-    //   (b) running 请求在飞 chunk 未回收的摊薄量
+    //   (b) 准入判据可用块数（与本节 running_held 无关）
     const asyncDepth = Math.max(1, Math.trunc(
       "asyncDepth" in opts ? opts.asyncDepth : 2));
     const inFlight = asyncDepth * mnbts;
-    // 准入后首段 chunked prefill 的实际分配（12 个 block-128 组 + state 组）
-    const prefillChunk = (12 * cdiv(Math.min(Math.max(1, promptTokens), mnbts + spec), bs))
+    const swaGroups = swaGroupCount(profile);
+    // DSpark drafting additional slots = K - 1 (vllm/config/speculative.py:1865); MTP = 0
+    const specMethod = String(opts.specMethod || "").toLowerCase();
+    const hasDsparkCfg = Boolean(dget(profile, "dspark_markov_rank", null)
+      || (Array.isArray(dget(profile, "dspark_target_layer_ids", null))
+        && dget(profile, "dspark_target_layer_ids", null).length));
+    const isDspark = spec > 0 && (specMethod === "dspark" || (!specMethod && hasDsparkCfg));
+    const draftSlots = isDspark ? Math.max(0, spec - 1) : 0;
+    // 准入后首段 chunked prefill 的实际分配（(1 + swaGroups) 个 block-128 组 + state 组）
+    // input_budget - draft_slots (vllm/v1/core/sched/scheduler.py:1035), 再加 lookahead=spec
+    const firstChunkMain = Math.min(Math.max(1, promptTokens), Math.max(1, mnbts - draftSlots));
+    const prefillChunk = ((1 + swaGroups) * cdiv(Math.min(Math.max(1, maxModelLen || (firstChunkMain + spec)), firstChunkMain + spec), bs))
       + (hasStateGroup ? 1 : 0);
-    // running 请求的物理平均持有 = 终态 steady + 在飞 chunk 未回收的摊薄量
-    const prefillOverlap = Math.round(cdiv(inFlight, bs) * V41_PREFILL_OVERLAP);
-    const runningHeld = steady + prefillOverlap;
+    // running 请求的终态持有：纯源码式（(1 + swaGroups × group_held) + 1），无校准系数
+    const outputTokens = Math.max(0, Math.trunc(opts.outputTokens || 0));
+    const finalContext = Math.max(1, promptTokens) + outputTokens;
+    const heldInfo = v41RunningHeldTerminal(finalContext, bs, spec, window, swaGroups);
+    const runningHeld = heldInfo.total_blocks;
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
     const stateBlocks = hasStateGroup ? 1 : 0;
-    const fullAttnBlocks = cdiv(Math.max(1, promptTokens), bs);
-    const swaBlocksPerReq = swaCap(maxModelLen || promptTokens);
-    const admissionRequired = fullAttnBlocks + stateBlocks
-      + V41.swaGroups * swaBlocksPerReq;
+    // 全序列闸门对每个组都用同一个 full_num_tokens = min(request.num_tokens, max_model_len)
+    // （kv_cache_manager.py:508-510）
+    const fullNumTokens = Math.min(Math.max(1, promptTokens),
+      Math.max(1, maxModelLen || promptTokens));
+    const fullAttnBlocks = cdiv(fullNumTokens, bs);
+    const swaBlocksPerReq = Math.min(fullAttnBlocks, swaCap(fullNumTokens));
+    const admissionGateBlocks = fullAttnBlocks + stateBlocks + swaGroups * swaBlocksPerReq;
+    const admissionRequired = Math.max(admissionGateBlocks, prefillChunk);
     const admissionAtMax = cdiv(Math.max(1, maxModelLen), bs) + stateBlocks
-      + V41.swaGroups * swaCap(maxModelLen);
+      + swaGroups * Math.min(cdiv(Math.max(1, maxModelLen), bs), swaCap(maxModelLen));
 
     return {
       is_v41: true,
@@ -307,13 +246,14 @@
       steady_blocks_per_request: steady,
       transient_blocks_per_request: transient,
       prefill_chunk_blocks_per_request: prefillChunk,
-      prefill_overlap_blocks: prefillOverlap,
       running_held_blocks_per_request: runningHeld,
+      running_held_detail: heldInfo,
       state_blocks_per_request: stateBlocks,
       full_attention_blocks_per_request: fullAttnBlocks,
       sliding_window_blocks_per_request: swaBlocksPerReq,
-      sliding_window_groups: V41.swaGroups,
+      sliding_window_groups: swaGroups,
       admission_required_blocks: admissionRequired,
+      admission_gate_blocks: admissionGateBlocks,
       admission_at_max_model_len: admissionAtMax,
       admission_length: maxModelLen,
       prompt_tokens: promptTokens,
@@ -321,6 +261,7 @@
       typical_num_blocks_per_request: steady,
       effective_bytes_per_token: pool / Math.max(1, bs),
       in_flight_tokens: inFlight,
+      draft_slots: draftSlots,
       spec_tokens: spec,
       max_num_batched_tokens: mnbts,
       sliding_window: window,
@@ -328,192 +269,75 @@
     };
   }
 
-  /** 文档风格的逐模块权重表（B）。 */
-  function v41WeightRows(profile, tp, ep, opts) {
-    if (opts === undefined) opts = {};
-    const dsaCp = opts.dsaCp === undefined ? true : Boolean(opts.dsaCp);
-    const nHeads = Math.trunc(dget(profile, "num_attention_heads", null) || 64);
-    const ratios = _ratios(profile);
-    const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 40);
-    const n2 = ratios.slice(0, nL).filter((r) => r === 2).length;
-    const n1 = ratios.slice(0, nL).filter((r) => r === 1).length;
-    const epC = Math.max(1, Math.trunc(ep || 1));
-    const tpC = Math.max(1, Math.trunc(tp || 1));
-    const rows = [];
-    const f = (x) => Math.trunc(x).toLocaleString("en-US");
-    const add = (module, formula, full, shard, shardN) => {
-      const per = shard === "÷EP" ? full / epC : (shard === "÷TP" ? full / tpC : full);
-      rows.push({
-        module, formula,
-        full_bytes: Math.round(full),
-        shard: shard === "全量" ? "全量" : `${shard}(${shardN})`,
-        per_bytes: Math.round(per),
-      });
-    };
-    // attention 逐模块(checkpoint header 实测字节);vLLM deepseek_v41/attention.py 并行类:
-    //   fused_wqa_wkv=ReplicatedLinear(disable_tp=True) → wq_a/wkv 复制
-    //   wq_b=ColumnParallelLinear、wo_a=ColumnParallelLinear、wo_b=RowParallelLinear → ÷TP
-    add("wq_a（40 层）",
-      "wq_a_bytes(6,560,000) × num_hidden_layers(40)",
-      V41.attnWqA * nL, "全量");
-    add("wkv（40 层）",
-      "wkv_bytes(2,624,000) × num_hidden_layers(40)",
-      V41.attnWkv * nL, "全量");
-    // DSA CP:vllm-ascend models/deepseek_v41/model.py:407
-    //   wq_b_cls = ReplicatedLinear if enable_dsa_cp else ColumnParallelLinear
-    add(`wq_b（40 层${dsaCp ? " · DSA CP 开 → 复制" : " · DSA CP 关 → ColumnParallel"}）`,
-      "wq_b_bytes(41,984,000) × num_hidden_layers(40)",
-      V41.attnWqB * nL, dsaCp ? "全量" : "÷TP", tpC);
-    add("wo_a（40 层）",
-      "wo_a_bytes(33,587,200) × num_hidden_layers(40)",
-      V41.attnWoA * nL, "÷TP", tpC);
-    add("wo_b（40 层）",
-      "wo_b_bytes(41,984,000) × num_hidden_layers(40)",
-      V41.attnWoB * nL, "÷TP", tpC);
-    // attn_sink 头数随 DSA CP 变(model.py:395):n_heads(CP 开) vs n_local_heads(CP 关)
-    const sinkRow = dsaCp ? V41.attnNormSink
-      : V41.attnNormSink - (nHeads * 4 - Math.max(1, Math.floor(nHeads / tpC)) * 4);
-    add("attn q_norm/kv_norm/sink（40 层）",
-      `q_norm+kv_norm+attn_sink(${f(sinkRow)}) × num_hidden_layers(40)`,
-      sinkRow * nL, "全量");
-    add("compressor（ratio=2，18 层）",
-      "compressor_c2_bytes_per_layer(10,486,784) × ratio_2_layers(18)",
-      V41.compRatio2 * n2, "全量");
-    add("compressor（ratio=1，20 层）",
-      "compressor_c1_bytes_per_layer(5,243,904) × ratio_1_layers(20)",
-      V41.compRatio1 * n1, "全量");
-    add("indexer（18 层）",
-      "indexer_bytes_per_layer(5,707,008) × ratio_2_layers(18)",
-      V41.indexerPerLayer * n2, "全量");
-    add("shared_experts（40 层）",
-      "shared_experts_bytes_per_layer(35,424,000) × num_hidden_layers(40)",
-      V41.sharedPerLayer * nL, "全量");
-    add("gate（40 层）",
-      "gate_bytes_per_layer(3,935,232) × num_hidden_layers(40)",
-      V41.gatePerLayer * nL, "全量");
-    add("routed_experts（40 层）",
-      "routed_experts_bytes_per_layer(7,219,445,760) × num_hidden_layers(40)",
-      V41.expertsPerLayer * nL, "÷EP", epC);
-    add("hc_attn / hc_ffn（40 层）",
-      "hc_bytes_per_layer(3,932,376) × num_hidden_layers(40)",
-      V41.hcPerLayer * nL, "全量");
-    add("norms + attn_sink（40 层）",
-      "norms_bytes_per_layer(24,320) × num_hidden_layers(40)",
-      V41.normsPerLayer * nL, "全量");
-    add("embed",
-      "vocab_size(129,280) × hidden_size(5,120) × bf16_bytes(2 B/param)",
-      V41.embed, "÷TP", tpC);
-    // DSpark draft attention 逐模块(mtp.N.attn):wq_a/wkv/norm/sink 复制,
-    // wq_b/wo_a/wo_b 与主干同并行类(÷TP)
-    const nDraftD = Math.max(1, Math.round(V41.dspark.attnWqA / 6560000));
-    const dWqaPer = V41.dspark.attnWqA / nDraftD;
-    const dWkvPer = V41.dspark.attnWkv / nDraftD;
-    const dNormPer = V41.dspark.attnRest / nDraftD;
-    const dWqbPer = V41.dspark.attnWqB / nDraftD;
-    const dWoaPer = V41.dspark.attnWoA / nDraftD;
-    const dWobPer = V41.dspark.attnWoB / nDraftD;
-    add(`DSpark wq_a（${nDraftD} 层）`,
-      `dspark_wq_a_bytes(${f(dWqaPer)}) × dspark_layers(${nDraftD})`,
-      dWqaPer * nDraftD, "全量");
-    add(`DSpark wkv（${nDraftD} 层）`,
-      `dspark_wkv_bytes(${f(dWkvPer)}) × dspark_layers(${nDraftD})`,
-      dWkvPer * nDraftD, "全量");
-    add(`DSpark q_norm/kv_norm/sink（${nDraftD} 层）`,
-      `dspark_attn_norm_sink_bytes(${f(dNormPer)}) × dspark_layers(${nDraftD})`,
-      dNormPer * nDraftD, "全量");
-    add(`DSpark wq_b（${nDraftD} 层${dsaCp ? " · 复制" : " · ÷TP"}）`,
-      `dspark_wq_b_bytes(${f(dWqbPer)}) × dspark_layers(${nDraftD})`,
-      dWqbPer * nDraftD, dsaCp ? "全量" : "÷TP", tpC);
-    add(`DSpark wo_a（${nDraftD} 层）`,
-      `dspark_wo_a_bytes(${f(dWoaPer)}) × dspark_layers(${nDraftD})`,
-      dWoaPer * nDraftD, "÷TP", tpC);
-    add(`DSpark wo_b（${nDraftD} 层）`,
-      `dspark_wo_b_bytes(${f(dWobPer)}) × dspark_layers(${nDraftD})`,
-      dWobPer * nDraftD, "÷TP", tpC);
-    add("DSpark routed experts ×3",
-      "dspark_routed_bytes(7,219,445,760)",
-      V41.dspark.routed, "÷EP", epC);
-    add("DSpark shared experts ×3",
-      "dspark_shared_bytes(106,272,000)",
-      V41.dspark.shared, "全量");
-    add("DSpark main_proj",
-      "hidden_size(5,120) × (dspark_target_layers(3) × hidden_size(5,120)) × fp8_bytes(1 B/param)",
-      V41.dspark.mainProj, "全量");
-    add("DSpark markov_head",
-      "markov_head_bytes(132,382,720)",
-      V41.dspark.markov, "全量");
-    add("DSpark 其它（hc/norm/confidence）",
-      "dspark_other_bytes(87,900,000)",
-      V41.dspark.other, "全量");
-    add("vision + aligner",
-      "vision_aligner_bytes(970,506,240)",
-      V41.visionAligner, "全量");
-    add("其它（final norm / misc scales / 对齐）",
-      "remainder_bytes(931,178,980)",
-      V41.remainder, "全量");
-    add("engram",
-      "engram_bytes(203,073,076,240)",
-      V41.engram, "全量");
-    // engram 走 host，不计入 HBM 每卡
-    rows[rows.length - 1].per_bytes = 0;
-    rows[rows.length - 1].shard = "host（CPU offload）";
-    const totalFull = rows.reduce((a, r) => a + r.full_bytes, 0);
-    const totalPer = rows.reduce((a, r) => a + r.per_bytes, 0);
-    return { rows, total_full_bytes: totalFull, total_per_bytes: totalPer };
+
+  /** 按准入峰值与终态稳态双边界求每 rank KV 池最大并发（扣 null_block 后取小）。
+   *  当 output_len >> input_len 时 running_held > required，只算准入会在 decode 末期爆池。 */
+  function v41CapByBlocks(usableN, required, shared, held, mnsPerRank) {
+    if (usableN < required + shared) return 0;
+    if (held <= 0) return Math.max(0, Math.trunc(mnsPerRank || 0));
+    if (usableN < held + shared) return 0;
+    const byAdmission = 1 + Math.floor((usableN - required - shared) / held);
+    const bySteady = Math.floor((usableN - shared) / held);
+    return Math.max(0, Math.min(byAdmission, bySteady));
   }
 
-  /** V4.1 最大并发：源码准入判据 + running 集合的物理平均持有。
+  /** V4.1 最大并发：源码准入判据 + 每请求终态持有（含 BlockPool 扣除 1 个 null_block）。
    *
+   *  block_pool.py:193
+   *      null_block = free_block_queue.popleft() → usable = max(0, num_gpu_blocks - 1)
    *  kv_cache_manager.py:522-524
-   *      required_blocks(856) > block_pool.get_num_free_blocks() → 拒绝
-   *  block_pool.py:830
-   *      free = num_gpu_blocks − 已用（含尚未回收的在飞 chunk）
+   *      required_blocks > block_pool.get_num_free_blocks() → 拒绝
    *
-   *  设 N = num_gpu_blocks、R = admission_required_blocks(856)、
-   *     h = running_held_blocks_per_request（稳态 137 + 在飞摊薄 16 = 153），则
-   *      C = 1 + ⌊(N − R) / h⌋，再按 max_num_seqs 封顶。
-   *
-   *  不能用 steady(137) 做分母：它只是终态单请求的逻辑持有，
-   *  准入时池里还有正在 chunked prefill 的请求（实测 8 rank 平均持有 153.4~155.3），
-   *  用 137 会算出 42（实测 38）。 */
+   *  设 usableN = max(0, N - 1)、R = admission_required_blocks、h = running_held_blocks_per_request，
+   *  C = min(1 + ⌊(usableN − R) / h⌋, ⌊usableN / h⌋)，再按 max_num_seqs 封顶。 */
   function v41MaxConcurrency(numBlocks, layout, mnsPerRank) {
     if (!layout) return 0;
     const N = Math.trunc(numBlocks || 0);
+    const usableN = N > 0 ? N - 1 : 0;
     const req = Math.trunc(layout.admission_required_blocks || 0);
     const held = Math.trunc(layout.running_held_blocks_per_request
       || layout.steady_blocks_per_request || 0);
-    if (N <= req || held <= 0) return 0;
-    const raw = 1 + Math.floor((N - req) / held);
+    if (held <= 0) return 0;
+    const raw = v41CapByBlocks(usableN, req, 0, held, mnsPerRank);
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
-  /** 前缀命中率扫描：共享前缀只占一份块(shared)，私有长度重算准入需求与 running 持有。
-   *    conc(p) = 1 + ⌊(N − required(p) − shared(p)) / h(p)⌋，再按 mnsPerRank 封顶
-   *  h(p) = cdiv(privateLen + 2spec, bs) + prefill_overlap（同 v41MaxConcurrency） */
+  /** 前缀命中率扫描：共享前缀只占一份块(shared)，全序列闸门仍用 prompt 的 full_num_tokens，
+   *  SWA 窗口组不受前缀命中缩短私有长度影响（single_type_kv_cache_manager.py:211-246）。
+   *    usableN = max(0, N - 1)  (扣除 null_block)
+   *    conc(p) = min(1 + ⌊(usableN − required(p) − shared(p)) / h(p)⌋, ⌊(usableN − shared(p)) / h(p)⌋)，按 mnsPerRank 封顶 */
   function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
     if (!layout) return [];
     const N = Math.trunc(numBlocks || 0);
+    const usableN = N > 0 ? N - 1 : 0;
     const bs = Math.trunc(layout.block_size_resolved || 128);
     const spec = Math.trunc(layout.spec_tokens || 0);
+    const draftSlots = Math.trunc(layout.draft_slots || 0);
+    const mnbts = Math.trunc(layout.max_num_batched_tokens || 4096);
     const inFlight = Math.trunc(layout.in_flight_tokens || 0);
     const window = Math.trunc(layout.sliding_window || 128);
     const mml = Math.trunc(layout.admission_length || 0);
-    const prefillOverlap = Math.trunc(layout.prefill_overlap_blocks || 0);
     const stateTerm = Math.trunc(layout.state_blocks_per_request || 0);
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
-    const swaTerm = V41.swaGroups * swaCap(mml);   // SWA 窗口组：与私有长度无关
+    const swaGroups = Math.trunc(layout.sliding_window_groups || 0);
+    const fullPromptNumTokens = Math.min(Math.max(1, Math.trunc(inputLen || 0)),
+      Math.max(1, mml || Math.trunc(inputLen || 0) || 1));
+    const swaTerm = swaGroups * Math.min(cdiv(fullPromptNumTokens, bs), swaCap(fullPromptNumTokens));
     const rates = (Array.isArray(hitRates) && hitRates.length) ? hitRates : [0];
     const out = [];
     for (const p of rates) {
       const sharedLen = Math.trunc(Math.trunc(inputLen || 0) * Math.max(0, Number(p) || 0));
       const privatePrompt = Math.max(1, Math.trunc(inputLen || 0) - sharedLen);
       const privateLen = privatePrompt + Math.trunc(outputLen || 0);
-      const shared = sharedLen > 0 ? cdiv(sharedLen, bs) : 0;
-      const required = cdiv(privatePrompt, bs) + stateTerm + swaTerm;
+      const shared = sharedLen > 0 ? Math.floor(sharedLen / bs) : 0;
+      const fullAttnNew = Math.max(0, cdiv(fullPromptNumTokens, bs) - shared);
+      const chunkMain = Math.min(Math.max(1, privatePrompt), Math.max(1, mnbts - draftSlots));
+      const prefillChunk = (1 + swaGroups) * cdiv(chunkMain + spec, bs) + stateTerm;
+      const required = Math.max(fullAttnNew + stateTerm + swaTerm, prefillChunk);
       const steady = cdiv(privateLen + 2 * spec, bs);
-      const held = steady + prefillOverlap;
-      const raw = (N > required + shared) ? 1 + Math.floor((N - required - shared) / held) : 0;
+      const held = v41RunningHeldTerminal(privateLen, bs, spec, window, swaGroups).total_blocks;
+      const raw = v41CapByBlocks(usableN, required, shared, held, mnsPerRank);
       out.push({
         hit_rate: p,
         shared_prefix_blocks: shared,
@@ -530,7 +354,7 @@
   }
 
   KVC.layoutV41 = {
-    isV41, v41Pages, v41kvLayout, v41WeightPerRank, v41WeightRows, v41MaxConcurrency,
-    v41ConcurrencySweep, V41,
+    isV41, v41Pages, v41kvLayout, v41MaxConcurrency,
+    v41ConcurrencySweep, v41RunningHeldTerminal, swaGroupCount,
   };
 })(globalThis);

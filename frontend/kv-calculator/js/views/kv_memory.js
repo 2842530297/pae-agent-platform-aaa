@@ -8,7 +8,7 @@
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
   const F = KVC.format;
-  const { dget } = KVC.util;
+  const { numOrNull: num } = KVC.util;
 
   function esc(s) { return F.escapeHtml(String(s)); }
 
@@ -32,25 +32,22 @@
   }
 
   function donutHtml(kv, c, zeroMode) {
-    const parts = [
-      { label: "权重(每卡)", value: c.weight_per_npu_gb, color: "var(--pie-weight)" },
-      { label: "KV Cache Memory", value: c.available_kv_gb, color: "var(--pie-kv)" },
-      { label: "peak activation", value: c.peak_activation_gb, color: "var(--pie-act)" },
-      { label: "non-torch", value: c.non_torch_gb, color: "var(--pie-nontorch)" },
-      { label: "NPU graph memory", value: c.npu_graph_gb, color: "var(--pie-os)" },
-      { label: "OS 预留", value: c.os_reserved_gb, color: "var(--pie-rest)" },
+    const consumers = [
+      { label: "权重(每卡)", value: Number(c.weight_per_npu_gb) || 0, color: "var(--pie-weight)" },
+      { label: "KV Cache Memory", value: Number(c.available_kv_gb) || 0, color: "var(--pie-kv)" },
+      { label: "peak activation", value: Number(c.peak_activation_gb) || 0, color: "var(--pie-act)" },
+      { label: "non-torch", value: Number(c.non_torch_gb) || 0, color: "var(--pie-nontorch)" },
+      { label: "NPU graph memory", value: Number(c.npu_graph_gb) || 0, color: "var(--pie-os)" },
+      { label: "OS 预留", value: Number(c.os_reserved_gb) || 0, color: "var(--pie-device-os, var(--seq-3))" },
     ];
-    const sum = parts.reduce((a, p) => a + p.value, 0);
+    const sum = consumers.reduce((a, p) => a + p.value, 0);
     const rest = (kv.npu_hbm_gb || 0) - sum;
     const over = rest < -0.01;
-    // 加载中同样保留「剩余未分配」图例(0),与读取完成后的结构一致
-    if (!over && (rest > 0.01 || zeroMode)) {
-      parts.push({ label: "剩余未分配", value: rest, color: "var(--pie-rest)" });
-    }
-    // 消费者按大小降序;剩余恒排最后
-    const restSlice = parts.pop();
-    parts.sort((a, b) => b.value - a.value);
-    parts.push(restSlice);
+    // 消费者按大小降序;「剩余未分配」仅当非超支且 >0.01(或加载中占位)时追加到末尾
+    consumers.sort((a, b) => b.value - a.value);
+    const parts = (!over && (rest > 0.01 || zeroMode))
+      ? consumers.concat([{ label: "剩余未分配", value: Math.max(0, rest), color: "var(--pie-rest)" }])
+      : consumers;
     const total = parts.reduce((a, p) => a + p.value, 0);   // 正常 = HBM;超支 = 各部分合计
 
     const cx = 105, cy = 100, rO = 88, rI = 55;
@@ -88,17 +85,23 @@
 
   /** 预算链公式块(正常/加载中复用同一结构,加载中各项为 0)。 */
   function budgetFormulaHtml(v) {
+    // 各项 2 位小数；结果（KV Cache Memory）3 位小数，避免小值被舍入成 0/重复
     const g = (x) => `${F.fmtNum(x, 2)} GiB`;
+    const gr = (x) => `${F.fmtNum(x, 3)} GiB`;
+    const overNote = (v.over > 0.01)
+      ? `<div class="bf-note" style="color:var(--danger)">⚠ 超出单卡 HBM +${F.fmtNum(v.over, 2)} GiB（已按总占用归一化显示）</div>`
+      : "";
     return `<div class="budget-formula">` +
       `<div class="bf-head">KV Cache Memory</div>` +
       `<div class="bf-expr">= (hbm_memory(${g(v.hbm)}) − device_os_reserved(${g(v.os)}))`
       + ` × gpu_memory_utilization(${F.fmtNum(v.util, 2)})`
       + `<br>&nbsp;&nbsp;− weight_per_npu(${g(v.weight)})`
-      + `<br>&nbsp;&nbsp;− non_torch(${g(v.nt)})`
-      + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})</div>` +
-      `<div class="bf-result">= ${g(v.kvAvail)}</div>` +
+      + `<br>&nbsp;&nbsp;− peak_activation(${g(v.act)})`
+      + `<br>&nbsp;&nbsp;− non_torch(${g(v.nt)})</div>` +
+      `<div class="bf-result">= ${gr(v.kvAvail)}</div>` +
       `<div class="bf-note">其中 non_torch(${g(v.nt)}) = hccl(${g(v.memC.hccl)})`
       + ` + cann(${g(v.memC.cann)})</div>` +
+      overNote +
       `</div>`;
   }
 
@@ -129,11 +132,11 @@
     if (zero) {
       const zc = {
         weight_per_npu_gb: 0, available_kv_gb: 0, peak_activation_gb: 0,
-        non_torch_gb: 0, os_reserved_gb: 0,
+        non_torch_gb: 0, npu_graph_gb: 0, os_reserved_gb: 0,
       };
       host.innerHTML = donutHtml({ npu_hbm_gb: 0 }, zc, true) +
         budgetFormulaHtml({
-          hbm: 0, os: 0, util: 0, weight: 0, nt: 0, act: 0, kvAvail: 0,
+          hbm: 0, os: 0, util: 0, weight: 0, nt: 0, act: 0, kvAvail: 0, over: 0,
           memC: { hccl: 0, aclgraph: 0, cann: 0 },
         });
       bindDonutHover(host);
@@ -141,7 +144,6 @@
     }
     const c = kv.combinations[0];
 
-    const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
     // 手动指定的 KV Cache Memory:跳过预算链
     const kvMemOverride = (KVC.app && KVC.app.state) ? num(KVC.app.state.kvMemOverride) : null;
     let html;
@@ -157,16 +159,18 @@
         bRow("num_gpu_blocks", F.fmtTokens(c.num_blocks)) +
         `</tbody></table>`;
     } else {
-      const memC = (KVC.app && KVC.app.state && KVC.app.state.memComponents) || null;
+      const memC = c.mem_components || (KVC.app && KVC.app.state && KVC.app.state.memComponents) || null;
       const hbm = Number(kv.npu_hbm_gb) || 0;
       const os = Number(c.os_reserved_gb) || 0;
       const util = Number(c.gpu_memory_utilization) || 0;
       const weight = Number(c.weight_per_npu_gb) || 0;
       const act = Number(c.peak_activation_gb) || 0;
       const nt = Number(c.non_torch_gb) || 0;
+      const graph = Number(c.npu_graph_gb) || 0;
       const kvAvail = Number(c.available_kv_gb) || 0;
+      const over = Math.max(0, (weight + kvAvail + act + nt + graph + os) - hbm);
       html = donutHtml(kv, c) + budgetFormulaHtml({
-        hbm: hbm, os: os, util: util, weight: weight, nt: nt, act: act, kvAvail: kvAvail,
+        hbm: hbm, os: os, util: util, weight: weight, nt: nt, act: act, kvAvail: kvAvail, over: over,
         memC: memC || { hccl: 0, aclgraph: 0, cann: 0 },
       });
     }

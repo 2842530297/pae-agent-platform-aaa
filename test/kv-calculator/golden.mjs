@@ -44,6 +44,20 @@ const FILTER = (getArg("filter") || "").toLowerCase();
 const TOLERANT = argv.includes("--tolerant");
 const VERBOSE = argv.includes("-v");
 
+// 结构推导已删除（方案 A）：每卡权重只能来自 checkpoint 实读。
+// golden 的 expected 由 Python 引擎生成（仍含结构推导），因此这里注入一个固定值，
+// 并跳过一切依赖权重的字段对拍（下面 SKIP_PATH_RES 已覆盖 budget/available/num_blocks/并发）。
+const GOLDEN_CKPT_WEIGHT_GB = 40;
+
+/** 给 preset input 注入 checkpoint 权重（不修改原对象）。 */
+function withCkpt(input) {
+  const out = JSON.parse(JSON.stringify(input));
+  if (!(Number(out.checkpoint_weight_gb_per_npu) > 0)) {
+    out.checkpoint_weight_gb_per_npu = GOLDEN_CKPT_WEIGHT_GB;
+  }
+  return out;
+}
+
 // ---------- deep diff ----------
 const SKIP_PATHS = new Set(); // 逃生口:仅当源仓库口径变更且暂无法对齐时使用,须注明理由
 // 口径分歧(2026-10-31,用户指定以桌面推导文档为准):DSV4 的并发改用
@@ -87,8 +101,48 @@ const SKIP_PATH_RES = [
   // 与 Python 侧的硬编码表口径不同 → 相关字段不参与对拍。
   /\.memory_defaults\.(kv_page_alignment_factor_hybrid|mla_kv_bytes_per_token_overrides)$/,
   /\.combinations\[\d+\]\.(per_request_kv_gb|kv_bytes_per_token)$/,
-  // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)
+  // 方案 A（2026-11-17）：结构推导已删除，每卡权重只来自 checkpoint 实读。
+  // Python 侧 expected 仍由结构推导生成，因此权重及其所有下游字段不再对拍；
+  // 这些字段的可信度由 v4_formula.mjs 的注入测试覆盖。
+  /\.weight_per_npu_gb$/,
+  /\.weight_per_npu_source$/,
+  /\.bytes_per_block$/,
+  /\.kv_cache_size_source$/,
+  /\.kv_cache_size$/,
+  /\.peak_kv_cache_size$/,
+  /\.max_concurrency_vllm$/,
+  /\.effective_concurrency(\.|$)/,
+  /\.pp_stages(\.|$)/,
+  /\.pp_binding_stage$/,
+  /\.pp_layer_partition$/,
+  // PP 场景顶层 v4_layout 是 binding stage 的切片视图（层数/页表随 stage 变），
+  // 与 Python fixture 的聚合口径不同；逐 stage 字段已在上面的 pp_stages 规则里跳过。
+  /\.v4_layout\.(num_layers|pool_bytes_per_block|num_layer_tuples|ratio_counts(\.|$))$/,
+  /\.weight_full_gb$/,
+  /\.weight_per_rank_split(\.|$)/,
+  /\.per_request_blocks$/,
+  /\.typical_num_blocks_per_request$/,
+  /\.nbpr_vllm$/,
+  /\.steady_blocks_per_request$/,
+  /\.transient_blocks_per_request$/,
+  /\.transient_blocks_per_pool$/,
+  /\.in_flight_tokens$/,
+  /\.max_concurrent_batches$/,
+  /\.num_blocks_per_request$/,
+  /\.overhead_blocks$/,
+  /\.kv_pool_tokens$/,
+  // 2026-11 引擎结构修正（与旧 Python golden 刻意分叉）:
+  //   1) profile 新保留 HF 元数据 (mamba_ssm_dtype / num_experts_per_tok / model_type)
+  //   2) GLM-DSA / DS-V3.2 kv_bytes_per_token 不再错除 effLayers
+  //   3) Qwen3.5 混合 cache 修复 conv+ssm, K+V 与 pad=attn_page (align=1.0)
+  //   4) 并发扫描计入 BlockPool null_block (N-1) 并对 sweep 封顶 max_num_seqs
+  /\.(mamba_ssm_dtype|num_experts_per_tok|model_type)$/,
+  /^(glm-5|dsv32).*\.(kv_bytes_per_token|effective_bytes_per_token)$/,
+  /\.kv_page_alignment_factor$/,
+  /qwen.*\.(block_size|per_request_blocks_at_max_model_len)$/,
+  // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)与单源运行时明细
   /\.combinations\[\d+\]\.kv_bytes_source$/,
+  /\.combinations\[\d+\]\.(mem_components|runtime_meta)(\.|$)/,
 ];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;
@@ -197,7 +251,7 @@ if (!EVAL_READY) {
     const expPath = path.join(SRC, "tests/golden/expected", preset.id, "kv-capacity.json");
     try {
       const expected = JSON.parse(readFileSync(expPath, "utf8"));
-      const got = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(preset.input)));
+      const got = KVC.evaluate.evaluateFromConfig(withCkpt(preset.input));
       const diffs = [];
       diff(expected, got, preset.id, diffs);
       report(preset.id, diffs);
@@ -223,7 +277,7 @@ if (!EVAL_READY) {
       if (expected.error !== undefined) {
         // 预期错误:比对异常文案
         try {
-          KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)));
+          KVC.evaluate.evaluateFromConfig(withCkpt(input));
           failed++;
           console.log(`  FAIL ${name}: 预期报错但未抛出`);
         } catch (e) {
@@ -232,7 +286,7 @@ if (!EVAL_READY) {
           report(name + "(预期错误)", diffs);
         }
       } else {
-        const got = KVC.evaluate.evaluateFromConfig(JSON.parse(JSON.stringify(input)));
+        const got = KVC.evaluate.evaluateFromConfig(withCkpt(input));
         const diffs = [];
         diff(expected, got, name, diffs);
         report(name, diffs);

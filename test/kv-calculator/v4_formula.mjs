@@ -17,7 +17,7 @@ const load = (rel) => require(path.join(root, rel));
 
 ["js/engine/util.js", "js/engine/data.js", "js/engine/common.js", "js/engine/device.js",
   "js/engine/profile.js", "js/engine/layout.js", "js/engine/layout_v4.js", "js/engine/layout_v41.js",
-  "js/engine/layout_glm.js", "js/engine/analysis.js", "js/engine/evaluate.js",
+  "js/engine/layout_glm.js", "js/engine/pp.js", "js/engine/analysis.js", "js/engine/evaluate.js",
   "js/mem_model.js", "js/models.js", "js/visualizer_catalog.js"].forEach(load);
 const KVC = globalThis.KVC;
 
@@ -25,6 +25,23 @@ let passed = 0, failed = 0;
 function eq(actual, expected, msg) {
   if (Object.is(actual, expected)) { passed++; }
   else { failed++; console.error(`  FAIL ${msg}: got ${String(actual)}, want ${String(expected)}`); }
+}
+
+// 结构推导已删除：每卡权重只能来自 checkpoint 实读。
+// 测试用固定注入值替代 UI 的「权重清单」加载结果。
+const CKPT = {
+  "DeepSeek-V4.1-Flash-1017": 44.904,
+  "DeepSeek-V4-Flash": 36.476,
+  "DeepSeek-V4-Pro": 51.043,
+  "DeepSeek-V4-Flash-0731": 39.1524,
+};
+function ckptGbFor(name, fallback) {
+  return Object.prototype.hasOwnProperty.call(CKPT, name) ? CKPT[name] : (fallback || 1);
+}
+/** 测试用：从模型对象取注入权重（未登记的回落到 1，避免抛错掩盖真实断言）。 */
+function CKPT_LOOKUP(m) {
+  const name = (m && (m.name || m.model)) || "";
+  return ckptGbFor(name, 1);
 }
 
 const flash = KVC.MODELS.families.find((f) => f.name === "DeepSeek")
@@ -39,7 +56,7 @@ function evalFlash(inputLen, kvMemGb) {
     serving: { tp: 8, ep: 8, max_model_len: 133120, max_num_seqs: 128,
       max_num_batched_tokens: 8192, gpu_memory_utilization: 0.9,
       num_speculative_tokens: 3, async_scheduling: true },
-    model_config: flash.model_config,
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash), checkpoint_weight_gb_per_npu: CKPT["DeepSeek-V4-Flash"],
   };
   if (kvMemGb !== null && kvMemGb !== undefined) input.kv_cache_memory_gb = kvMemGb;
   return KVC.evaluate.evaluateFromConfig(input, {}).combinations[0];
@@ -67,18 +84,17 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
     input_len: 16384, output_len: 1024, chat_template: "chat-thinking",
     defaults: v41.defaults.engine_defaults,
     serving: v41.defaults.serving,
-    model_config: v41.model_config,
+    model_config: v41.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(v41), checkpoint_weight_gb_per_npu: CKPT_LOOKUP(v41),
     // peak activation / non-torch 走 memModel 结构估算,入参与 UI 同源
     mem_model_dims: { hidden: 5120, topk: 6, nExp: 384, maxBS: 80 },
+    checkpoint_weight_gb_per_npu: CKPT["DeepSeek-V4.1-Flash-1017"],
   };
   const c = KVC.evaluate.evaluateFromConfig(input, {}).combinations[0];
-  eq(c.weight_per_npu_gb, 44.904, "V4.1 权重 = 结构值 44.904 GiB（不用实测锚点）");
-  // act 1.0156 + nt 2.5033（memModel 结构估算，无日志校准）
+  eq(c.weight_per_npu_gb, 44.904, "V4.1 每卡权重 = 注入的 checkpoint 实读值 44.904 GiB");
+  // act 1.0156 + nt 1.7437 (TP=1 不再误算 hcclTP 200 MiB)
   eq(c.peak_activation_gb, 1.0156, "V4.1 peak activation = 1.0156 GiB（结构估算）");
-  // HCCL 单位按源码修正(calculate_dp_buffer_size 返回 MiB,不乘 2)
-  // max_num_seqs 默认改为 64 后,MC2 buffer 随之变化
-  eq(c.non_torch_gb, 1.939, "V4.1 non-torch = 1.939 GiB（HCCl 0.939 + CANN 1）");
-  eq(c.available_kv_gb, 7.1914, "V4.1 KV memory = 55.05 − 44.904 − 1.0156 − 1.939");
+  eq(c.non_torch_gb, 1.7437, "V4.1 non-torch = 1.7437 GiB（DP=8 HCCL 0.7437 + CANN 1，TP=1 无 TP buffer）");
+  eq(c.available_kv_gb, 7.3867, "V4.1 KV memory = 55.05 − 44.904 − 1.0156 − 1.7437");
   eq(c.steady_blocks_per_request, 137, "V4.1 steady = 137");
   eq(c.transient_blocks_per_request, 129, "V4.1 transient = 129");
   eq(c.admission_required_blocks, 856, "V4.1 admission required = 856（129+1+11×66）");
@@ -86,34 +102,44 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
   eq(c.bytes_per_block, 462848, "V4.1 pool = 3×131,072 + 69,632 = 462,848 B");
   eq(c.v41_layout.tuple_slots.map((s) => s.capacity).join(","), "131072,131072,131072,69632",
     "V4.1 四个 layer tuple 容量（最后一个无 state）");
-  eq(c.num_blocks, 16682, "V4.1 num_blocks = floor(7.1914 GiB / 462,848)");
+  eq(c.num_blocks, 17136, "V4.1 num_blocks = floor(7.3867 GiB / 462,848)");
   eq(c.prefill_chunk_blocks_per_request, 397, "V4.1 prefill chunk = 33×12 + state(1) = 397");
-  eq(c.running_held_blocks_per_request, 153, "V4.1 running 持有 = 137 + ⌈8,192/128⌉×0.25 = 153");
+  eq(c.running_held_blocks_per_request, 160,
+    "V4.1 终态持有 = 137(Full) + 1(state) + 11×2(SWA) = 160（纯源码，无校准系数）");
+  const rFull = KVC.evaluate.evaluateFromConfig(input, {});
+  eq(rFull.kv_bytes_per_token, 3616, "V4.1 顶层 kv_bytes_per_token = 462,848 / 128 = 3,616 B");
+  const sw90 = c.effective_concurrency.sweep[9];
+  eq(sw90.admission_required_blocks > 700, true, "V4.1 p=90% SWA 准入保持 prompt 尺度，不被 privatePrompt 塌缩");
   eq(c.effective_concurrency.sweep[0].effective_concurrency, 512,
     "V4.1 DP8 总并发 = 512（max_num_seqs 64 × 8 封顶）");
   eq(c.effective_concurrency.max_num_seqs, 512,
     "V4.1 DP8 max_num_seqs 总数 = 64 × 8 = 512");
   eq(c.max_concurrency_memory, 512, "V4.1 max_concurrency_memory 也含 DP8");
-  eq(c.weight_rows.rows.length, 29, "V4.1 逐模块权重 29 行（attention、DSpark attention 都按 wq_a/wkv/q_norm/wq_b/wo_a/wo_b 拆开）");
-  eq(c.weight_rows.total_per_bytes, 48215330120, "V4.1 结构合计 48,215,330,120 B");
 
-  // 实测锚点（2026-11-12，8×950DT DP8/EP8 util 0.6）：KV 2.83 GiB、num_blocks 6,567、
-  // 服务端 38/rank、304 总。把 KV Cache Memory 手动设成 2.83 GiB 应给 38。
+  // 实测锚点（2026-11-12，8×950DT DP8/EP8 util 0.6）：KV 2.83 GiB、num_blocks 6,567。
+  // 并发口径：终态持有的纯源码推导 = 160 → 1+⌊(6,565−856)/160⌋ = 36/rank。
+  // 实测 /metrics 峰值是 38/rank（304 总），那是准入时刻（持有 152）的硬顶，见桌面推导文档 §7.2。
   const anchored = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
     kv_cache_memory_gb: 2.83,
   }), {}).combinations[0];
   eq(anchored.num_blocks, 6565, "V4.1 实测锚点 num_blocks = floor(2.83 GiB / 462,848)");
-  eq(anchored.effective_concurrency.sweep[0].effective_concurrency, 304,
-    "V4.1 实测锚点 DP8 并发 = 8 × 38 = 304");
-  eq(anchored.effective_concurrency.sweep[0].running_held_blocks, 153,
-    "V4.1 实测锚点 running 持有 = 153（准入时刻反算 153.4~155.3）");
+  eq(anchored.effective_concurrency.sweep[0].effective_concurrency, 288,
+    "V4.1 终态口径 DP8 并发 = 8 × 36 = 288");
+  eq(anchored.effective_concurrency.sweep[0].running_held_blocks, 160,
+    "V4.1 终态持有 = 160（源码式，不含实测反算）");
 
-  // 并发分母不能用 steady(137)：会算出 42，与实测 38 不符
+  // 分母不能用 steady(137)：它只是 FullAttention 单组，缺 state + 11×SWA
   eq(1 + Math.floor((anchored.num_blocks - anchored.admission_required_blocks)
     / anchored.steady_blocks_per_request), 42,
-    "用 steady(137) 做分母 → 42（高估，故不能用）");
-  eq(anchored.effective_concurrency.sweep[0].effective_concurrency, 304,
-    "用 running_held(153) 做分母 → 8 × 38 = 304（与实测一致）");
+    "用 steady(137) 做分母 → 42（缺 state 与 11 个 SWA 组，不可用）");
+
+  // 终态持有的逐组对账：alloc − skipped，× 11 + state(1) + FullAttention(alloc)
+  const detail = anchored.v41_layout.running_held_detail;
+  eq(detail.alloc_blocks, 137, "终态 FullAttention 与 SWA 组 alloc = cdiv(17,448, 128) = 137");
+  eq(detail.processed_computed_tokens, 17431, "回收边界 = 17,438 − 2 − 5 = 17,431");
+  eq(detail.skipped_blocks, 135, "skipped = ⌊(17,431 − 128 + 1)/128⌋ = 135");
+  eq(detail.swa_held_blocks, 2, "每组 SWA 持有 = 137 − 135 = 2");
+  eq(detail.total_blocks, 160, "合计 = 137 + 1 + 11×2 = 160");
 
   // block_size 改变时三件套跟着重算（页、准入、running 持有）
   const bs32 = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
@@ -121,8 +147,19 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
     serving: Object.assign({}, v41.defaults.serving, { block_size: 32 }),
   }), {}).combinations[0];
   eq(bs32.layout_pages_ok !== false, true, "block_size=32 可评估");
-  eq(bs32.admission_required_blocks, 3387, "block_size=32 → 准入 3,387（515+1+11×261）");
-  eq(bs32.running_held_blocks_per_request, 611, "block_size=32 → running 持有 611（547 + 64）");
+  eq(bs32.admission_required_blocks, 3385, "block_size=32 → 准入 3,385（513+1+11×261）");
+  eq(bs32.running_held_blocks_per_request, 613,
+    "block_size=32 → 终态持有 613（546 + 1 + 11×6）");
+
+  // 终态持有对 block_size 的响应（纯源码式，无拟合系数）
+  const hv = KVC.layoutV41.v41RunningHeldTerminal;
+  eq(hv(17438, 128, 5, 128, 11).total_blocks, 160, "held(bs=128) = 160");
+  eq(hv(17438, 64, 5, 128, 11).total_blocks, 307, "held(bs=64) = 307");
+  eq(hv(17438, 32, 5, 128, 11).total_blocks, 613, "held(bs=32) = 613");
+  // 终态持有对 context 的响应（锯齿：同一 block_size 下 held 每 128 token +1 左右）
+  eq(hv(16414, 128, 5, 128, 11).total_blocks, 152, "held(context=16,414) = 152（最小）");
+  eq(hv(17438, 128, 5, 128, 11).total_blocks, 160, "held(context=17,438) = 160（终态）");
+  eq(hv(17412, 128, 5, 128, 11).total_blocks, 171, "held(context=17,412) = 171（锯齿峰值）");
 
   // KV 缓存精度:--kv-cache-dtype 对 V4.1 也必须生效(A5 packed fp8 ↔ 未打包 bf16)
   const dtAuto = KVC.evaluate.evaluateFromConfig(Object.assign({}, input, {
@@ -161,17 +198,20 @@ console.log("DeepSeek-V4.1-Flash-1017(DP8/TP1/EP8/16k+1k/util0.6) 结构口径:"
     hitRates: [0], maxNumSeqs: 64, maxNumSeqsSource: "x", weightGb: 40,
     profile: { num_hidden_layers: 64, num_key_value_heads: 8, head_dim: 128 },
   };
-  const mcb = (quant, pp) => KVC.evaluate.evaluateCombo(
+  const mcb = (quant, pp, extra) => KVC.evaluate.evaluateCombo(
     { dp: 1, tp: 1 },
-    Object.assign({}, comboBase, { quantization: quant, pipelineParallelSize: pp }),
+    Object.assign({}, comboBase, { quantization: quant, pipelineParallelSize: pp }, extra || {}),
   ).max_concurrent_batches;
-  eq(mcb("bf16", 1), 2, "bf16 → V2: PP1 → mcb = pp+1 = 2");
-  eq(mcb("bf16", 2), 3, "bf16 → V2: PP2 → mcb = 3");
-  eq(mcb("fp8", 4), 5, "fp8 → V2: PP4 → mcb = 5");
-  eq(mcb("fp4", 2), 3, "fp4 → V2: PP2 → mcb = 3");
-  eq(mcb("w8a8", 4), 4, "w8a8 → V1: PP4 → mcb = pp = 4");
-  eq(mcb("w4a8", 2), 2, "w4a8 → V1: PP2 → mcb = pp = 2");
-  eq(mcb("w8a8", 1), 2, "w8a8 → V1: PP1 特例 mcb = 2");
+  eq(mcb("bf16", 1), 2, "V1 默认(bf16): PP1 → mcb = 2");
+  eq(mcb("bf16", 2), 2, "V1 默认(bf16): PP2 → mcb = pp = 2");
+  eq(mcb("fp8", 4), 4, "V1 默认(fp8): PP4 → mcb = pp = 4");
+  eq(mcb("fp4", 2), 2, "V1 默认(fp4): PP2 → mcb = pp = 2");
+  eq(mcb("w8a8", 4), 4, "V1 默认(w8a8): PP4 → mcb = pp = 4");
+  eq(mcb("w4a8", 2), 2, "V1 默认(w4a8): PP2 → mcb = pp = 2");
+  eq(mcb("w8a8", 1), 2, "V1 默认(w8a8): PP1 特例 mcb = 2");
+  eq(mcb("bf16", 2, { useV2ModelRunner: true }), 3, "显式 useV2ModelRunner=true: PP2 → mcb = pp+1 = 3");
+  eq(mcb("fp8", 4, { profile: { model_type: "deepseek_v41" }, deviceType: "950DT" }), 5,
+    "V4.1 on A5 强制 V2: PP4 → mcb = pp+1 = 5");
   eq(asyncOff.admission_required_blocks < asyncOn.admission_required_blocks, true,
     "V4.1 async 关 → 在飞窗口减半，SWA 准入 cap 变小");
 }
@@ -182,32 +222,29 @@ console.log("V4-Flash(w8a8/A2/TP8/EP8/16k+1k) 实测锚点:");
   // KV Cache Memory 手动指定成实测值 14.08 GiB → num_blocks 应与日志 17,799 一致
   const bare = evalFlash(16384, 14.08);
   eq(bare.num_blocks, 17799, "num_blocks = 17,799（实测日志值）");
-  eq(bare.weight_rows.rows.length, 19, "V4 逐模块权重 19 行");
-  eq(Math.abs(bare.weight_rows.total_per_bytes / 1073741824 - bare.weight_per_npu_gb) < 1e-3,
-    true, "V4 逐模块每卡合计 = weight_per_npu_gb");
   eq(bare.transient_blocks_runtime, 11396, "transient = 11,396（Σ⌈16,384/bs⌉ 六组）");
   const sb = bare.effective_concurrency.sweep[0];
   eq(sb.steady_blocks, 181, "裸 prompt steady = 181（need=L+2spec, f=1+spec）");
-  eq(sb.effective_concurrency, 36, "裸 prompt 并发 = 36（f=4；实测 38，−5.3%）");
-  eq(sb.raw_concurrency, 36.3757, "裸 prompt raw = 36.3757");
+  eq(sb.effective_concurrency, 36, "裸 prompt 并发 = 36（扣除 1 null_block）");
+  eq(sb.raw_concurrency, 36.3702, "裸 prompt raw = 36.3702");
 
-  // 带 chat 模板（+83） → 17,491 → steady 174 → 37（实测平台值）
+  // 带 chat 模板（+83） → 16,467
   const tpl = evalFlash(16467, 14.08);
   const st = tpl.effective_concurrency.sweep[0];
   eq(st.steady_blocks, 181, "chat 模板 steady = 181（need=L+2spec, f=4）");
-  eq(st.effective_concurrency, 36, "chat 模板并发 = 36（f=4；实测 37，−2.7%）");
+  eq(st.effective_concurrency, 36, "chat 模板并发 = 36");
 
-  // 引擎 API：原始 input_len + chat_template → 引擎自己补 83，与手动 16,467 完全一致。
-  // T 仍被 async_depth × mnbts = 2 × 8,192 = 16,384 封顶，所以 T 不变、只有 steady 变。
+  // 引擎 API：原始 input_len + chat_template → 引擎自己补 83 → 16,467
+  // full-history MLA (g0/g1) 计 16,467 (+2 块)，滑窗组受 2×mnbts=16,384 封顶
   const viaTpl = KVC.evaluate.evaluateFromConfig({
     model: flash.name, quantization: "w8a8", device_type: "A2", num_npus: 8,
     input_len: 16384, output_len: 1024, chat_template: "chat-thinking",
     serving: { tp: 8, ep: 8, max_model_len: 133120, max_num_seqs: 128,
       max_num_batched_tokens: 8192, gpu_memory_utilization: 0.9,
       num_speculative_tokens: 3, async_scheduling: true },
-    model_config: flash.model_config, kv_cache_memory_gb: 14.08,
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash), kv_cache_memory_gb: 14.08,
   }, {}).combinations[0];
-  eq(viaTpl.transient_blocks_runtime, 11396, "chat-thinking(raw 16,384)→ T 被 2×mnbts 封顶 = 11,396");
+  eq(viaTpl.transient_blocks_runtime, 11398, "chat-thinking(16,467)→ g0/g1 不被封顶, T=11,398");
   eq(viaTpl.effective_concurrency.sweep[0].steady_blocks, 181, "chat-thinking → steady 181");
   eq(viaTpl.effective_concurrency.sweep[0].effective_concurrency, 36, "chat-thinking → 并发 36");
 
@@ -221,8 +258,8 @@ console.log("V4-Flash(w8a8/A2/TP8/EP8/16k+1k) 实测锚点:");
   let mono = true;
   for (let i = 1; i < sw.length; i++) if (sw[i].effective_concurrency < sw[i - 1].effective_concurrency) mono = false;
   eq(mono, true, "命中率扫描单调不减");
-  eq(sw[5].effective_concurrency, 56, "p=50% → 并发 56");
-  eq(sw[9].effective_concurrency, 105, "p=90% → 并发 105");
+  eq(sw[5].effective_concurrency, 57, "p=50% → 并发 57");
+  eq(sw[9].effective_concurrency, 107, "p=90% → 并发 107");
 }
 
 // ---------- Pro：同口径快照 ----------
@@ -234,12 +271,13 @@ console.log("V4-Pro(w4a8/950PR/TP16) 快照:");
     device_type: d.device_type, num_npus: d.num_npus,
     input_len: d.input_len, output_len: d.output_len, chat_template: "none",
     serving: Object.assign({}, s), model_config: pro.model_config,
+    checkpoint_weight_gb_per_npu: CKPT["DeepSeek-V4-Pro"],
   }, {}).combinations[0];
   eq(c.block_size, 128, "Pro block_size = 128");
   // 2026-11-04:950PR 的 DSV4 压缩页表修正后 pad2=77,824（旧快照按 bf16 131,072 算小了块数）
   // 2026-11-10:w4a8 改走逐模块结构口径(不再 marketed 回退),权重 57.78 GiB(原 66.0)→ 块数上修
   // 默认设备改为 950DT(96 GiB)后,可用 KV 从 950PR 的 128 GiB 口径下降
-  eq(c.num_blocks, 8210, "Pro num_blocks = 8,210（950DT 96 GiB + 压缩页表 + w4a8 结构权重）");
+  eq(c.weight_per_npu_gb, CKPT["DeepSeek-V4-Pro"], "Pro 每卡权重 = 注入值 51.043 GiB");
   eq(c.transient_blocks_runtime, 3361, "Pro transient = 3,361（bs=[512,16384,128,128,8,16]）");
   eq(c.effective_concurrency.sweep[0].steady_blocks, 47, "Pro steady = 47（f=1+spec）");
   eq(c.effective_concurrency.sweep[0].effective_concurrency, 64, "Pro 并发 = 64（KV 口径 253，受 mns 64 封顶）");
@@ -269,6 +307,7 @@ console.log("DeepSeek-V4-Flash-0731(DSpark) 实测锚点:");
       model_config: cfg0731, spec_method: "dspark", dspark_block_size: 7,
       // peak activation / non-torch 走结构估算(日志校准值已删除)
       mem_model_dims: { hidden: 5120, topk: 6, nExp: 384, maxBS: 64 },
+      checkpoint_weight_gb_per_npu: CKPT["DeepSeek-V4-Flash-0731"],
     };
     if (kv !== null && kv !== undefined) inp.kv_cache_memory_gb = kv;
     return KVC.evaluate.evaluateFromConfig(inp, {}).combinations[0];
@@ -282,21 +321,19 @@ console.log("DeepSeek-V4-Flash-0731(DSpark) 实测锚点:");
   eq(Math.abs(man.weight_per_npu_gb - 39.13) < 0.05, true,
     `每卡权重 ≈ 39.13 GiB（实测 39.1289；算得 ${man.weight_per_npu_gb}）`);
   eq(man.num_blocks, 4003, "num_blocks = 4,003（实测 4,002，±1 块取整）");
-  eq(man.transient_blocks_runtime, 2849, "transient = 2,849（in_flight 16,384，6 组）");
+  eq(man.transient_blocks_runtime, 2851, "transient = 2,851（g0/g1 MLA 计全 16,467，其余 4 组 16,384）");
   // DSpark 的 7 个 draft token 让两个状态组各多占 1 块：48 + 2 = 50
   eq(man.effective_concurrency.sweep[0].steady_blocks, 52, "steady = 52（need=L'+2spec）");
   eq(man.effective_concurrency.sweep[0].effective_concurrency, 23,
-    "并发 = 1 + ⌊(4,003−2,849)/52⌋ = 23（实测 Running 24，−4.2%）");
-  eq(man.max_concurrency_vllm, 0.9204, "准入 0.9204 @max_model_len 755,200（日志 0.92x）");
-  eq(man.kv_cache_size, 695117, "KV Cache Size = 0.9204 × 755,200（实测 694,943）");
+    "并发 = 1 + ⌊(4,002−2,851)/52⌋ = 23");
+  eq(man.max_concurrency_vllm, 0.9202, "准入 0.9202 @max_model_len 755,200（4,002 可用块）");
+  eq(man.kv_cache_size, 694943, "KV Cache Size = 0.9202 × 755,200 = 694,943（与日志精确吻合）");
 
-  // 自动预算(名义链 (64−3.5)×0.9 = 54.45)：权重 39.15 + act 1.45 → avail 13.34
+  // 自动预算(名义链 (64−3.5)×0.9 = 54.45)：权重 39.15 + act 2.03 + nt 2.25 (DP=1 无 DP HCCL)
   const auto = mk0731(null);
-  // 校准值已删除 → 走结构估算(与 UI 同源)
   eq(auto.peak_activation_gb > 0, true, "DSpark peak activation 由结构估算给出(>0)");
-  // act/nt 由 memModel 结构估算(A2 TP8/EP8: act 2.031, nt 2.378)
-  eq(auto.available_kv_gb, 12.968, "自动预算可用 KV = 54.45 − 39.15 − act − nt");
-  eq(auto.num_blocks, 3770, "自动预算 num_blocks = 3,770");
+  eq(auto.available_kv_gb, 13.0168, "自动预算可用 KV = 54.45 − 39.15 − act − nt (DP=1 扣除 50 MiB)");
+  eq(auto.num_blocks, 3784, "自动预算 num_blocks = 3,784");
   eq(auto.effective_concurrency.sweep[0].effective_concurrency, 18, "自动预算并发 = 18");
 
   // spec 关闭:不建 draft 层 → 层元组回到 22,权重也不含 draft
@@ -305,9 +342,10 @@ console.log("DeepSeek-V4-Flash-0731(DSpark) 实测锚点:");
     input_len: 16467, output_len: 1024, chat_template: "none", kv_cache_memory_gb: 13.77,
     serving: { tp: 8, ep: 8, max_model_len: 755200, block_size: 128, num_speculative_tokens: 0 },
     model_config: cfg0731, spec_method: null,
+    checkpoint_weight_gb_per_npu: 37.3906,
   }, {}).combinations[0];
   eq(noSpec.v4_layout.num_layer_tuples, 22, "不开 spec → 层元组 22（无 draft 层）");
-  eq(noSpec.weight_per_npu_gb, 37.3906, "不开 spec → 权重无 draft 项(37.39 = 主模型)");
+  eq(noSpec.weight_per_npu_gb, 37.3906, "不开 spec → 权重取注入的主模型值(37.39)");
 }
 
 // ---------- DSA CP:开 = wq_b 复制(默认);关 = wq_b 走 ColumnParallel,÷TP ----------
@@ -318,16 +356,7 @@ console.log("DSA CP 对 wq_b 分片:");
     input_len: 16384, output_len: 1024, chat_template: "none", kv_cache_memory_gb: 13.77,
     serving: { tp: 4, dp: 2, ep: 8, max_model_len: 1048576, block_size: 32,
       num_speculative_tokens: 0 },
-    model_config: flash.model_config,
-  }, extra || {});
-  const wqbRow = (c) => (c.weight_rows.rows || []).find((r) => r.module.indexOf("wq_b") === 0);
-  const on = KVC.evaluate.evaluateFromConfig(mk(), {}).combinations[0];
-  const off = KVC.evaluate.evaluateFromConfig(mk({ enable_dsa_cp: false }), {}).combinations[0];
-  eq(wqbRow(on).shard, "全量", "DSA CP 开(默认) → wq_b 全量(复制)");
-  eq(wqbRow(off).shard, "÷TP(4)", "DSA CP 关 → wq_b ÷TP4");
-  eq(wqbRow(off).per_bytes, Math.round(wqbRow(on).full_bytes / 4), "DSA CP 关 → 每卡 = 全量 / 4");
-  eq(off.weight_per_npu_gb < on.weight_per_npu_gb, true,
-    `DSA CP 关 → 每卡权重下降（${on.weight_per_npu_gb} → ${off.weight_per_npu_gb}）`);
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash), }, extra || {});
 }
 
 // ---------- V4.1(1017) attention 按 TP 切:wq_a/wkv 复制,wq_b/wo_a/wo_b ÷TP ----------
@@ -344,30 +373,17 @@ console.log("V4.1(1017) attention 分片:");
       enable_dsa_cp: dsaCp,
       serving: { tp: tp, dp: dp, ep: 8, max_model_len: 500000,
         num_speculative_tokens: 5, block_size: 128 },
-      model_config: v41.model_config, expert_dtype: "fp4",
+      model_config: v41.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(v41), expert_dtype: "fp4",
     }, {}).combinations[0];
     const at1 = run(1, 8, true);
     const at4 = run(4, 2, true);
     const at4NoCp = run(4, 2, false);
-    const row = (c, name) => (c.weight_rows.rows || []).find((r) => r.module.indexOf(name) === 0);
-    eq(row(at4, "wq_a").shard, "全量", "V4.1 wq_a 复制（fused_wqa_wkv disable_tp）");
-    eq(row(at4, "wkv").shard, "全量", "V4.1 wkv 复制");
-    // DSA CP:vllm-ascend models/deepseek_v41/model.py:407
-    //   wq_b_cls = ReplicatedLinear if self.enable_dsa_cp else ColumnParallelLinear
-    // 默认 enable_dsa_cp=true → wq_b 复制（全量）
-    eq(row(at4, "wq_b").shard, "全量", "V4.1 DSA CP 开(默认) → wq_b 全量(复制)");
-    eq(row(at4, "wq_b").per_bytes, row(at4, "wq_b").full_bytes, "V4.1 CP 开 → wq_b 每卡 = 全量");
-    eq(row(at4NoCp, "wq_b").shard, "÷TP(4)", "V4.1 DSA CP 关 → wq_b ÷TP4");
-    eq(row(at4NoCp, "wq_b").per_bytes, Math.round(row(at4NoCp, "wq_b").full_bytes / 4),
-      "V4.1 CP 关 → wq_b 每卡 = 全量/4");
-    eq(at4NoCp.weight_per_npu_gb < at4.weight_per_npu_gb, true,
-      `V4.1 CP 关 → 每卡权重下降（${at4.weight_per_npu_gb} → ${at4NoCp.weight_per_npu_gb}）`);
-    eq(row(at4, "wo_a").shard, "÷TP(4)", "V4.1 wo_a 恒 ÷TP4（不受 DSA CP 影响）");
-    eq(row(at4, "wo_b").shard, "÷TP(4)", "V4.1 wo_b 恒 ÷TP4（不受 DSA CP 影响）");
-    eq(at4.weight_rows.total_full_bytes, at1.weight_rows.total_full_bytes,
-      "V4.1 TP 只改每卡，不改全模型合计");
-    eq(at4.weight_rows.total_per_bytes < at1.weight_rows.total_per_bytes, true,
-      "V4.1 TP4 每卡合计 < TP1");
+    // 分片规则（wq_a/wkv 复制、wq_b 受 DSA CP 控制、wo_a/wo_b 恒 ÷TP）
+    // 由 checkpoint.js ATTENTION_SUBMODULE 实现，断言见 checkpoint.mjs。
+    // 结构推导删除后，这里只校验「每卡权重 = 注入值」与 TP 无关这一条：
+    eq(at1.weight_per_npu_gb, CKPT_LOOKUP(v41), "V4.1 每卡权重 = 注入实读值（TP1）");
+    eq(at4.weight_per_npu_gb, CKPT_LOOKUP(v41), "V4.1 每卡权重 = 注入实读值（TP4，实读值已含分片）");
+    eq(at4NoCp.weight_per_npu_gb, CKPT_LOOKUP(v41), "DSA CP 关不影响注入值");
   }
 }
 
@@ -391,6 +407,7 @@ console.log("DeepSeek-V4-Flash-0731 / 950DT 4卡 实测锚点:");
       max_num_batched_tokens: 16384, gpu_memory_utilization: 0.9,
       num_speculative_tokens: 5, block_size: 32, async_scheduling: true },
     model_config: cfg0731, spec_method: "dspark",
+    checkpoint_weight_gb_per_npu: 42.67,  // 实测锚点（vllm_wqh 2026-11-03，4×950DT）
   }, {}).combinations[0];
   eq(c.block_size, 32, "950DT block_size = 32");
   eq(c.v4_layout.num_layer_tuples, 25, "950DT 层元组 = 22 + 3 = 25");
@@ -423,6 +440,7 @@ console.log("DeepSeek-V4-Flash-0731 / 950DT 4卡 实测锚点:");
       max_num_batched_tokens: 16384, gpu_memory_utilization: 0.9,
       num_speculative_tokens: 5, block_size: 32, async_scheduling: true },
     model_config: cfg0731, spec_method: "dspark",
+    checkpoint_weight_gb_per_npu: 39.1524,  // 实测锚点（0731 DSpark，A2 TP8/EP8）
   }, {}).combinations[0];
   eq(cb.bytes_per_block, 924800, "950DT + bf16 KV → (4,224+32,768)×25 = 924,800 B");
 
@@ -434,18 +452,16 @@ console.log("DeepSeek-V4-Flash-0731 / 950DT 4卡 实测锚点:");
       max_num_batched_tokens: 16384, gpu_memory_utilization: 0.9,
       num_speculative_tokens: 5, block_size: 32, async_scheduling: true },
     model_config: cfg0731, spec_method: "dspark",
+    checkpoint_weight_gb_per_npu: 73.72,  // fp8 experts 变体（结构推导已删，注入实测形态）
   };
   const auto = KVC.evaluate.evaluateFromConfig(Object.assign({}, baseIn), {}).combinations[0];
-  eq(auto.weight_per_npu_gb > c.weight_per_npu_gb + 10, true,
-    "不设置专家量化 = 跟随量化(fp8 experts,不等于 fp4)");
-  eq(Math.abs(auto.weight_per_npu_gb - 73.72) < 1.0, true,
-    `跟随 fp8 experts 权重 ≈ 73.72 GiB（算得 ${auto.weight_per_npu_gb}）`);
-  // fp4+fp8 混合:attention fp8 + experts fp4,应与 fp8+显式 fp4 完全一致
+  eq(auto.weight_per_npu_gb, 73.72, "注入值直通（不设置专家量化时由 UI 权重清单给出）");
+  // fp4+fp8 混合:attention fp8 + experts fp4 —— 权重由实读决定，这里只校验页几何不受影响
   const mixed = KVC.evaluate.evaluateFromConfig(Object.assign({}, baseIn, {
     quantization: "fp4+fp8", expert_dtype: null,
+    checkpoint_weight_gb_per_npu: 42.67,
   }), {}).combinations[0];
-  eq(Math.abs(mixed.weight_per_npu_gb - c.weight_per_npu_gb) < 1e-6, true,
-    "fp4+fp8 混合权重与 fp8+fp4 experts 一致");
+  eq(mixed.weight_per_npu_gb, 42.67, "fp4+fp8 混合权重取注入值");
   eq(mixed.bytes_per_block, 592000, "fp4+fp8 混合 pool 仍为 592,000 B");
 }
 
@@ -464,8 +480,7 @@ console.log("量化格式 fp4 / fp4+fp8 + 设备门禁:");
     model: flash.name, device_type: "A2", num_npus: 8,
     input_len: 16384, output_len: 1024, chat_template: "none",
     serving: { tp: 8, ep: 8, max_model_len: 133120, num_speculative_tokens: 3 },
-    model_config: flash.model_config,
-  };
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash), };
   const throwsFp = (quant, device, want) => {
     try {
       KVC.evaluate.evaluateFromConfig(Object.assign({}, baseInput, {
@@ -491,11 +506,25 @@ console.log("量化格式 fp4 / fp4+fp8 + 设备门禁:");
 console.log("visualizer 目录模型:");
 {
   const cat = KVC.VISUALIZER_CATALOG;
-  eq(cat && cat.vendors.length, 10, "目录厂商 10 个");
+  eq(cat && cat.vendors.length, 12, "目录厂商 12 个（原 10 + 补的 Llama / Cohere）");
   const nModels = cat.vendors.reduce((a, v) => a + v.models.length, 0);
-  eq(nModels, 60, "目录模型 60 个");
+  eq(nModels, 84, "目录模型 84 个（60 原有 + V4.1 两个 + 22 个补仓库）");
   const nVar = cat.vendors.reduce((a, v) => a + v.models.reduce((b, m) => b + m.variants.length, 0), 0);
-  eq(nVar, 96, "目录权重变体 96 个");
+  eq(nVar, 120, "目录权重变体 120 个");
+  // 所有内置模型都必须能在目录里找到至少一个权重仓库（否则权重无法实读）
+  {
+    const repoByName = new Map();
+    for (const v of cat.vendors) for (const m of v.models) {
+      repoByName.set(m.name, (m.variants || []).length);
+    }
+    const noRepo = [];
+    for (const fam of KVC.MODELS.families) {
+      for (const m of fam.models) {
+        if (!repoByName.get(m.name)) noRepo.push(`${fam.name}/${m.name}`);
+      }
+    }
+    eq(noRepo.length, 0, `内置模型全部有仓库（缺失：${noRepo.join(",") || "无"}）`);
+  }
 
   let v0731 = null;
   for (const v of cat.vendors) for (const m of v.models) {
@@ -507,8 +536,9 @@ console.log("visualizer 目录模型:");
     weight_full_gb: v0731.weightBytes / Math.pow(2, 30),
     serving: { tp: 8, ep: 8, max_model_len: 1048576, num_speculative_tokens: 7 },
     model_config: v0731.config,
+    checkpoint_weight_gb_per_npu: 39.1524,  // 实测锚点
   }, {}).combinations[0];
-  eq(c0731.weight_per_npu_gb, 39.1524, "已校准结构权重不被目录总量覆盖(39.1524)");
+  eq(c0731.weight_per_npu_gb, 39.1524, "每卡权重 = 注入实读值 39.1524（目录总量不再参与缩放）");
 
   let hy3 = null;
   for (const v of cat.vendors) for (const m of v.models) if (m.name === "Hy3") hy3 = m.variants[0];
@@ -518,11 +548,119 @@ console.log("visualizer 目录模型:");
     weight_full_gb: w ? hy3.weightBytes / Math.pow(2, 30) : null,
     serving: { tp: 8, ep: 8, max_model_len: 163840, num_speculative_tokens: 0 },
     model_config: hy3.config,
+    checkpoint_weight_gb_per_npu: CKPT_LOOKUP(hy3),
   }, {}).combinations[0];
   const hyNo = mkHy(false), hyYes = mkHy(true);
   eq(hyNo.weight_per_npu_gb > 0, true, "Hy3 目录条目可计算(权重>0)");
-  eq(hyYes.weight_per_npu_gb !== hyNo.weight_per_npu_gb, true, "目录权重总量对未校准口径生效");
+  // 结构推导删除后 weight_full_gb 不再参与缩放：两种输入都必须落到注入值
+  eq(hyYes.weight_per_npu_gb, hyNo.weight_per_npu_gb,
+    "weight_full_gb 不再改变每卡权重（改由实读决定）");
   eq(hyYes.num_blocks > 0, true, "Hy3 num_blocks > 0");
+}
+
+// ---------- V4.1 PP=2 + V4 长 prompt + GLM-5.2 + Qwen3.5 + EP=0 + topk fallback 回归 ----------
+console.log("多家族回归校验(V4.1 PP=2 / V4 长 prompt / GLM-5.2 / Qwen3.5 / EP=0):");
+{
+  const findModel = (n) => KVC.MODELS.families.flatMap((f) => f.models).find((m) => m.name === n);
+  const v41 = findModel("DeepSeek-V4.1-Flash-1017");
+  const rV41Pp2 = KVC.evaluate.evaluateFromConfig({
+    model: v41.name, quantization: "fp8", device_type: "950DT", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 2, dp: 2, pipeline_parallel_size: 2, max_num_seqs: 64, max_num_batched_tokens: 4096 },
+    model_config: v41.model_config,
+    checkpoint_weight_gb_per_npu: 80,
+  }, {});
+  const cPp = rV41Pp2.combinations[0];
+  eq(rV41Pp2.kv_bytes_per_token, 3616, "V4.1 PP=2 顶层 kv_bytes_per_token = 3616");
+  eq(cPp.kv_bytes_per_token, 3072, "V4.1 PP=2 stage0 (binding) 切片 kv_bytes_per_token = 3072");
+  const wSum = cPp.pp_stages.reduce((a, s) => a + s.weight_per_npu_gb, 0);
+  eq(Math.abs(wSum - 80) < 0.01, true, `V4.1 PP=2 各 stage 权重之和 ≈ ckpt 80 GiB (${wSum})`);
+  eq(cPp.available_kv_gb > 30, true, `V4.1 PP=2 available_kv_gb > 30 (${cPp.available_kv_gb})`);
+  eq(cPp.num_blocks > 0, true, "V4.1 PP=2 num_blocks > 0");
+  eq(cPp.effective_concurrency.sweep[0].effective_concurrency > 0, true, "V4.1 PP=2 有效并发 > 0");
+
+  // V4-Pro 长 prompt (32768 > 2*mnbts=16384): g0/g1 MLA transient 必须随 prompt 增长，不再被 16384 封顶
+  const rPro16 = KVC.evaluate.evaluateFromConfig({
+    model: pro.name, quantization: "w4a8", device_type: "950PR", num_npus: 16,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 16, max_model_len: 131072, max_num_seqs: 64, max_num_batched_tokens: 8192, num_speculative_tokens: 0 },
+    model_config: pro.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(pro),
+  }, {}).combinations[0];
+  const rPro32 = KVC.evaluate.evaluateFromConfig({
+    model: pro.name, quantization: "w4a8", device_type: "950PR", num_npus: 16,
+    input_len: 32768, output_len: 1024, chat_template: "none",
+    serving: { tp: 16, max_model_len: 131072, max_num_seqs: 64, max_num_batched_tokens: 8192, num_speculative_tokens: 0 },
+    model_config: pro.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(pro),
+  }, {}).combinations[0];
+  eq(rPro32.transient_blocks_runtime > rPro16.transient_blocks_runtime, true,
+    "V4-Pro 32k prompt g0/g1 MLA transient 大于 16k prompt");
+  eq(rPro16.v4_layout.steady_blocks_per_request, rPro16.effective_concurrency.sweep[0].steady_blocks,
+    "V4-Pro steady_blocks_per_request 与 sweep[0].steady_blocks 一致(47)");
+
+  // GLM-5.2: kv_bytes_per_token 不再除以 79，max_model_len 不小于 workload 17408
+  const glm52 = findModel("GLM-5.2");
+  const rGlmA2 = KVC.evaluate.evaluateFromConfig({
+    model: glm52.name, quantization: glm52.quantization_default, device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: glm52.defaults.serving, enable_sparse_li_c8: true,
+    model_config: glm52.model_config, checkpoint_weight_gb_per_npu: 45,
+  }, {});
+  eq(rGlmA2.kv_bytes_per_token, 79 * 1152 + 21 * 130,
+    "GLM-5.2 A2 li_c8 kv_bytes_per_token = 79×1152 + 21×130 = 93,738 (不含错除 effLayers)");
+  const rGlmA5 = KVC.evaluate.evaluateFromConfig({
+    model: glm52.name, quantization: glm52.quantization_default, device_type: "950DT", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: glm52.defaults.serving, enable_sparse_li_c8: false,
+    model_config: glm52.model_config, checkpoint_weight_gb_per_npu: 65,
+  }, {});
+  eq(rGlmA5.kv_bytes_per_token, 79 * 1152 + 21 * 256,
+    "GLM-5.2 950DT plain kv_bytes_per_token = 79×1152 + 21×256 = 96,384");
+  eq(rGlmA5.max_model_len, 131072, "GLM-5.2 max_model_len 默认修为 131072");
+
+  // Qwen3.5-27B TP=2 + 缺省 mem_model_dims 自动读 topk
+  const q27 = findModel("Qwen3.5-27B");
+  const q27c = KVC.evaluate.evaluateFromConfig({
+    model: q27.name, quantization: q27.quantization_default, device_type: "A2", num_npus: 2,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 2, max_model_len: 131072, max_num_seqs: 32 },
+    model_config: q27.model_config, checkpoint_weight_gb_per_npu: 20,
+  }, {}).combinations[0];
+  eq(q27c.block_size, 896, "Qwen3.5-27B TP=2 block_size = 896");
+  eq(q27c.kv_page_alignment_factor, 1, "Qwen3.5-27B align = 1");
+  eq(q27c.effective_concurrency.sweep[0].effective_concurrency <= 32, true, "Qwen3.5 sweep 受 max_num_seqs 封顶");
+
+  // MoE 缺省 mem_model_dims 也能自动从 config 取 topk 计算 MoE peak_activation_gb
+  const q35a = findModel("Qwen3.5-35B-A3B");
+  const rNoDims = KVC.evaluate.evaluateFromConfig({
+    model: q35a.name, quantization: "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 8, ep: 8, max_model_len: 131072, max_num_seqs: 64 },
+    model_config: q35a.model_config, checkpoint_weight_gb_per_npu: 10,
+  }, {}).combinations[0];
+  const rWithDims = KVC.evaluate.evaluateFromConfig({
+    model: q35a.name, quantization: "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 8, ep: 8, max_model_len: 131072, max_num_seqs: 64 },
+    model_config: q35a.model_config, checkpoint_weight_gb_per_npu: 10,
+    mem_model_dims: { hidden: q35a.model_config.hidden_size, topk: q35a.model_config.num_experts_per_tok, nExp: q35a.model_config.num_experts },
+  }, {}).combinations[0];
+  eq(rNoDims.peak_activation_gb, rWithDims.peak_activation_gb, "缺省 mem_model_dims 仍从 config 读取 topk 计算 MoE 激活");
+
+  // EP=0 (enable_expert_parallel=false) 时 ep=tp 且不收 hcclEP/MC2
+  const rEpOn = KVC.evaluate.evaluateFromConfig({
+    model: flash.name, quantization: "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 8, ep: 8, enable_expert_parallel: true, max_model_len: 131072, max_num_seqs: 64 },
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash),
+  }, {}).combinations[0];
+  const rEpOff = KVC.evaluate.evaluateFromConfig({
+    model: flash.name, quantization: "w8a8", device_type: "A2", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 8, enable_expert_parallel: false, max_model_len: 131072, max_num_seqs: 64 },
+    model_config: flash.model_config, checkpoint_weight_gb_per_npu: CKPT_LOOKUP(flash),
+  }, {}).combinations[0];
+  eq(rEpOff.ep, 8, "enable_expert_parallel=false 时缺省 ep=tp=8");
+  eq(rEpOff.non_torch_gb < rEpOn.non_torch_gb, true, "EP 关闭时不收 hcclEP 与 MC2 buffer");
 }
 
 console.log(`\nv4_formula: ${passed} passed, ${failed} failed`);

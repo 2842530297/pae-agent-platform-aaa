@@ -3,7 +3,7 @@
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
-  const { dget } = KVC.util;
+  const { dget, numOrNull: num } = KVC.util;
 
   // vLLM reports HBM in GiB (2^30). HBM↔bytes 用 2^30(非 1e9),num_blocks 才与
   // vLLM "Available KV cache memory" / "# GPU blocks" 对齐。
@@ -14,26 +14,33 @@
   // 键直接用下拉框的显示名(A2/A3/950PR/950DT),不再用 a2/a5-dt 这类别名
   const DEVICE_HBM_GB = { A2: 64, A3: 64, "950PR": 128, "950DT": 96 };
 
-  // chat 模板的固定 token 开销。取值来自 2026-10-30 在 vllm-ascend v0.30.0 +
-  // DeepSeek-V4 上的实测（渲染空内容即得，与用户内容无关）：
-  //   none             —— 裸 prompt（/v1/completions），不加 token
-  //   chat-thinking    —— /v1/chat/completions 默认（thinking 开）= 1 BOS + 79 提示词 + 3 特殊 token
-  //   chat-no-thinking —— chat 模板 + enable_thinking=false = BOS + 两个角色标记 + </think>
-  // 只对 DSV4 的模板成立；其它模型请按各自 tokenizer 核对后再启用。
-  const CHAT_TEMPLATE_TOKENS = { none: 0, "chat-thinking": 83, "chat-no-thinking": 4 };
-
-  /** 模板模式 → 固定 token 增量；未知模式按 0（裸 prompt）处理。 */
-  function chatTemplateTokens(mode) {
-    const key = String(mode || "none");
-    return Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, key)
-      ? CHAT_TEMPLATE_TOKENS[key] : 0;
-  }
-
-  const num = (v) => {
-    if (v === null || v === undefined || v === "") return null;
-    const x = Number(v);
-    return Number.isFinite(x) ? x : null;
+  // chat 模板的固定 token 开销，按模板族（= model_config.model_type）分组。
+  // 只有实测过的族才给数值；未登记的族返回 null（未知），由调用方降级为 0 并在 UI 提示。
+  //   none             —— 裸 prompt（/v1/completions），不加 token，所有族恒 0
+  //   chat-thinking    —— /v1/chat/completions 默认（thinking 开）
+  //   chat-no-thinking —— chat 模板 + enable_thinking=false
+  //
+  // DeepSeek-V4（2026-10-30 实测渲染空内容，与用户内容无关）：
+  //   thinking 开 = 1 BOS + 79 提示词 + 3 特殊 token = 83；关 = BOS + 两个角色标记 + </think> = 4
+  // DeepSeek-V4.1-Flash-1017（2026-11-12 bench 反算）：
+  //   total input ÷ 640 = 16,414，减 random 16,384 ⇒ thinking 开 = 30。
+  //   关 thinking 的分支未校准（模板与 V4 不同，不能搬运 V4 的 4），置 null。
+  const CHAT_TEMPLATE_TOKENS = {
+    deepseek_v4: { none: 0, "chat-thinking": 83, "chat-no-thinking": 4 },
+    deepseek_v41: { none: 0, "chat-thinking": 30, "chat-no-thinking": null },
   };
+
+  /** 模板模式 + 模型族 → 固定 token 增量。
+   *  none 恒 0；族或模式未登记时返回 null（表示"未校准"，调用方按 0 计并提示）。 */
+  function chatTemplateTokens(mode, modelType) {
+    const key = String(mode || "none");
+    if (key === "none") return 0;
+    const fam = String(modelType || "").toLowerCase();
+    const row = Object.prototype.hasOwnProperty.call(CHAT_TEMPLATE_TOKENS, fam)
+      ? CHAT_TEMPLATE_TOKENS[fam] : null;
+    if (!row || !Object.prototype.hasOwnProperty.call(row, key)) return null;
+    return row[key];
+  }
 
   function loadMemoryDefaults() {
     return KVC.DATA.memoryDefaults;
@@ -85,8 +92,10 @@
           // DSA indexer:index_head_dim × index_num_key_heads × dtype,只在 full indexer 层
           const idxDim = num(dget(profile, "index_head_dim", null));
           const idxHeads = Math.trunc(num(dget(profile, "index_num_key_heads", null)) || 1);
-          const hasDsa = dget(profile, "index_topk", null) !== null
-            && dget(profile, "index_topk", null) !== undefined;
+          const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
+          const hasDsa = (dget(profile, "index_topk", null) !== null
+            && dget(profile, "index_topk", null) !== undefined)
+            || ((mt === "glm_moe_dsa" || mt === "deepseek_v32") && idxDim > 0);
           let idx = 0, idxLayers = 0;
           if (hasDsa && idxDim) {
             // indexer_types 里 full 的层才独立建 cache;缺省按全 full
@@ -94,7 +103,9 @@
             idxLayers = (Array.isArray(types) && types.length >= nL)
               ? types.slice(0, nL).filter((t) => String(t).toLowerCase() === "full").length
               : nL;
-            idx = idxLayers * idxDim * idxHeads * dtypeB;
+            // DeepseekV32IndexerCache: fp8(1B) pairs with 4B fp32 scale per 128-dim block
+            const scaleB = dtypeB === 1 ? Math.max(1, Math.floor(idxDim / 128)) * 4 : 0;
+            idx = idxLayers * idxHeads * (idxDim * dtypeB + scaleB);
           }
           return {
             bpt: main + idx,

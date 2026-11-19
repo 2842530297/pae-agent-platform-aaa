@@ -280,6 +280,7 @@
   setProfile(moeNodes, 'gu', PROF_QMM);
   setProfile(moeNodes, 'down', PROF_QMM);
   setProfile(moeNodes, 'gs', PROF_MM);
+  setProfile(moeNodes, 'swiglu', ['SwiGlu']);
   setProfile(moeNodes, 'sswiglu', ['SwiGlu']);
   setProfile(moeNodes, 'ssig', PROF_SIG);
   setProfile(moeNodes, 'smul', ['aclnnMul_MulAiCore_Mul']);

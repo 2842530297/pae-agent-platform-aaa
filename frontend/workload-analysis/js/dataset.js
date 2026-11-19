@@ -97,8 +97,10 @@ function () {
    *      并入同一注意窗（单独 Gemma 窗 + Gemma+MatMulV3 窗不再拆成层）。
    *  29 = 模型库加入 A5-Step（11×(DSA×3+SFA)+DSA×3 = 47 层）；step 模块链
    *      （首层 RmsNorm + fused_add_rms_norm_cast 交替注意/FFN·MoE）；前处理 =
-   *      slot_mapping ~ 首个 RmsNorm；后处理 = 末层至下一 slot_mapping。 */
-  var ENGINE_VER = 29;
+   *      slot_mapping ~ 首个 RmsNorm；后处理 = 末层至下一 slot_mapping。
+   *  30 = 重复出现的算子先切层，再按结构路径对单层（融合算子外层 profile 与 inner
+   *      两条路都算同一步）。层数对不上模型库、但路径对上时，按其中一次前向标注。 */
+  var ENGINE_VER = 30;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -650,7 +652,7 @@ function () {
     // 整模型未命中时尝试 PP 前缀分片（单卡 whole 开 PP：L = 整模型前 ceil(layers/s) 层）
     var primary = null, primaryIdx = 0, best = null;
     var layers = null, matched = null, ppPrefix = null;
-    var skipHead = 0, skipTail = 0;
+    var skipHead = 0, skipTail = 0, repeated = 0;
     for (var qi = 0; qi < modelPasses.length; qi++) {
       var ws = modelWindowsOfPass(seg, modelPasses[qi].p);
       var u = unitsOfWindows(ws);
@@ -658,12 +660,31 @@ function () {
         scheme: seg.scheme, sem: sem,
         tailCard: (seg.markers.argMaxAll || []).length > 0 // 含采样头 = 末 stage 卡（后缀分片判别用）
       }); // 数组形态：层数 + 单位形态 + PP 前/末段分片
+      if (!mm.model && seg.repeatMatch && seg.repeatMatch.modelId) {
+        var rm = seg.repeatMatch;
+        for (var rmi = 0; rmi < models.length; rmi++) {
+          if (models[rmi].id !== rm.modelId || models[rmi].layers !== rm.layers) continue;
+          if (u.units.length > rm.layers && u.units.length % rm.layers === 0) {
+            var head = u.units.slice(0, rm.layers);
+            if (formMatches(models[rmi], head)) {
+              mm = {
+                model: models[rmi],
+                layers: rm.layers,
+                skipTail: u.units.length - rm.layers,
+                repeats: u.units.length / rm.layers
+              };
+            }
+          }
+          break;
+        }
+      }
       if (!layers && mm.model) { // 首个匹配的 chunk = primary
         primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; layers = mm.model.layers;
         matched = mm.model;
         ppPrefix = mm.ppPrefix || null;
         skipHead = mm.skipHead || 0;
         skipTail = mm.skipTail || 0;
+        repeated = mm.repeats || 0;
         best = u;
         if (skipHead) best = { units: u.units.slice(skipHead), nPair: u.nPair, nWin: u.nWin, pairForm: u.pairForm };
         else if (skipTail) best = { units: u.units.slice(0, u.units.length - skipTail), nPair: u.nPair, nWin: u.nWin, pairForm: u.pairForm };
@@ -710,6 +731,10 @@ function () {
         (sameCnt.length ? '；层数与 ' + sameCnt.join('/') + ' 相同但单位形态不符' : '') +
         '；若该卡开启了 PP（流水线并行）则仅含部分层（前缀/末段分片未命中），' +
         '导入同 run 全部 stage 卡目录可按各 stage 层数之和重建整模型');
+    }
+    if (repeated > 1 && matched) {
+      warnings.push('同一 chunk 内 ' + matched.id + ' 完整重复 ' + repeated +
+        ' 次（没有 slot_mapping 切开），按其中一次的 ' + matched.layers + ' 层识别');
     }
     if (ppPrefix) { // PP 前缀分片命中：单卡只含一个 stage 的层，整模型按推断标注
       // 末 stage 判别：lm_head/采样头只在末 stage 执行 → 卡内含 ArgMax 即尾部分片

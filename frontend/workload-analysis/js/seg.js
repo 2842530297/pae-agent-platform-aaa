@@ -1870,13 +1870,29 @@ function () {
       ensurePhase(passes); // 主模型 chunk 必标 Prefill/Decode（现有+未来模型同一规则）
     }
 
+    var repeatMatch = null;
+    var layerRepeat = g.PA && g.PA.layerRepeat;
+    if (!layerRepeat && typeof require === 'function') {
+      try { layerRepeat = require('./layer-repeat.js'); } catch (eLR) { layerRepeat = null; }
+    }
+    if (layerRepeat && nKernels >= 80) {
+      var timedLR = [];
+      for (var lri = 1; lri < rowN.length; lri++) {
+        if (!rowN[lri] || isNaN(rowS[lri])) continue;
+        timedLR.push({ name: rowN[lri], s: rowS[lri] });
+      }
+      timedLR.sort(function (a, b) { return a.s - b.s; });
+      try { repeatMatch = layerRepeat.analyze(timedLR); } catch (eAn) { repeatMatch = null; }
+    }
+
     return {
       map: map, rows: rows,
       nKernels: nKernels, nWithTime: nWithTime, minStart: minStart,
       windows: wins, passes: passes,
       markers: { cast: cast, argMaxExact: argMaxExact, argMaxAll: argMaxAll, hcPreStart: hcPreStart, slotMap: slotMap },
       unpairedPre: unpairedPre.length, unpairedPost: unpairedPost.length,
-      mode: mode, scheme: scheme, probe: probe, warnings: warnings
+      mode: mode, scheme: scheme, probe: probe, warnings: warnings,
+      repeatMatch: repeatMatch
     };
   }
 

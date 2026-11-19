@@ -1,0 +1,4530 @@
+{
+  "id": "qwen3_x_27B",
+  "order": [
+    {
+      "id": "embed",
+      "name": "Embedding",
+      "steps": [
+        {
+          "id": "idx",
+          "name": "Index",
+          "profile": [
+            "aclnnIndex_IndexAiCore_Index"
+          ]
+        },
+        {
+          "id": "ge",
+          "name": "GreaterEqual",
+          "profile": [
+            "aclnnGeScalar_GreaterEqual_GreaterEqual"
+          ]
+        },
+        {
+          "id": "lt",
+          "name": "Less",
+          "profile": [
+            "aclnnLtScalar_LessAiCore_Less"
+          ]
+        },
+        {
+          "id": "land",
+          "name": "LogicalAnd",
+          "profile": [
+            "aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd"
+          ]
+        },
+        {
+          "id": "sub",
+          "name": "Sub",
+          "profile": [
+            "aclnnSub_SubAiCore_Sub",
+            "aclnnSubs_SubAiCore_Sub"
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul",
+            "aclnnMuls_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "emb",
+          "name": "GatherV2",
+          "profile": [
+            "aclnnEmbedding_EmbeddingAiCore_Embedding",
+            "aclnnEmbedding_GatherV2AiCore_GatherV2"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 1,
+      "to": 3,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 4,
+      "to": 4,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 5,
+      "to": 7,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 8,
+      "to": 8,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 9,
+      "to": 11,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 12,
+      "to": 12,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 13,
+      "to": 15,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 16,
+      "to": 16,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 17,
+      "to": 19,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 20,
+      "to": 20,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 21,
+      "to": 23,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 24,
+      "to": 24,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 25,
+      "to": 27,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 28,
+      "to": 28,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 29,
+      "to": 31,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 32,
+      "to": 32,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 33,
+      "to": 35,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 36,
+      "to": 36,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 37,
+      "to": 39,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 40,
+      "to": 40,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 41,
+      "to": 43,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 44,
+      "to": 44,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 45,
+      "to": 47,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 48,
+      "to": 48,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 49,
+      "to": 51,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 52,
+      "to": 52,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 53,
+      "to": 55,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 56,
+      "to": 56,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 57,
+      "to": 59,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 60,
+      "to": 60,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 61,
+      "to": 63,
+      "attn": "gdn",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "ba",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qkv",
+                "name": "F.linear",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "core",
+          "name": "qwen_gdn_attention_core",
+          "profile": [
+            "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+            "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "conv",
+                    "name": "causal_conv1d_update",
+                    "profile": [
+                      "CausalConv1d"
+                    ]
+                  },
+                  {
+                    "parallel": [
+                      [
+                        {
+                          "id": "l2k",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ],
+                      [
+                        {
+                          "id": "l2q",
+                          "name": "l2norm_fwd",
+                          "profile": [
+                            "l2norm_fwd_kernel2"
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "gating",
+                    "name": "fused_gdn_gating",
+                    "profile": [
+                      "fused_gdn_gating_kernel"
+                    ]
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rec",
+              "name": "recurrent_gated_delta_rule",
+              "profile": [
+                "aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkGatedDeltaRuleFwdPrepare_ChunkGatedDeltaRuleFwdPrepare",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdH_ChunkFwdH",
+                "aclnnChunkGatedDeltaRuleFwd_ChunkFwdO_ChunkFwdO"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "rms",
+          "name": "layer_norm_fwd_npu",
+          "profile": [
+            "_layer_norm_fwd_1pass_kernel_npu"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 64,
+      "to": 64,
+      "attn": "full",
+      "mlp": "mlp",
+      "steps": [
+        {
+          "id": "nin",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "qkv",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "triton_split_qkv_rmsnorm_mrope",
+          "profile": [
+            "split_qkv_rmsnorm_mrope_kernel"
+          ],
+          "inner": [
+            {
+              "parallel": [
+                [
+                  {
+                    "id": "kn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ],
+                [
+                  {
+                    "id": "qn",
+                    "name": "npu_gemma_rms_norm"
+                  }
+                ]
+              ]
+            },
+            {
+              "id": "rope",
+              "name": "triton_mrope"
+            }
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "cacheop",
+                "name": "npu_scatter_pa_kv_cache",
+                "profile": [
+                  "aclnnScatterPaKvCache_ScatterPaKvCache_ScatterPaKvCache",
+                  "_scatter_k_scale_kernel"
+                ]
+              },
+              {
+                "id": "fia",
+                "name": "npu_fused_infer_attention_score",
+                "profile": [
+                  "QuantFlashAttn",
+                  "QuantFlashAttnMetadata"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "sig",
+                "name": "Sigmoid",
+                "profile": [
+                  "aclnnSigmoid_SigmoidAiCore_Sigmoid"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "o",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant",
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "RmsNorm"
+          ]
+        },
+        {
+          "id": "gu",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "swiglu",
+          "name": "npu_swiglu",
+          "profile": [
+            "SwiGlu"
+          ]
+        },
+        {
+          "id": "down",
+          "name": "F.linear",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fnorm",
+      "name": "Final Norm",
+      "steps": [
+        {
+          "id": "nn",
+          "name": "npu_add_rms_norm_bias",
+          "profile": [
+            "aclnnAddRmsNorm_AddRmsNorm_AddRmsNorm",
+            "aclnnAddRmsNormDynamicQuantV2_AddRmsNormDynamicQuantAiCore_AddRmsNormDynamicQuant"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lmhead",
+      "name": "LM Head",
+      "steps": [
+        {
+          "id": "lg",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "am",
+          "name": "ArgMaxV2",
+          "profile": [
+            "_categorical_sample_kernel",
+            "_categorical_prepare_mass_kernel"
+          ]
+        }
+      ]
+    }
+  ]
+}

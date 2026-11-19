@@ -1,0 +1,5092 @@
+{
+  "id": "deepseek_v41_flash",
+  "order": [
+    {
+      "id": "embed",
+      "name": "Embedding",
+      "steps": [
+        {
+          "id": "idx",
+          "name": "Index",
+          "profile": [
+            "aclnnIndex_IndexAiCore_Index"
+          ]
+        },
+        {
+          "id": "ge",
+          "name": "GreaterEqual",
+          "profile": [
+            "aclnnGeScalar_GreaterEqual_GreaterEqual"
+          ]
+        },
+        {
+          "id": "lt",
+          "name": "Less",
+          "profile": [
+            "aclnnLtScalar_LessAiCore_Less"
+          ]
+        },
+        {
+          "id": "land",
+          "name": "LogicalAnd",
+          "profile": [
+            "aclnnBitwiseAndTensor_LogicalAndAiCore_LogicalAnd"
+          ]
+        },
+        {
+          "id": "sub",
+          "name": "Sub",
+          "profile": [
+            "aclnnSub_SubAiCore_Sub",
+            "aclnnSubs_SubAiCore_Sub"
+          ]
+        },
+        {
+          "id": "mul",
+          "name": "Mul",
+          "profile": [
+            "aclnnMul_MulAiCore_Mul",
+            "aclnnMuls_MulAiCore_Mul"
+          ]
+        },
+        {
+          "id": "emb",
+          "name": "GatherV2",
+          "profile": [
+            "aclnnEmbedding_GatherV2AiCore_GatherV2"
+          ]
+        },
+        {
+          "id": "rep",
+          "name": "unsqueeze + repeat"
+        }
+      ]
+    },
+    {
+      "from": 1,
+      "to": 1,
+      "attn": "swa",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 2,
+      "to": 2,
+      "attn": "swa",
+      "mlp": "moe",
+      "engram": true,
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 3,
+      "to": 3,
+      "attn": "c2",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "acmp",
+                "name": "compressor",
+                "inner": [
+                  {
+                    "id": "proj",
+                    "name": "F.linear wkv/wgate",
+                    "profile": [
+                      "aclnnMatmul_MatMulCommon_MatMulV2",
+                      "aclnnMatmul_MatMulV3Common_MatMulV3"
+                    ]
+                  },
+                  {
+                    "id": "pool",
+                    "name": "compressor_from_projected",
+                    "profile": [
+                      "_pool_kernel",
+                      "_cache_update_kernel"
+                    ]
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 4,
+      "to": 8,
+      "attn": "c2c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 9,
+      "to": 9,
+      "attn": "c2",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "acmp",
+                "name": "compressor",
+                "inner": [
+                  {
+                    "id": "proj",
+                    "name": "F.linear wkv/wgate",
+                    "profile": [
+                      "aclnnMatmul_MatMulCommon_MatMulV2",
+                      "aclnnMatmul_MatMulV3Common_MatMulV3"
+                    ]
+                  },
+                  {
+                    "id": "pool",
+                    "name": "compressor_from_projected",
+                    "profile": [
+                      "_pool_kernel",
+                      "_cache_update_kernel"
+                    ]
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 10,
+      "to": 14,
+      "attn": "c2c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 15,
+      "to": 15,
+      "attn": "c2",
+      "mlp": "moe",
+      "engram": true,
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "acmp",
+                "name": "compressor",
+                "inner": [
+                  {
+                    "id": "proj",
+                    "name": "F.linear wkv/wgate",
+                    "profile": [
+                      "aclnnMatmul_MatMulCommon_MatMulV2",
+                      "aclnnMatmul_MatMulV3Common_MatMulV3"
+                    ]
+                  },
+                  {
+                    "id": "pool",
+                    "name": "compressor_from_projected",
+                    "profile": [
+                      "_pool_kernel",
+                      "_cache_update_kernel"
+                    ]
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 16,
+      "to": 20,
+      "attn": "c2c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 21,
+      "to": 21,
+      "attn": "c1",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "acmp",
+                "name": "compressor",
+                "inner": [
+                  {
+                    "id": "proj",
+                    "name": "F.linear",
+                    "profile": [
+                      "aclnnMatmul_MatMulCommon_MatMulV2",
+                      "aclnnMatmul_MatMulV3Common_MatMulV3"
+                    ]
+                  },
+                  {
+                    "id": "kvn",
+                    "name": "npu_rms_norm",
+                    "profile": [
+                      "RmsNorm"
+                    ]
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 22,
+      "to": 24,
+      "attn": "c1c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 25,
+      "to": 25,
+      "attn": "c1i",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 26,
+      "to": 28,
+      "attn": "c1c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 29,
+      "to": 29,
+      "attn": "c1i",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 30,
+      "to": 32,
+      "attn": "c1c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 33,
+      "to": 33,
+      "attn": "c1i",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 34,
+      "to": 36,
+      "attn": "c1c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 37,
+      "to": 37,
+      "attn": "c1i",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "parallel": [
+                  [
+                    {
+                      "id": "qa",
+                      "name": "npu_quant_matmul",
+                      "profile": [
+                        "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                        "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                      ]
+                    },
+                    {
+                      "id": "qn",
+                      "name": "npu_rms_norm_dynamic_quant",
+                      "profile": [
+                        "RmsNorm",
+                        "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                        "DynamicMxQuant"
+                      ]
+                    },
+                    {
+                      "parallel": [
+                        [
+                          {
+                            "id": "qb",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qrope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ],
+                        [
+                          {
+                            "id": "qli",
+                            "name": "npu_quant_matmul",
+                            "profile": [
+                              "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                              "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                            ]
+                          },
+                          {
+                            "id": "qirope",
+                            "name": "inplace_partial_rotary_mul",
+                            "profile": [
+                              "InplacePartialRotaryMul"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ],
+                  [
+                    {
+                      "id": "wts",
+                      "name": "F.linear",
+                      "profile": [
+                        "aclnnMatmul_MatMulCommon_MatMulV2",
+                        "aclnnMatmul_MatMulV3Common_MatMulV3"
+                      ]
+                    }
+                  ]
+                ]
+              },
+              {
+                "id": "li",
+                "name": "npu_quant_lightning_indexer_v3",
+                "profile": [
+                  "QuantLightningIndexerV2",
+                  "QuantLightningIndexer"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "from": 38,
+      "to": 40,
+      "attn": "c1c",
+      "mlp": "moe",
+      "steps": [
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "nin",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        },
+        {
+          "parallel": [
+            [
+              {
+                "id": "kvm",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "kvn",
+                "name": "npu_rms_norm",
+                "profile": [
+                  "RmsNorm"
+                ]
+              },
+              {
+                "id": "kvr",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ],
+            [
+              {
+                "id": "qa",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qn",
+                "name": "npu_rms_norm_dynamic_quant",
+                "profile": [
+                  "RmsNorm",
+                  "aclnnDynamicQuantV2_DynamicQuant_DynamicQuant",
+                  "DynamicMxQuant"
+                ]
+              },
+              {
+                "id": "qb",
+                "name": "npu_quant_matmul",
+                "profile": [
+                  "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+                  "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+                ]
+              },
+              {
+                "id": "qrope",
+                "name": "inplace_partial_rotary_mul",
+                "profile": [
+                  "InplacePartialRotaryMul"
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "id": "sfa",
+          "name": "npu_sparse_flash_mla",
+          "profile": [
+            "SparseFlashMla",
+            "mixed_quant_sparse_flash_mla"
+          ]
+        },
+        {
+          "id": "orope",
+          "name": "inplace_partial_rotary_mul",
+          "profile": [
+            "InplacePartialRotaryMul"
+          ]
+        },
+        {
+          "id": "oa",
+          "name": "npu_transpose_quant_batchmatmul",
+          "profile": [
+            "aclnnTransposeBatchMatMul_TransposeBatchMatMul_TransposeBatchMatMul",
+            "aclnnTransposeQuantBatchMatMul_TransposeQuantBatchMatMul_TransposeQuantBatchMatMul"
+          ]
+        },
+        {
+          "id": "ob",
+          "name": "npu_quant_matmul",
+          "profile": [
+            "aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3",
+            "aclnnQuantMatmulV5_QuantBatchMatmulV3_QuantBatchMatmulV3"
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        },
+        {
+          "id": "pre",
+          "name": "npu_hc_pre_v3",
+          "profile": [
+            "HcPre"
+          ],
+          "inner": [
+            {
+              "id": "flat",
+              "name": "flatten"
+            },
+            {
+              "id": "rms",
+              "name": "inv_rms",
+              "profile": [
+                "HcPreInvRms"
+              ]
+            },
+            {
+              "id": "lin",
+              "name": "F.linear",
+              "profile": [
+                "aclnnMatmul_MatMulV3Common_MatMulV3",
+                "aclnnMatmul_MatMulCommon_MatMulV2"
+              ]
+            },
+            {
+              "id": "sk",
+              "name": "hc_split_sinkhorn",
+              "profile": [
+                "HcPreSinkhorn"
+              ]
+            },
+            {
+              "id": "sum",
+              "name": "weighted sum"
+            }
+          ]
+        },
+        {
+          "id": "npost",
+          "name": "npu_rms_norm_cast",
+          "profile": [
+            "RmsNormCast"
+          ]
+        },
+        {
+          "id": "glinear",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "topk",
+          "name": "moe_gating_top_k_hash",
+          "profile": [
+            "MoeGatingTopKHash"
+          ]
+        },
+        {
+          "id": "fuse",
+          "name": "dispatch_ffn_combine",
+          "profile": [
+            "DispatchFFNCombine"
+          ],
+          "inner": [
+            {
+              "id": "disp",
+              "name": "dispatch"
+            },
+            {
+              "id": "gmm1",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "swiglu",
+              "name": "npu_swiglu_group_quant"
+            },
+            {
+              "id": "gmm2",
+              "name": "npu_grouped_matmul"
+            },
+            {
+              "id": "comb",
+              "name": "combine"
+            }
+          ]
+        },
+        {
+          "id": "op",
+          "name": "npu_hc_post",
+          "profile": [
+            "HcPost"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fnorm",
+      "name": "HC Collapse + Norm",
+      "steps": [
+        {
+          "id": "hh",
+          "name": "hc_collapse"
+        },
+        {
+          "id": "nn",
+          "name": "npu_rms_norm",
+          "profile": [
+            "RmsNorm"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lmhead",
+      "name": "LM Head",
+      "steps": [
+        {
+          "id": "lg",
+          "name": "F.linear",
+          "profile": [
+            "aclnnMatmul_MatMulCommon_MatMulV2",
+            "aclnnMatmul_MatMulV3Common_MatMulV3"
+          ]
+        },
+        {
+          "id": "am",
+          "name": "ArgMaxV2"
+        }
+      ]
+    }
+  ]
+}

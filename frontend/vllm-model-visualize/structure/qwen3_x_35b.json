@@ -265,7 +265,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -478,7 +481,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -723,7 +729,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -936,7 +945,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -1181,7 +1193,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -1394,7 +1409,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -1639,7 +1657,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -1852,7 +1873,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -2097,7 +2121,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -2310,7 +2337,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -2555,7 +2585,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -2768,7 +2801,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -3013,7 +3049,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -3226,7 +3265,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -3471,7 +3513,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -3684,7 +3729,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -3929,7 +3977,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -4142,7 +4193,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -4387,7 +4441,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",
@@ -4600,7 +4657,10 @@
               },
               {
                 "id": "swiglu",
-                "name": "npu_swiglu"
+                "name": "npu_swiglu",
+                "profile": [
+                  "SwiGlu"
+                ]
               },
               {
                 "id": "gmm2",

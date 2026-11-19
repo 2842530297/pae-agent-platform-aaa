@@ -16,11 +16,13 @@
 /* 相对路径按 parse.worker.js 所在目录（js/）解析 */
 var BASE = '';
 if (typeof importScripts === 'function') {
-  importScripts('util.js', 'csv.js', 'models.js', 'seg.js', 'stats.js');
+  importScripts('util.js', 'csv.js', 'models.js', 'structure-path.js', 'layer-repeat.js', 'seg.js', 'stats.js');
 } else if (typeof require === 'function') {
   // Node 测试直调 parseText（不启用 worker 运行时）
   var csv = require('./csv.js');
   var models = require('./models.js');
+  require('./structure-path.js');
+  require('./layer-repeat.js');
   var segMod = require('./seg.js');
   var stats = require('./stats.js');
 }
@@ -69,7 +71,8 @@ function slimSeg(seg) {
       argMaxAll: seg.markers.argMaxAll.map(function (m) { return { s: m.s, e: m.e }; }),
       hcPreStart: (seg.markers.hcPreStart || []).map(function (m) { return { s: m.s, e: m.e }; }),
       slotMap: (seg.markers.slotMap || []).map(function (m) { return { s: m.s, e: m.e }; })
-    }
+    },
+    repeatMatch: seg.repeatMatch || null
   };
 }
 

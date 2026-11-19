@@ -54,11 +54,38 @@
       if (Array.isArray(layerTypes) && layerTypes.length > 0) {
         const sl = layerTypes.slice(start, end);
         let nonKv = 0;
-        for (const t of sl) if (KVC.profile.NON_KV_LAYER_TYPES.has(String(t).toLowerCase())) nonKv++;
+        let sliding = 0;
+        for (const t of sl) {
+          const lt = String(t).toLowerCase();
+          if (KVC.profile.NON_KV_LAYER_TYPES.has(lt)) nonKv++;
+          else if (lt === "sliding_attention") sliding++;
+        }
         view.layer_types = sl;
         view.num_kv_layers = sl.length - nonKv;
         view.num_linear_attn_layers = nonKv;
         view.num_kv_layers_source = "layer_types";
+        if (sliding > 0) {
+          view.sliding_attention_layers = sliding;
+          view.full_attention_layers = view.num_kv_layers - sliding;
+          if (!last) view.mtp_sliding_layers = 0;
+        } else {
+          delete view.sliding_attention_layers;
+          delete view.full_attention_layers;
+          delete view.mtp_sliding_layers;
+        }
+      } else if (dget(profile, "num_linear_attn_layers", null) > 0) {
+        const totalL = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
+        const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
+        const gs = mt === "bailing_hybrid" ? 5 : 4;
+        const grouped = (mt === "bailing_hybrid" || mt === "kimi_linear")
+          ? Math.floor(totalL / gs) * gs : totalL;
+        let nonKv = 0;
+        for (let li = start; li < end; li++) {
+          if (li < grouped && (li + 1) % gs !== 0) nonKv++;
+        }
+        view.num_kv_layers = count - nonKv;
+        view.num_linear_attn_layers = nonKv;
+        view.has_linear_attention = nonKv > 0;
       } else {
         view.num_kv_layers = count;
         view.num_linear_attn_layers = 0;

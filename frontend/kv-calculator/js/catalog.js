@@ -42,13 +42,16 @@
     {
       base: "DeepSeek-V4-Pro",
       name: "DeepSeek-V4-Pro-0813",
-      note: "官方 checkpoint · MXFP8/MXFP4 · DSpark（参数待核）",
+      note: "官方 checkpoint · MXFP8/MXFP4 · DSpark · config 含 3 个 draft 层",
       quantization: "fp8",
       expert_dtype: "fp4",
       device_type: "950DT",
       num_npus: 16, tp: 16, ep: 16,
       serving: { num_speculative_tokens: 3 },
-      configPatch: null,
+      configPatch: {
+        compress_ratios_append: [0, 0],
+        expert_dtype: "fp4",
+      },
       engineDefaults: null,
     },
   ];
@@ -146,6 +149,10 @@
         const rows = v.models.map((mm, i) => {
           const lib = ours.get(mm.name);
           const e = lib ? Object.assign({}, lib) : synthCatalogEntry(mm.name, v.brand, mm);
+          if (lib && mm.variants && mm.variants[0] && mm.variants[0].config) {
+            // 非破坏性补齐：保留内置 models.js 全部字段，用目录 config 补充缺失结构字段（如 V4.1 engram / vision_config）
+            e.model_config = Object.assign({}, mm.variants[0].config, lib.model_config || {});
+          }
           e.catalogVariants = mm.variants || [];
           e.vendorOwner = v.owner || null;
           return { entry: e, catIdx: i };

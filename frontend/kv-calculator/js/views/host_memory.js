@@ -25,11 +25,21 @@
     return raw ? utilInnerConfig(raw) : {};
   }
 
-  /** Max Concurrency 之后的显存组成卡片:与 KPI 同在一个 4 列栅格里,追加在末尾。
+  /** Max Concurrency 之后的显存组成卡片:与 KPI 同在一个 4 列栅格里,幂等替换原有 .mem-kpi 卡片。
    *  item = [label, value, color, display?, sub?];后两项可覆盖默认的 GiB / 百分比。 */
   function renderMetrics(items, total) {
     const host = document.getElementById("kpi-tiles");
     if (!host) return;
+    // 幂等清理：先移除上次 renderMetrics 追加的 .mem-kpi 卡片，避免单独调用 hostMemory.render 时重复累加
+    if (typeof host.querySelectorAll === "function") {
+      const prev = host.querySelectorAll(".mem-kpi");
+      if (prev && prev.length) {
+        prev.forEach((node) => {
+          if (node && typeof node.remove === "function") node.remove();
+          else if (node && node.parentNode) node.parentNode.removeChild(node);
+        });
+      }
+    }
     const cards = items.map((it) => {
       const label = String(it[0]);
       const val = Number(it[1]) || 0;
@@ -91,18 +101,34 @@
       `${numTxt(nb)} 块`));
     if (isV41) {
       const v41 = c.v41_layout || {};
+      const asyncOnV41 = "async_scheduling" in v41 ? Boolean(v41.async_scheduling) : true;
       const admReq = zero ? 0 : (num(c.admission_required_blocks) || 0);
-      const held = zero ? 0 : (num(c.running_held_blocks_per_request)
+      const admGate = zero ? 0 : (num(v41.admission_gate_blocks) || admReq);
+      const multiChunk = zero ? 0 : (num(c.multi_chunk_peak_blocks) || num(c.prefill_chunk_blocks_per_request) || 0);
+      const heldEnd = zero ? 0 : (num(c.running_held_blocks_per_request)
         || num(sw0 && sw0.running_held_blocks) || steady);
+      const heldPeak = zero ? 0 : (num(c.peak_held_blocks_per_request)
+        || num(sw0 && sw0.peak_held_blocks) || heldEnd);
+      const heldStart = zero ? 0 : (num(c.start_held_blocks_per_request)
+        || num(sw0 && sw0.start_held_blocks) || heldEnd);
+      const sawDelta = zero ? 0 : Math.max(0, heldPeak - heldEnd);
+      const peakCtx = zero ? 0 : (num(c.peak_context_len) || promptLen);
+      const d1Conc = zero ? 0 : (num(c.decode1_peak_concurrent) || num(c.decode1_peak_blocks) || 0);
       const stateTerm = zero ? 0 : (num(v41.state_blocks_per_request) || 0);
       const fullAttn = zero ? 0 : (num(v41.full_attention_blocks_per_request) || steady);
       const swaGroups = zero ? 0 : (num(v41.sliding_window_groups) || 0);
-      const swaCap = zero ? 0 : (num(v41.sliding_window_blocks_per_request) || 66);
+      const swaCap = zero ? 0 : (num(v41.sliding_window_blocks_per_request) || 0);
       const prefillChunk = zero ? 0 : (num(c.prefill_chunk_blocks_per_request) || 0);
       const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      const draftSlots = zero ? 0 : Math.max(0, Math.trunc(num(v41.draft_slots) || 0));
       const heldDetail = (v41.running_held_detail && !zero) ? v41.running_held_detail : null;
       const finalCtx = heldDetail ? Math.trunc(heldDetail.final_context_tokens)
         : Math.trunc(promptLen || 0);
+      // kv_cache_manager.py:526-529: Sync/Async 均为 need_slot = final_context_tokens + 2*spec_tokens
+      const lookaheadExpr = `2 × spec_tokens(${numTxt(specTok)})`;
+      const procExpr = asyncOnV41
+        ? `final_context_tokens(${numTxt(finalCtx)}) − 2 − spec_tokens(${numTxt(specTok)})`
+        : `final_context_tokens(${numTxt(finalCtx)}) − 1`;
       rows.push(step("FullAttention 组 block数",
         `cdiv(full_num_tokens(prompt_tokens ${numTxt(inputLen)}), block_size(${bs}))`,
         `${numTxt(fullAttn)} 块`));
@@ -113,39 +139,56 @@
         + ` block_size(${bs})) + 1`,
         `${numTxt(swaCap)} 块 × ${numTxt(swaGroups)} 组`));
       rows.push(step("准入需求 block数",
-        `FullAttention(${numTxt(fullAttn)}) + state_blocks_per_request(${numTxt(stateTerm)})`
-        + ` + ${numTxt(swaGroups)} × SlidingWindow(${numTxt(swaCap)})`,
+        `max(gate(${numTxt(admGate)} = Full ${numTxt(fullAttn)} + state ${numTxt(stateTerm)} + ${numTxt(swaGroups)}×SWA ${numTxt(swaCap)}),`
+        + ` prefill_chunk(${numTxt(prefillChunk)}), multi_chunk_peak(${numTxt(multiChunk)}))`,
         `${numTxt(admReq)} 块`));
       rows.push(step("每请求prefill分块block数",
-        `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}) - draft_slots)`
+        `cdiv(min(prompt_tokens(${numTxt(inputLen)}), max_num_batched_tokens(${numTxt(mnbts)}) - draft_slots(${numTxt(draftSlots)}))`
         + ` + lookahead(${numTxt(specTok)}),`
-        + ` block_size(${bs})) × ${numTxt(1 + swaGroups)} + state_blocks_per_request(${numTxt(stateTerm)})`,
+        + ` block_size(${bs})) × ${numTxt(1 + swaGroups)} + state_blocks_per_request(${numTxt(stateTerm)})`
+        + (d1Conc > 0 ? `；Decode-1 瞬时峰=${numTxt(d1Conc)} 块` : ""),
         `${numTxt(prefillChunk)} 块`));
       rows.push(step("每请求decode占用block数(终态)",
         `cdiv(final_context_tokens(${numTxt(finalCtx)})`
-        + ` + 2 × spec_tokens(${numTxt(specTok)}), block_size(${bs}))`
+        + ` + ${lookaheadExpr}, block_size(${bs}))`
         + ` + state_blocks_per_request(${numTxt(stateTerm)})`
         + ` + ${numTxt(swaGroups)} × [ cdiv(final_context_tokens(${numTxt(finalCtx)})`
-        + ` + 2 × spec_tokens(${numTxt(specTok)}), block_size(${bs}))`
-        + ` − ⌊max(0, final_context_tokens(${numTxt(finalCtx)})`
-        + ` − 2 − spec_tokens(${numTxt(specTok)})`
+        + ` + ${lookaheadExpr}, block_size(${bs}))`
+        + ` − ⌊max(0, ${procExpr}`
         + ` − sliding_window(${zero ? 0 : (num(v41.sliding_window) || 128)}) + 1)`
         + ` ÷ block_size(${bs})⌋ ]`,
-        `${numTxt(held)} 块`));
-      rows.push(step("KV Cache限制最大并发",
-        `min(1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − admission_required_blocks(${numTxt(admReq)})`
-        + ` − shared_prefix_blocks(${numTxt(shared)})) ÷ running_held_blocks_per_request(${numTxt(held)})⌋,`
-        + ` ⌊(usable_blocks(${numTxt(usableNb)}) − shared_prefix_blocks(${numTxt(shared)})) ÷ running_held_blocks_per_request(${numTxt(held)})⌋)`,
+        `${numTxt(heldEnd)} 块`));
+      rows.push(step("解码周期锯齿峰值(零抢占基准)",
+        `max_{L ∈ [${numTxt(inputLen)}, ${numTxt(finalCtx)}]} held(L) @ L=${numTxt(peakCtx)}`
+        + `（起始 ${numTxt(heldStart)} / 终态 ${numTxt(heldEnd)} / 锯齿 +${numTxt(sawDelta)}）`,
+        `${numTxt(heldPeak)} 块`));
+      rows.push(step("KV Cache限制最大并发(锯齿安全)",
+        `min(1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − admission_required(${numTxt(admReq)})`
+        + ` − shared(${numTxt(shared)})) ÷ peak_held(${numTxt(heldPeak)})⌋,`
+        + ` ⌊(usable_blocks(${numTxt(usableNb)}) − shared(${numTxt(shared)})) ÷ peak_held(${numTxt(heldPeak)})⌋)`,
         `${numTxt(byBlocks)} 个`));
     } else if (isV4) {
       const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
-      const inFlight = specTok > 0 ? 1 + specTok : 0;
-      rows.push(step("每请求decode占用block数",
+      const asyncOnV4 = "async_scheduling" in rm ? Boolean(rm.async_scheduling) : true;
+      const inFlight = asyncOnV4 ? (1 + specTok) : 0;
+      const heldPeak = zero ? 0 : (num(c.peak_held_blocks_per_request)
+        || num(sw0 && sw0.peak_held_blocks) || steady);
+      const heldStart = zero ? 0 : (num(c.start_held_blocks_per_request)
+        || num(sw0 && sw0.start_held_blocks) || steady);
+      const sawDelta = zero ? 0 : Math.max(0, heldPeak - steady);
+      const peakCtx = zero ? 0 : (num(c.peak_context_len) || promptLen);
+      const multiChunk = zero ? 0 : (num(c.multi_chunk_peak_blocks) || trans);
+      const d1Conc = zero ? 0 : (num(c.decode1_peak_concurrent) || num(c.decode1_peak_blocks) || 0);
+      rows.push(step("每请求decode占用block数(终态)",
         `Σ_kv_groups(6) ⌈(context_len_tokens(${numTxt(promptLen)})`
-        + ` + lookahead_factor(2) × spec_tokens(${numTxt(specTok)})) ÷ group_block_size_g⌉`
+        + ` + 2 × spec_tokens(${numTxt(specTok)})) ÷ group_block_size_g⌉`
         + ` − Σ_windowed_groups ⌊max(0, context_len_tokens(${numTxt(promptLen)})`
         + ` − in_flight_tokens(${numTxt(inFlight)}) − window_g) ÷ group_block_size_g⌋`,
         `${numTxt(steady)} 块`));
+      rows.push(step("解码周期锯齿峰值(零抢占基准)",
+        `max_{L ∈ [${numTxt(inputLen)}, ${numTxt(promptLen)}]} held(L) @ L=${numTxt(peakCtx)}`
+        + `（起始 ${numTxt(heldStart)} / 终态 ${numTxt(steady)} / 锯齿 +${numTxt(sawDelta)}）`,
+        `${numTxt(heldPeak)} 块`));
       const sd = dget(c.v4_layout, "steady_dims", null) || {};
       const gb = (v) => numTxt(num(v) || 0);
       if (sd.mla_block) {
@@ -158,20 +201,49 @@
           + `</td></tr>`);
       }
       rows.push(step("每请求prefill占用block数",
-        `Σ_mla(2) ⌈private_prompt(${numTxt(inputLen)}) ÷ bs_g⌉`
-        + ` + Σ_win(4) ⌈min(prompt(${numTxt(inputLen)}), max_concurrent_batches(${numTxt(num(c.max_concurrent_batches) || 2)}) × mnbts(${numTxt(mnbts)})) ÷ bs_g⌉`,
+        `max(Check①, Check②, multi_chunk_peak=${numTxt(multiChunk)})`
+        + `（in_flight=${numTxt(num(c.max_concurrent_batches) || 2)} × mnbts(${numTxt(mnbts)})`
+        + (d1Conc > 0 ? `，Decode-1 并发瞬时峰=${numTxt(d1Conc)} 块` : "") + `）`,
         `${numTxt(trans)} 块`));
-      rows.push(step("KV Cache限制最大并发",
-        `min(1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − transient_blocks_per_request(${numTxt(trans)})`
-        + ` − shared_prefix_blocks(${numTxt(shared)})) ÷ steady_blocks_per_request(${numTxt(steady)})⌋,`
-        + ` ⌊(usable_blocks(${numTxt(usableNb)}) − shared_prefix_blocks(${numTxt(shared)})) ÷ steady_blocks_per_request(${numTxt(steady)})⌋)`,
+      rows.push(step("KV Cache限制最大并发(锯齿安全)",
+        `min(1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − transient_blocks(${numTxt(trans)})`
+        + ` − shared_prefix_blocks(${numTxt(shared)})) ÷ peak_held(${numTxt(heldPeak)})⌋,`
+        + ` ⌊(usable_blocks(${numTxt(usableNb)}) − shared_prefix_blocks(${numTxt(shared)})) ÷ peak_held(${numTxt(heldPeak)})⌋)`,
         `${numTxt(byBlocks)} 个`));
     } else {
-      rows.push(step("每请求占用block数",
-        `⌈context_len_tokens(${numTxt(promptLen)}) ÷ block_size(${bs})⌉`,
-        `${numTxt(steady)} 块`));
+      const specTok = zero ? 0 : Math.max(0, Math.trunc(num(kv.num_speculative_tokens) || 0));
+      const lookahead = 2 * specTok;
+      const overheadRt = zero ? 0 : (num(rm.overhead_runtime) || 0);
+      const swMeta = (!zero && rm.sliding_window) ? rm.sliding_window : null;
+      const admReqLeg = zero ? 0 : (num(sw0 && sw0.admission_required_blocks) || steady);
+      const heldPeakLeg = zero ? 0 : (num(sw0 && sw0.peak_held_blocks) || steady);
+      const sawDeltaLeg = zero ? 0 : Math.max(0, heldPeakLeg - steady);
+      if (swMeta) {
+        const fg = num(swMeta.full_groups) || 1;
+        const sg = num(swMeta.sliding_groups) || 0;
+        const swaHeld = num(swMeta.swa_held_per_group) || 0;
+        const swaAdm = num(swMeta.swa_adm_per_group) || 0;
+        const win = num(swMeta.window) || 512;
+        const backingNote = swMeta.kv_backing_mode === "v1_per_layer_scaled"
+          ? `；V1 非共享预算缩放 ×${swMeta.kv_budget_scale}` : "";
+        rows.push(step("每请求占用block数(SWA+Full)",
+          `${numTxt(fg)} × ⌈(context(${numTxt(promptLen)}) + 2×spec(${numTxt(specTok)})) ÷ block_size(${bs})⌉`
+          + ` + ${numTxt(sg)} × SWA(win=${numTxt(win)}, held=${numTxt(swaHeld)} 块, adm=${numTxt(swaAdm)} 块)`
+          + (overheadRt > 0 ? ` + overhead_runtime(${numTxt(overheadRt)})` : "")
+          + (sawDeltaLeg > 0 ? `；锯齿峰值=${numTxt(heldPeakLeg)} 块` : "")
+          + backingNote,
+          `${numTxt(heldPeakLeg)} 块`));
+      } else {
+        rows.push(step("每请求占用block数",
+          `⌈(context_len_tokens(${numTxt(promptLen)})`
+          + (lookahead > 0 ? ` + 2×spec(${numTxt(specTok)})` : "")
+          + `) ÷ block_size(${bs})⌉`
+          + (overheadRt > 0 ? ` + overhead_runtime(${numTxt(overheadRt)})` : ""),
+          `${numTxt(heldPeakLeg)} 块`));
+      }
       rows.push(step("KV Cache限制最大并发",
-        `⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − shared_prefix_blocks(${numTxt(shared)})) ÷ blocks_per_request(${numTxt(steady)})⌋`,
+        `min(1 + ⌊(usable_blocks(${numTxt(usableNb)} = ${numTxt(nb)}−1) − adm(${numTxt(admReqLeg)}) − shared(${numTxt(shared)})) ÷ held(${numTxt(heldPeakLeg)})⌋,`
+        + ` ⌊(usable_blocks(${numTxt(usableNb)}) − shared(${numTxt(shared)})) ÷ held(${numTxt(heldPeakLeg)})⌋)`,
         `${numTxt(byBlocks)} 个`));
     }
     const mnsTxt = mns != null ? numTxt(mns) : "—";
@@ -179,8 +251,18 @@
       ? `min(blocks_fit_per_rank(${numTxt(byBlocks)}) × DP(${dpEff}), max_num_seqs(${mnsTxt}))`
       : `min(blocks_fit_per_rank(${numTxt(byBlocks)}), max_num_seqs(${mnsTxt}))`;
     const concCapped = (conc != null && mns != null) ? Math.min(conc, mns) : conc;
-    rows.push(step("实际最大并发", capExpr,
+    rows.push(step("实际最大并发（锯齿零抢占）", capExpr,
       `${concCapped != null ? numTxt(concCapped) : "—"} 个`));
+    if (!zero && sw0 && (sw0.steady_end_concurrency != null || sw0.admission_wave1_concurrency != null)) {
+      const steadyEndC = sw0.steady_end_concurrency != null ? sw0.steady_end_concurrency : concCapped;
+      const wave1C = sw0.admission_wave1_concurrency != null ? sw0.admission_wave1_concurrency : steadyEndC;
+      if (steadyEndC !== concCapped || wave1C !== concCapped) {
+        rows.push(step("参考并发区间（终态 / Wave-1 波峰）",
+          `终态 held(${numTxt(sw0.running_held_blocks || sw0.steady_blocks)}) → ${numTxt(steadyEndC)} 个；`
+          + `准入起始 held(${numTxt(sw0.start_held_blocks || sw0.steady_blocks)}) 受 ⌊U/peak⌋ 封顶 → ${numTxt(wave1C)} 个`,
+          `${numTxt(steadyEndC)} / ${numTxt(wave1C)} 个`));
+      }
+    }
 
     cc.innerHTML =
       `<table class="data budget-table conc-table"><colgroup><col style="width:21%"><col style="width:57%">` +
@@ -189,12 +271,23 @@
       `<th>值</th></tr></thead><tbody>${rows.join("")}</tbody></table>` +
       (function singleMaxHtml() {
         const mml = zero ? 0 : (num(kv.max_model_len) || num(c.max_model_len) || 0);
-        const poolTokens = nb * bs;
-        const singleMax = mml > 0 ? Math.min(poolTokens, mml) : poolTokens;
-        const expr = mml > 0
-          ? `min(num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)},`
-            + ` max_model_len(${numTxt(mml)})) = ${numTxt(singleMax)} tokens`
-          : `num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)} tokens`;
+        const smDetail = (!zero && c.single_max_detail) ? c.single_max_detail : null;
+        const singleMax = zero ? 0
+          : (num(c.single_max_tokens) !== null ? num(c.single_max_tokens)
+            : (mml > 0 ? Math.min(nb * bs, mml) : nb * bs));
+        let expr;
+        if (smDetail && smDetail.max_tokens !== undefined) {
+          expr = `max L s.t. Check①(${numTxt(smDetail.check1_blocks)}) ≤ usable(${numTxt(usableNb)})`
+            + ` ∧ held(${numTxt(smDetail.held_blocks)}) ≤ usable(${numTxt(usableNb)})`
+            + (mml > 0 ? ` ∧ L ≤ max_model_len(${numTxt(mml)})` : "")
+            + ` ⇒ ${numTxt(singleMax)} tokens`;
+        } else {
+          const poolTokens = nb * bs;
+          expr = mml > 0
+            ? `min(num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)},`
+              + ` max_model_len(${numTxt(mml)})) = ${numTxt(singleMax)} tokens`
+            : `num_blocks(${numTxt(nb)}) × block_size(${bs}) = ${numTxt(poolTokens)} tokens`;
+        }
         return `<div class="single-max">` +
           `<div class="sm-head">可容纳最长token</div>` +
           `<div class="sm-value">${numTxt(singleMax)}</div>` +
@@ -280,7 +373,8 @@
     const maxModelLen = num(kv.max_model_len) || num(c.max_model_len) || 0;
     const poolTokens = poolBlocks * poolBlockSize;
     const singleMaxTokens = zero ? 0
-      : (maxModelLen > 0 ? Math.min(poolTokens, maxModelLen) : poolTokens);
+      : (num(c.single_max_tokens) !== null ? num(c.single_max_tokens)
+        : (maxModelLen > 0 ? Math.min(poolTokens, maxModelLen) : poolTokens));
     const g = (x) => F.fmtGiB(x, 3);
     const pct = deviceHbm ? ((total / deviceHbm) * 100).toFixed(1) : "—";
 
@@ -295,6 +389,7 @@
     }
 
     const B = (x) => `${Math.round(x).toLocaleString("en-US")} B`;
+    const gibv = (x) => `${F.fmtNum(x, 3)} GiB`;
     const steps = [];
     if (kvIdx) {
       const st = kvIdx.rows.map((r) =>
@@ -304,15 +399,18 @@
     {
       const actBase = mem.activationBaseBytes !== undefined ? mem.activationBaseBytes : (2 * 2 * hidden * mnbts);
       const actMoe = mem.activationMoeBytes !== undefined ? mem.activationMoeBytes
-        : (topk > 0 ? 4 * 2 * dp * mnbts * topk / Math.max(1, ep) * hidden : 0);
+        : (topk > 0 ? (enableEp ? 4 * 2 * dp * mnbts * topk / Math.max(1, ep) * hidden : 4 * 2 * mnbts * topk / Math.max(1, tp) * hidden) : 0);
       const st = [["① 基础项",
         `hidden_residual_buffers(2) × activation_dtype_bytes(2 B)`
         + ` × hidden_size(${hidden}) × max_num_batched_tokens(${mnbts})`,
         B(actBase)]];
       if (isMoeModel) {
         st.push(["② MoE 路由项",
-          `moe_activation_buffers(4) × activation_dtype_bytes(2 B) × DP(${dp})`
-          + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ EP(${ep}) × hidden_size(${hidden})`,
+          enableEp
+            ? `moe_activation_buffers(4) × activation_dtype_bytes(2 B) × DP(${dp})`
+              + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ EP(${ep}) × hidden_size(${hidden})`
+            : `moe_activation_buffers(4) × activation_dtype_bytes(2 B)`
+              + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ TP(${tp}) × hidden_size(${hidden}) (EP=0)`,
           B(actMoe)]);
       }
       steps.push({ label: "peak activation", value: activation, color: "var(--pie-act)", steps: st });
@@ -347,7 +445,6 @@
       }
       steps.push({ label: "HCCL buffer", value: hccl, color: "var(--pie-nontorch)", steps: st });
     }
-    const gibv = (x) => `${F.fmtNum(x, 3)} GiB`;
     steps.push({ label: "NPU graph memory", value: graph, color: "var(--pie-os)",
       steps: [["① 图捕获",
         `npu_graph_base_gib(${F.fmtNum(aclBaseGiB, 3)}) ÷ npu_graph_base_graphs(5 张)`

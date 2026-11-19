@@ -68,8 +68,8 @@
         // head_size=128 × int8(1 B) + scale_dim(1) × fp16(2 B) → 每 token 130 B
         index2: Math.trunc(bs / 2) * 1 * (128 * 1 + 1 * 2),
         index1: bs * 1 * (128 * 1 + 1 * 2),
-        // folded 恒 uint8、head_size = 8 × (64 + 4) = 544
-        folded: Math.trunc(bs / 8) * 544,
+        // indexer.py:97: k_cache_folded 仅在 is_candidate_source and uses_a5_packed_cache() 创建
+        folded: 0,
         // SWA:dtype=bf16(2 B), head_size 保持 512
         swa: bs * 1 * 512 * 2,
         state: 32 * 1024 * 4,
@@ -111,17 +111,23 @@
    *
    *  注意 skipped 的基准是 processed 而不是 need_slot：两者相差 2 × spec + 2 个 token，
    *  在 block_size 较小时会落进不同块。 */
-  function v41RunningHeldTerminal(finalContextTokens, blockSize, specTokens, windowTokens, swaGroups) {
+  function v41RunningHeldTerminal(finalContextTokens, blockSize, specTokens, windowTokens, swaGroups, opts) {
+    const o = opts || {};
+    const asyncOn = "asyncScheduling" in o ? Boolean(o.asyncScheduling) : true;
+    const hasState = "hasStateGroup" in o ? Boolean(o.hasStateGroup) : true;
     const ctx = Math.max(1, Math.trunc(finalContextTokens || 0));
     const bs = Math.max(1, Math.trunc(blockSize || 0));
     const spec = Math.max(0, Math.trunc(specTokens || 0));
     const window = Math.max(1, Math.trunc(windowTokens || 0));
+    // kv_cache_manager.py:526-529: Sync/Async 均为 need_slot = ctx + 2*spec；
+    // 唯一差异在回收边界 processed = Async: ctx - 2 - spec；Sync: ctx - 1。
     const needSlot = ctx + 2 * spec;
     const alloc = cdiv(needSlot, bs);
-    const processed = Math.max(0, ctx - 2 - spec);
+    const processed = Math.max(0, asyncOn ? (ctx - 2 - spec) : (ctx - 1));
     const skippedTokens = Math.max(0, processed - window + 1);
     const skipped = Math.floor(skippedTokens / bs);
     const swaHeld = Math.max(0, alloc - skipped);
+    const stateHeld = hasState ? 1 : 0;
     return {
       final_context_tokens: ctx,
       need_slot_tokens: needSlot,
@@ -130,8 +136,8 @@
       skipped_tokens: skippedTokens,
       skipped_blocks: skipped,
       swa_held_blocks: swaHeld,
-      state_held_blocks: 1,
-      total_blocks: alloc + 1 + Math.max(0, Math.trunc(swaGroups || 0)) * swaHeld,
+      state_held_blocks: stateHeld,
+      total_blocks: alloc + stateHeld + Math.max(0, Math.trunc(swaGroups || 0)) * swaHeld,
     };
   }
 
@@ -182,14 +188,17 @@
     const pool = slots.reduce((a, s) => a + s.capacity, 0);
     const hasStateGroup = slots.some((s) => s.has_state);
 
-    const steady = cdiv(seqLen + 2 * spec, bs);
-    const transient = cdiv(promptTokens + spec, bs);
     // 在飞 token 窗口 = async depth × max_num_batched_tokens。
     // async scheduling 开 = 2 个 batch 在飞;关 = 1。这直接决定:
     //   (a) SWA 准入 cap 里的 max_in_flight_tokens
-    //   (b) 准入判据可用块数（与本节 running_held 无关）
+    //   (b) 准入判据可用块数 与 终态 running_held_detail
     const asyncDepth = Math.max(1, Math.trunc(
       "asyncDepth" in opts ? opts.asyncDepth : 2));
+    const asyncScheduling = "asyncScheduling" in opts
+      ? Boolean(opts.asyncScheduling) : (asyncDepth > 1);
+    // Sync/Async 均为 need_slot = seqLen + 2*spec
+    const steady = cdiv(seqLen + 2 * spec, bs);
+    const transient = cdiv(promptTokens + spec, bs);
     const inFlight = asyncDepth * mnbts;
     const swaGroups = swaGroupCount(profile);
     // DSpark drafting additional slots = K - 1 (vllm/config/speculative.py:1865); MTP = 0
@@ -204,11 +213,25 @@
     const firstChunkMain = Math.min(Math.max(1, promptTokens), Math.max(1, mnbts - draftSlots));
     const prefillChunk = ((1 + swaGroups) * cdiv(Math.min(Math.max(1, maxModelLen || (firstChunkMain + spec)), firstChunkMain + spec), bs))
       + (hasStateGroup ? 1 : 0);
-    // running 请求的终态持有：纯源码式（(1 + swaGroups × group_held) + 1），无校准系数
+    // running 请求的终态持有与解码生命周期锯齿峰值（纯源码式，无校准系数）
     const outputTokens = Math.max(0, Math.trunc(opts.outputTokens || 0));
     const finalContext = Math.max(1, promptTokens) + outputTokens;
-    const heldInfo = v41RunningHeldTerminal(finalContext, bs, spec, window, swaGroups);
+    const heldInfo = v41RunningHeldTerminal(finalContext, bs, spec, window, swaGroups, {
+      asyncScheduling,
+      hasStateGroup,
+    });
     const runningHeld = heldInfo.total_blocks;
+    const PS = KVC.poolSolver || null;
+    const v41Groups = PS ? PS.buildV41Groups(bs, window, swaGroups, hasStateGroup) : null;
+    const lifeStats = (PS && v41Groups)
+      ? PS.evalDecodeLifetimeStats(v41Groups, promptTokens, outputTokens, spec, asyncScheduling, 0)
+      : {
+        start_held: v41RunningHeldTerminal(Math.max(1, promptTokens), bs, spec, window, swaGroups, { asyncScheduling, hasStateGroup }).total_blocks,
+        end_held: runningHeld,
+        peak_held: runningHeld,
+        peak_context_len: finalContext,
+        sawtooth_delta: 0,
+      };
     const swaCap = (len) => Math.trunc(
       cdiv(Math.min(window - 1 + inFlight, Math.max(1, len)), bs) + 1);
     const stateBlocks = hasStateGroup ? 1 : 0;
@@ -219,7 +242,17 @@
     const fullAttnBlocks = cdiv(fullNumTokens, bs);
     const swaBlocksPerReq = Math.min(fullAttnBlocks, swaCap(fullNumTokens));
     const admissionGateBlocks = fullAttnBlocks + stateBlocks + swaGroups * swaBlocksPerReq;
-    const admissionRequired = Math.max(admissionGateBlocks, prefillChunk);
+    const chunkInfo = (PS && v41Groups)
+      ? PS.evalAdmissionAndChunkPeak(v41Groups, promptTokens, 0, {
+        inFlightCap: inFlight,
+        maxModelLen: maxModelLen,
+        mnbts: mnbts,
+        draftSlots: draftSlots,
+        spec: spec,
+        asyncOn: asyncScheduling,
+      })
+      : { multi_chunk_peak: prefillChunk, decode1_peak: runningHeld };
+    const admissionRequired = Math.max(admissionGateBlocks, prefillChunk, chunkInfo.multi_chunk_peak || 0);
     const admissionAtMax = cdiv(Math.max(1, maxModelLen), bs) + stateBlocks
       + swaGroups * Math.min(cdiv(Math.max(1, maxModelLen), bs), swaCap(maxModelLen));
 
@@ -246,7 +279,13 @@
       steady_blocks_per_request: steady,
       transient_blocks_per_request: transient,
       prefill_chunk_blocks_per_request: prefillChunk,
+      multi_chunk_peak_blocks: chunkInfo.multi_chunk_peak || prefillChunk,
+      decode1_peak_blocks: chunkInfo.decode1_peak || runningHeld,
       running_held_blocks_per_request: runningHeld,
+      peak_held_blocks_per_request: lifeStats.peak_held,
+      start_held_blocks_per_request: lifeStats.start_held,
+      peak_context_len: lifeStats.peak_context_len,
+      sawtooth_delta: lifeStats.sawtooth_delta,
       running_held_detail: heldInfo,
       state_blocks_per_request: stateBlocks,
       full_attention_blocks_per_request: fullAttnBlocks,
@@ -261,6 +300,7 @@
       typical_num_blocks_per_request: steady,
       effective_bytes_per_token: pool / Math.max(1, bs),
       in_flight_tokens: inFlight,
+      async_scheduling: asyncScheduling,
       draft_slots: draftSlots,
       spec_tokens: spec,
       max_num_batched_tokens: mnbts,
@@ -270,42 +310,34 @@
   }
 
 
-  /** 按准入峰值与终态稳态双边界求每 rank KV 池最大并发（扣 null_block 后取小）。
-   *  当 output_len >> input_len 时 running_held > required，只算准入会在 decode 末期爆池。 */
-  function v41CapByBlocks(usableN, required, shared, held, mnsPerRank) {
+  /** 按准入峰值与持有块数双边界求每 rank KV 池最大并发（扣 null_block 后取小）。 */
+  function v41CapByBlocks(usableN, required, shared, held, mnsPerRank, lifetimeCapHeld) {
     if (usableN < required + shared) return 0;
     if (held <= 0) return Math.max(0, Math.trunc(mnsPerRank || 0));
     if (usableN < held + shared) return 0;
+    const capH = Math.max(held, lifetimeCapHeld || held);
     const byAdmission = 1 + Math.floor((usableN - required - shared) / held);
-    const bySteady = Math.floor((usableN - shared) / held);
+    const bySteady = Math.floor((usableN - shared) / capH);
     return Math.max(0, Math.min(byAdmission, bySteady));
   }
 
-  /** V4.1 最大并发：源码准入判据 + 每请求终态持有（含 BlockPool 扣除 1 个 null_block）。
-   *
-   *  block_pool.py:193
-   *      null_block = free_block_queue.popleft() → usable = max(0, num_gpu_blocks - 1)
-   *  kv_cache_manager.py:522-524
-   *      required_blocks > block_pool.get_num_free_blocks() → 拒绝
-   *
-   *  设 usableN = max(0, N - 1)、R = admission_required_blocks、h = running_held_blocks_per_request，
-   *  C = min(1 + ⌊(usableN − R) / h⌋, ⌊usableN / h⌋)，再按 max_num_seqs 封顶。 */
+  /** V4.1 最大并发：锯齿零抢占安全并发（主值），同步扣除 BlockPool 1 个 null_block。
+   *    usableN = max(0, N - 1)
+   *    C_safe  = min(1 + ⌊(usableN − R) / h_peak⌋, ⌊usableN / h_peak⌋)，再按 max_num_seqs 封顶。 */
   function v41MaxConcurrency(numBlocks, layout, mnsPerRank) {
     if (!layout) return 0;
     const N = Math.trunc(numBlocks || 0);
     const usableN = N > 0 ? N - 1 : 0;
     const req = Math.trunc(layout.admission_required_blocks || 0);
-    const held = Math.trunc(layout.running_held_blocks_per_request
+    const heldPeak = Math.trunc(layout.peak_held_blocks_per_request
+      || layout.running_held_blocks_per_request
       || layout.steady_blocks_per_request || 0);
-    if (held <= 0) return 0;
-    const raw = v41CapByBlocks(usableN, req, 0, held, mnsPerRank);
+    if (heldPeak <= 0) return 0;
+    const raw = v41CapByBlocks(usableN, req, 0, heldPeak, mnsPerRank, heldPeak);
     return Math.max(0, Math.min(Math.trunc(mnsPerRank || raw), raw));
   }
 
-  /** 前缀命中率扫描：共享前缀只占一份块(shared)，全序列闸门仍用 prompt 的 full_num_tokens，
-   *  SWA 窗口组不受前缀命中缩短私有长度影响（single_type_kv_cache_manager.py:211-246）。
-   *    usableN = max(0, N - 1)  (扣除 null_block)
-   *    conc(p) = min(1 + ⌊(usableN − required(p) − shared(p)) / h(p)⌋, ⌊(usableN − shared(p)) / h(p)⌋)，按 mnsPerRank 封顶 */
+  /** 前缀命中率扫描：主值采用锯齿零抢占安全并发 (peak_held)，同时给出终态稳态并发与 Wave-1 准入波峰。 */
   function v41ConcurrencySweep(layout, numBlocks, mnsPerRank, inputLen, outputLen, hitRates) {
     if (!layout) return [];
     const N = Math.trunc(numBlocks || 0);
@@ -325,29 +357,69 @@
       Math.max(1, mml || Math.trunc(inputLen || 0) || 1));
     const swaTerm = swaGroups * Math.min(cdiv(fullPromptNumTokens, bs), swaCap(fullPromptNumTokens));
     const rates = (Array.isArray(hitRates) && hitRates.length) ? hitRates : [0];
+    const il = Math.trunc(inputLen || 0);
+    const ol = Math.trunc(outputLen || 0);
+    const fullCtx = Math.max(1, il) + ol;
+    const asyncScheduling = "async_scheduling" in layout ? Boolean(layout.async_scheduling) : true;
+    const heldInfo = v41RunningHeldTerminal(fullCtx, bs, spec, window, swaGroups, {
+      asyncScheduling,
+      hasStateGroup: stateTerm > 0,
+    });
+    const PS = KVC.poolSolver || null;
+    const groups = PS ? PS.buildV41Groups(bs, window, swaGroups, stateTerm > 0) : null;
     const out = [];
     for (const p of rates) {
-      const sharedLen = Math.trunc(Math.trunc(inputLen || 0) * Math.max(0, Number(p) || 0));
-      const privatePrompt = Math.max(1, Math.trunc(inputLen || 0) - sharedLen);
-      const privateLen = privatePrompt + Math.trunc(outputLen || 0);
+      const sharedLen = Math.trunc(il * Math.max(0, Number(p) || 0));
       const shared = sharedLen > 0 ? Math.floor(sharedLen / bs) : 0;
+      const cachedTokens = shared * bs;
+      const privateLen = Math.max(1, il - sharedLen) + ol;
       const fullAttnNew = Math.max(0, cdiv(fullPromptNumTokens, bs) - shared);
-      const chunkMain = Math.min(Math.max(1, privatePrompt), Math.max(1, mnbts - draftSlots));
-      const prefillChunk = (1 + swaGroups) * cdiv(chunkMain + spec, bs) + stateTerm;
-      const required = Math.max(fullAttnNew + stateTerm + swaTerm, prefillChunk);
-      const steady = cdiv(privateLen + 2 * spec, bs);
-      const held = v41RunningHeldTerminal(privateLen, bs, spec, window, swaGroups).total_blocks;
-      const raw = v41CapByBlocks(usableN, required, shared, held, mnsPerRank);
+      const chunkCap = Math.min(Math.max(1, fullPromptNumTokens - cachedTokens), Math.max(1, mnbts - draftSlots));
+      const chunkNeed = Math.min(Math.max(1, mml || (chunkCap + spec)), chunkCap + spec);
+      const prefillChunk = (1 + swaGroups) * cdiv(chunkNeed, bs) + stateTerm;
+      const chunkInfo = (PS && groups)
+        ? PS.evalAdmissionAndChunkPeak(groups, il, sharedLen, {
+          inFlightCap: inFlight,
+          maxModelLen: mml,
+          mnbts: mnbts,
+          draftSlots: draftSlots,
+          spec: spec,
+          asyncOn: asyncScheduling,
+        })
+        : { multi_chunk_peak: prefillChunk, decode1_peak: heldInfo.total_blocks };
+      const required = Math.max(fullAttnNew + stateTerm + swaTerm, prefillChunk, chunkInfo.multi_chunk_peak || 0);
+      const steady = Math.max(0, heldInfo.alloc_blocks - shared);
+      const heldEnd = steady + stateTerm + swaGroups * heldInfo.swa_held_blocks;
+      const life = (PS && groups)
+        ? PS.evalDecodeLifetimeStats(groups, il, ol, spec, asyncScheduling, sharedLen)
+        : { start_held: heldEnd, end_held: heldEnd, peak_held: heldEnd, peak_context_len: fullCtx, sawtooth_delta: 0 };
+      const heldPeak = life.peak_held;
+      const heldStart = life.start_held;
+      const mnsInt = Math.trunc(mnsPerRank || 0);
+      const capM = (v) => (mnsInt > 0 ? Math.min(mnsInt, v) : v);
+      const rawSafe = v41CapByBlocks(usableN, required, shared, heldPeak, mnsPerRank, heldPeak);
+      const rawSteadyEnd = v41CapByBlocks(usableN, required, shared, heldEnd, mnsPerRank, heldEnd);
+      const rawWave1 = v41CapByBlocks(usableN, required, shared, heldStart, mnsPerRank, heldPeak);
       out.push({
         hit_rate: p,
         shared_prefix_blocks: shared,
         private_len: privateLen,
         steady_blocks: steady,
-        transient_blocks: cdiv(privatePrompt + spec, bs),
-        running_held_blocks: held,
+        transient_blocks: Math.max(0, cdiv(il + spec, bs) - shared),
+        running_held_blocks: heldEnd,
+        peak_held_blocks: heldPeak,
+        start_held_blocks: heldStart,
+        peak_context_len: life.peak_context_len,
+        sawtooth_delta: life.sawtooth_delta,
         admission_required_blocks: required,
-        raw_concurrency: raw,
-        effective_concurrency: Math.min(Math.trunc(mnsPerRank || raw), raw),
+        multi_chunk_peak_blocks: chunkInfo.multi_chunk_peak || prefillChunk,
+        decode1_peak_blocks: chunkInfo.decode1_peak || heldEnd,
+        raw_concurrency: rawSafe,
+        effective_concurrency: capM(rawSafe),
+        raw_steady_end: rawSteadyEnd,
+        steady_end_concurrency: capM(rawSteadyEnd),
+        raw_admission_wave1: rawWave1,
+        admission_wave1_concurrency: capM(rawWave1),
       });
     }
     return out;

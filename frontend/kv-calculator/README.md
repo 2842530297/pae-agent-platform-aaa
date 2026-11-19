@@ -57,7 +57,7 @@
   - 二者差异示例（0731/TP8/EP8）：权重 39.15 vs 34.79 GiB、KV 13.34 vs 1.00 GiB（默认 TP8 时 K/V 被 ÷TP）、激活 1.45 vs 0.31 GiB
   - 面板末尾给出 **prefix cache = 0** 的最大并发：`1 + ⌊(num_gpu_blocks − 在飞瞬态块) ÷ 稳态块/请求⌋`（V4）/ `⌊num_gpu_blocks ÷ 每请求块数⌋`（legacy），并与 `max_num_seqs` 封顶
 - **prefix caching**：表单不再提供开关，统一按**开启**计算（deploy config 输出 `--enable-prefix-caching`；服务化日志里的前缀缓存状态只作为信息，不再回填表单）
-- **并行字段(TP/DP/EP)相互独立、无自动联动**:改任何一个都不反推其它字段（world 与卡数随三者推导）;EP 须整除 DP×TP，否则计算报错提醒。空值走引擎缺省:DP=1、EP=TP×DP;EP=0 表示不开专家并行（引擎侧 ep=1，权重分片里 `÷EP(N)` 的 routed 专家行变为 `全量`，ACTIVE MODEL 的 EP size 显示 0、本地专家数 = 专家总数）。导入数据(Profiling/查询层)原样回填；只带卡数时会反推 DP = 卡数×die ÷ TP。表单不提供 PP（固定按 1 处理；引擎/API 仍支持显式 PP 输入）
+- **并行字段(TP/DP/EP)相互独立、无自动联动**:改任何一个都不反推其它字段（world 与卡数随三者推导）;EP 须整除 DP×TP，否则计算报错提醒。空值走引擎缺省:DP=1、EP=TP×DP;EP=0 表示不开专家并行（`enable_expert_parallel=false`，引擎侧按 TP 切分 `ep=TP`，权重分片里 routed 专家按 TP 切分，ACTIVE MODEL 的 EP size 显示 0、本地专家数 = `专家总数 ÷ TP`）。导入数据(Profiling/查询层)原样回填；只带卡数时会反推 DP = 卡数×die ÷ TP。表单不提供 PP（固定按 1 处理；引擎/API 仍支持显式 PP 输入）
 - **config.json 来源**:无需手工上传——目录模型的 config 直接读 ModelScope 仓库（`<owner>/<repo>/config.json`，随权重仓库自动切换），内置模型用 `models.js` 里的官方 config
 - **并行组合对比**:勾选 TP 候选(自动取 world_size 因子,A3 双 die 自动 ×2),逐组合全链路评估
 - 主题:嵌入平台时跟随壳的深浅切换(iframe `?theme=` + `pae-theme` 消息),独立打开跟随系统(`data-theme="auto"`),页内不提供切换

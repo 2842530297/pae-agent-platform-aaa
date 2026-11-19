@@ -371,6 +371,27 @@
       "indexer.wk": "replicated",
       "indexer.k_norm": "replicated",
     },
+    hy_v4: {
+      q_a_proj: "replicated",
+      wq_b: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
+    },
+    kimi_k2: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+    },
+    kimi_linear: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+    },
+    bailing_hybrid: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+    },
   };
 
   /** 张量名 → attention 子模块键；支持 HF `.self_attn.` 与量化仓库 `.attn.`。 */

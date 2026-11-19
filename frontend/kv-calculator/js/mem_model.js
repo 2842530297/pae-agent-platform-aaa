@@ -45,12 +45,20 @@
     if (!hidden) return { baseBytes: 0, moeBytes: 0, total: 0 };
     const topk = Number(o && o.topk) || 0;
     const dp = Math.max(1, Math.trunc((o && o.dp) || 1));
-    const ep = Math.max(1, Math.trunc((o && o.ep) || 1));
+    const tp = Math.max(1, Math.trunc((o && o.tp) || 1));
+    const ep = Math.max(1, Math.trunc((o && o.ep) || tp));
+    const enableEp = (o && o.enableEp !== undefined) ? Boolean(o.enableEp) : true;
     const rawMnbts = o ? o.mnbts : undefined;
     const mnbts = (rawMnbts !== undefined && rawMnbts !== null && Number.isFinite(Number(rawMnbts)))
       ? Math.max(0, Math.trunc(Number(rawMnbts))) : 8192;
     const baseBytes = 2 * 2 * hidden * mnbts;
-    const moeBytes = topk > 0 ? 4 * 2 * dp * mnbts * topk / ep * hidden : 0;
+    // 关闭 EP（enableEp=false）时无跨 DP All-to-All dispatch，每 rank 仅处理本 rank 的 mnbts token（按 TP 切分），
+    // 不应再乘 DP / EP，避免 DP>1, EP=0 时激活反向膨胀 DP 倍。
+    const moeBytes = topk > 0
+      ? (enableEp
+        ? (4 * 2 * dp * mnbts * topk / ep * hidden)
+        : (4 * 2 * mnbts * topk / tp * hidden))
+      : 0;
     return { baseBytes: baseBytes, moeBytes: moeBytes, total: (baseBytes + moeBytes) / GIB };
   }
 
@@ -129,7 +137,7 @@
       ? Math.max(0, Number(opts.cannGB)) : 1.0;
 
     // 与 activationParts / nonTorchParts 共用同一份公式(避免两处漂移)
-    const actParts = activationParts({ hidden, topk, dp, ep, mnbts });
+    const actParts = activationParts({ hidden, topk, dp, tp, ep, mnbts, enableEp });
     const activation = actParts.total;
     const ntParts = nonTorchParts({ hidden, topk, nExp, dp, tp, ep, maxBS, cannGB, isMoe, enableEp });
     const hcclDP = ntParts.hcclDP;
@@ -144,7 +152,7 @@
     const md = (KVC.DATA && KVC.DATA.memoryDefaults) || {};
     const osByDev = (md.os_reserved_gb_by_device && dev && md.os_reserved_gb_by_device[dev] !== undefined)
       ? Number(md.os_reserved_gb_by_device[dev])
-      : (md.os_reserved_gb !== undefined ? Number(md.os_reserved_gb) : (dev === "950DT" ? 4.25 : 3.5));
+      : (md.os_reserved_gb !== undefined ? Number(md.os_reserved_gb) : ((dev === "950DT" || dev === "950PR") ? 4.25 : 3.5));
     const os = (opts.osGB !== undefined && opts.osGB !== null && Number.isFinite(Number(opts.osGB)))
       ? Number(opts.osGB) : osByDev;
     return {

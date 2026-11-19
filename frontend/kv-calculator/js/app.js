@@ -516,11 +516,14 @@
     const templateMode = chatMode === "chat"
       ? (thinkingOn ? "chat-thinking" : "chat-no-thinking")
       : "none";
-    const curModelType = (state.currentModel && state.currentModel.model_config
-      && state.currentModel.model_config.model_type) || "";
+    const innerForChat = modelInnerConfig(state.currentModel);
+    const curModelType = (innerForChat && innerForChat.model_type)
+      || (state.currentModel && state.currentModel.model_config && state.currentModel.model_config.model_type)
+      || "";
     const templateTokensRaw = KVC.evaluate.chatTemplateTokens(templateMode, curModelType);
     const templateTokens = templateTokensRaw === null ? 0 : templateTokensRaw;
     state.chatTemplateCalibrated = templateTokensRaw !== null;
+    state.chatTemplateTokens = templateTokens;
     state.promptTokens = rawInput === null ? null : rawInput + templateTokens;
     state.kvMemOverride = numFromForm("kv_cache_memory_gb");
     const specType = el("f-spec_type").value;            // none | mtp | dspark
@@ -602,7 +605,11 @@
       kv_cache_dtype: el("f-kv_cache_dtype").value === "auto"
         ? null : el("f-kv_cache_dtype").value,
       expert_dtype: expertDtype,
-      spec_method: specType === "none" ? null : specType,
+      spec_method: specType === "none" ? null
+        : (((m && m.spec_method === "dspark")
+            || (state.currentVariant && /dspark/i.test(String(state.currentVariant.repo || "")))
+            || state.specCaps.dspark)
+          ? "dspark" : specType),
       enable_dsa_cp: elsDsaCp(),
       defaults: Object.keys(engineDefaults).length ? engineDefaults : null,
       serving: serving,
@@ -685,6 +692,8 @@
     const epForm = Number(numFromForm("ep"));
     const epNo = epForm === 0;                       // EP=0:不开专家并行
     const ep = !isMoe ? 0 : (epNo ? 0 : Math.max(1, Math.trunc(c.ep || 1)));
+    const tpMeta = Math.max(1, Math.trunc(c.tp || 1));
+    const localExperts = experts ? Math.round(experts / (epNo ? tpMeta : ep)) : 0;
     const items = [
       ["Hidden size", cfg.hidden_size != null ? Number(cfg.hidden_size).toLocaleString("en-US") : "—"],
       ["层数", cfg.num_hidden_layers != null ? String(cfg.num_hidden_layers) : "—"],
@@ -692,8 +701,11 @@
       ["MoE", isMoe ? "是" : "否"],
       ["TopK 专家", topk ? String(topk) : "—"],
       ["EP size", isMoe ? String(epNo ? 0 : ep) : "—"],
-      ["本地专家数", experts ? String(epNo ? experts : Math.round(experts / ep)) : "—"],
+      ["本地专家数", experts ? String(localExperts) + (epNo && tpMeta > 1 ? ` (÷TP${tpMeta})` : "") : "—"],
     ];
+    if (state.chatTemplateCalibrated === false) {
+      items.push(["模板增量", "未校准 (+0)"]);
+    }
     box.hidden = false;
     // 标题在上、数字在下,8 列铺满整行
     box.innerHTML = items.map((it) =>
@@ -953,6 +965,8 @@
       enableMtp: specTokens > 0,
       modelType: String(cfg.model_type || ""),
       dsaCp: o.enable_dsa_cp !== undefined ? Boolean(o.enable_dsa_cp) : state.enableDsaCp !== false,
+      useSequenceParallelMoe: o.use_sequence_parallel_moe !== undefined
+        ? Boolean(o.use_sequence_parallel_moe) : Boolean(state.useSequenceParallelMoe),
     });
     if (!cached || !cached.rows || !cached.rows.length) return null;
     const perBytes = cached.rows.reduce((a, r) => a + (Number(r.per_bytes) || 0), 0);

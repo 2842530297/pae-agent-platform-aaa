@@ -124,6 +124,7 @@
       modelType: String(cfg.model_type || ""),
       // DSA CP：开 = wq_b 复制，关 = ÷TP（deepseek_v41/model.py:407）
       dsaCp: st.enableDsaCp !== false,
+      useSequenceParallelMoe: Boolean(st.useSequenceParallelMoe),
     };
   }
 

@@ -127,11 +127,11 @@ console.log("kvIndex:");
 load("js/engine/kv_index.js");
 const KI = KVC.kvIndex;
 ok(KI, "kvIndex 模块已加载");
-// 支持集合:与 visualizer 对齐 + GLM-5.3 / DSV4.1
-for (const n of ["GLM-5", "GLM-5.1", "GLM-5.2", "GLM-5.3", "DeepSeek-V3.2",
+// 支持集合:与 visualizer 对齐 + GLM-5.3 / Hy4-preview / DSV4.1
+for (const n of ["GLM-5", "GLM-5.1", "GLM-5.2", "GLM-5.3", "Hy4-preview", "DeepSeek-V3.2",
   "Kimi-K2.5", "MiniMax-M3", "Qwen3-32B", "Qwen3.5-27B", "Step-5-Preview",
   "DeepSeek-V4.1-Flash-1017"]) ok(KI.supports(n), `${n} 应支持 KV + Index`);
-for (const n of ["Ling-2.5-1T", "Ring-2.5-1T", "GLM-4.7", "Hy4-preview",
+for (const n of ["Ling-2.5-1T", "Ring-2.5-1T", "GLM-4.7",
   "Kimi-K3", "DeepSeek-Math-V2", "Qwen3.8-2B", "Step-3.5-Flash"]) {
   ok(!KI.supports(n), `${n} 不应计算/展示 KV + Index`);
 }
@@ -165,14 +165,15 @@ eq(kr.family, "deepseek_v4_hybrid", "V4 走 compress_ratios");
 eq(kr.kvBytes, S * (4 * 128 + 32768 + 1024 + 65536) * 512, "V4 KV 元素 (MLA 不除以 TP)");
 eq(kr.indexBytes, S * (32768 + 65536) * (128 + 4), "V4 index = rate2 + rate4 层(含 scale)");
 
-// V4.1 kv_source_layer_ids + index_source_layer_ids (含 r=1/r=2)
+// V4.1 kv_source_layer_ids (含 r=1/r=2, A5 packed: SWA=544B/tok, MLA=320B/state, Index=68B/state)
 kr = KI.compute({
+  model_type: "deepseek_v41",
   num_hidden_layers: 4, head_dim: 512, sliding_window: 128,
-  compress_ratios: [0, 2, 0, 1], kv_source_layer_ids: [1, 3], index_source_layer_ids: [1, 3],
+  compress_ratios: [0, 2, 0, 1], kv_source_layer_ids: [1, 3], index_source_layer_ids: [0, 1, 2, 3],
   index_head_dim: 128,
 }, { tokens: 1024, sequences: 2, tp: 8, modelName: "DeepSeek-V4.1-Flash-1017" });
-eq(kr.kvBytes, 2 * (4 * 128 + 512 + 1024) * 512, "V4.1 仅 kv_source_layer_ids 计压缩 KV 且不除以 TP");
-eq(kr.indexBytes, 2 * (512 + 1024) * (128 + 4), "V4.1 index_source_layer_ids 覆盖 r=2 与 r=1");
+eq(kr.kvBytes, 2 * (4 * 128 * 544 + (512 + 1024) * 320), "V4.1 A5 packed: SWA 544B/tok + MLA 320B/state（仅 kv_source_layer_ids）");
+eq(kr.indexBytes, 2 * (512 + 1024) * 68, "V4.1 A5 packed: 仅 owns_k=kv_source_layer_ids 持有物理 Index 68B/state（不重复计非 source 层）");
 
 // Hybrid block size + GLM-DSA effBpt + layerSplit 回归验证
 load("js/engine/layout.js");

@@ -64,6 +64,65 @@
     return defaultBytes;
   }
 
+  /** 判定是否为 DSA-MLA（含 GLM-5 / DS-V3.2 / Hy4-preview 等）模型。 */
+  function isDsaMlaProfile(profile) {
+    if (!profile || typeof profile !== "object") return false;
+    const idxDim = num(dget(profile, "index_head_dim", null));
+    const idxTopk = dget(profile, "index_topk", null);
+    if (idxTopk !== null && idxTopk !== undefined && Number(idxTopk) > 0) return true;
+    const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
+    if ((mt === "glm_moe_dsa" || mt === "deepseek_v32" || mt === "hy_v4") && idxDim > 0) return true;
+    const lt = dget(profile, "layer_types", null);
+    if (idxDim > 0 && Array.isArray(lt) && lt.some((t) => String(t).toLowerCase().includes("sparse_attention"))) {
+      return true;
+    }
+    return false;
+  }
+
+  /** 统计 DSA 独立 full indexer 层数，优先顺序与 vllm/model_executor/models/deepseek_v2.py:1141-1152 一致：
+   *  1. indexer_types (full / shared)
+   *  2. index_topk_pattern ("F" vs "S")
+   *  3. index_topk_freq > 1 + index_skip_topk_offset (默认 2)
+   *  4. indexer_full_layers 显式数
+   *  5. 缺省全 full（保守兜底） */
+  function countDsaIndexerLayers(profile, numLayers) {
+    const nL = Math.max(0, Math.trunc(numLayers || 0));
+    if (!nL) return { full: 0, shared: 0, source: "none" };
+    const types = dget(profile, "indexer_types", null);
+    if (Array.isArray(types) && types.length >= nL) {
+      let full = 0;
+      for (let i = 0; i < nL; i++) {
+        if (String(types[i]).toLowerCase() === "full") full++;
+      }
+      return { full: full, shared: nL - full, source: "indexer_types" };
+    }
+    const pattern = dget(profile, "index_topk_pattern", null);
+    if ((typeof pattern === "string" || Array.isArray(pattern)) && pattern.length >= nL) {
+      let full = 0;
+      for (let i = 0; i < nL; i++) {
+        if (String(pattern[i]).toUpperCase() !== "S") full++;
+      }
+      return { full: full, shared: nL - full, source: "index_topk_pattern" };
+    }
+    const freq = Math.trunc(num(dget(profile, "index_topk_freq", null)) || 0);
+    if (freq > 1) {
+      const offsetRaw = num(dget(profile, "index_skip_topk_offset", null));
+      const offset = offsetRaw !== null ? Math.trunc(offsetRaw) : 2;
+      let full = 0;
+      for (let i = 0; i < nL; i++) {
+        const skip = (Math.max(i - offset + 1, 0) % freq) !== 0;
+        if (!skip) full++;
+      }
+      return { full: full, shared: nL - full, source: "index_topk_freq" };
+    }
+    const explicit = num(dget(profile, "indexer_full_layers", null));
+    if (explicit !== null) {
+      const full = Math.max(0, Math.min(nL, Math.trunc(explicit)));
+      return { full: full, shared: nL - full, source: "indexer_full_layers" };
+    }
+    return { full: nL, shared: 0, source: "all_full_default" };
+  }
+
   /** 单常数 per-token KV(字节),返回 { bpt, source }。
    *  per-token KV = 2(K,V) × (full_attention 层数 + MTP 层数[仅 runtime spec>0])
    *  × kv_heads × head_dim × dtype。linear/mamba 层持有固定 per-request state,
@@ -74,35 +133,29 @@
     // MLA / DSA-MLA 结构推导(替代原 mla_kv_bytes_per_token_overrides 硬编码表):
     //   per-token = num_layers × (kv_lora_rank + qk_rope_head_dim) × kv_dtype_bytes
     //             + (DSA 时) indexer_layers × index_k_bytes_per_token
-    // indexer 只在 index_topk 存在的模型上分配(见 vllm_ascend/models/deepseek_v4/indexer.py
-    // 与 layout_glm.js 的 full_page = block × (mainPerTok + indexerKPerTok + indexerScalePerTok))。
+    // indexer 覆盖 index_topk / glm_moe_dsa / deepseek_v32 / hy_v4 等稀疏 MLA 模型。
     const baseDtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", 2));
     const dtypeB = kvDtypeBytes(kvCacheDtype, baseDtypeB);
     {
       const kvLora = num(dget(profile, "kv_lora_rank", null));
       const ropeDim = num(dget(profile, "qk_rope_head_dim", null));
       if (kvLora && ropeDim) {
-        const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 0)
-          || Math.trunc(dget(profile, "num_kv_layers", null) || 0);
+        const nL = Math.trunc(dget(profile, "num_kv_layers", null) || 0)
+          || Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
         const mtp = runtimeSpecTokens > 0
           ? Math.trunc(dget(profile, "mtp_num_layers", null) || 0) : 0;
         const layers = nL + mtp;
         if (layers > 0) {
           const main = layers * (kvLora + ropeDim) * dtypeB;
-          // DSA indexer:index_head_dim × index_num_key_heads × dtype,只在 full indexer 层
+          // DSA indexer:index_head_dim × index_num_key_heads × dtype,只在 full indexer 层 (+ MTP 层)
           const idxDim = num(dget(profile, "index_head_dim", null));
           const idxHeads = Math.trunc(num(dget(profile, "index_num_key_heads", null)) || 1);
-          const mt = String(dget(profile, "model_type", null) || "").toLowerCase();
-          const hasDsa = (dget(profile, "index_topk", null) !== null
-            && dget(profile, "index_topk", null) !== undefined)
-            || ((mt === "glm_moe_dsa" || mt === "deepseek_v32") && idxDim > 0);
+          const hasDsa = isDsaMlaProfile(profile);
           let idx = 0, idxLayers = 0;
           if (hasDsa && idxDim) {
-            // indexer_types 里 full 的层才独立建 cache;缺省按全 full
-            const types = dget(profile, "indexer_types", null);
-            idxLayers = (Array.isArray(types) && types.length >= nL)
-              ? types.slice(0, nL).filter((t) => String(t).toLowerCase() === "full").length
-              : nL;
+            const cnt = countDsaIndexerLayers(profile, nL);
+            // deepseek_v2.py:1164: MTP 层总是构造独立 Indexer
+            idxLayers = cnt.full + mtp;
             // DeepseekV32IndexerCache: fp8(1B) pairs with 4B fp32 scale per 128-dim block
             const scaleB = dtypeB === 1 ? Math.max(1, Math.floor(idxDim / 128)) * 4 : 0;
             idx = idxLayers * idxHeads * (idxDim * dtypeB + scaleB);
@@ -143,5 +196,5 @@
   }
 
   KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken,
-    kvDtypeBytes, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
+    kvDtypeBytes, isDsaMlaProfile, countDsaIndexerLayers, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
 })(globalThis);

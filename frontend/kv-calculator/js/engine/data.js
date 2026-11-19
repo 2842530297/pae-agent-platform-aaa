@@ -12,7 +12,8 @@
   "gpu_memory_utilization": 0.9,
 
   "os_reserved_gb_by_device": {
-   "950DT": 4.25
+   "950DT": 4.25,
+   "950PR": 4.25
   },
 
   "kv_dtype_bytes_default": 2,

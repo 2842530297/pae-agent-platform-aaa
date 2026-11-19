@@ -44,8 +44,9 @@
     // Max Concurrency:命中率 0%(无前缀共享)的最大并发,且不超过 max_num_seqs
     const ec = dget(c, "effective_concurrency", null);
     const dp = Math.max(1, Math.trunc(c.dp || 1));
-    const noPrefixConc = (ec && ec.sweep && ec.sweep.length)
-      ? ec.sweep[0].effective_concurrency
+    const sw0 = (ec && ec.sweep && ec.sweep.length) ? ec.sweep[0] : null;
+    const noPrefixConc = sw0
+      ? sw0.effective_concurrency
       : Math.floor(c.max_concurrency_vllm || 0) * dp;
     // ec.max_num_seqs 在 evaluate 里已按 DP 扩成总槽位；DP=1 时与原值相同。
     const mns = (ec && ec.max_num_seqs != null)

@@ -35,6 +35,8 @@
     "DeepSeek-V3", "DeepSeek-V3-0324", "DeepSeek-R1-0528",
     // GLM(MLA + DSA indexer);GLM-5.3 是上游漏配项
     "GLM-5", "GLM-5.1", "GLM-5.2", "GLM-5.3",
+    // Hunyuan Hy4 (MLA + DSA indexer)
+    "Hy4-preview",
     // Kimi(MLA)
     "Kimi-K2.5", "Kimi-K2.6",
     // MiniMax(GQA / MSA)
@@ -98,9 +100,12 @@
     return (hidden && heads) ? Math.floor(hidden / heads) : null;
   }
 
-  /** DSA 的独立 index cache 层数:indexer_types 里 full 的层数;缺省按全 full
-   *  (与 layout_glm.py 的 fallback 一致)。shared 层复用上一个 full 层。 */
+  /** DSA 的独立 index cache 层数:支持 indexer_types / index_topk_pattern / index_topk_freq / 缺省全 full。 */
   function indexerFullLayers(cfg, layers) {
+    if (KVC.common && KVC.common.countDsaIndexerLayers) {
+      const cnt = KVC.common.countDsaIndexerLayers(cfg, layers);
+      return { count: cnt.full, source: cnt.source };
+    }
     const types = cfg.indexer_types;
     if (Array.isArray(types) && types.length >= layers) {
       let n = 0;
@@ -144,9 +149,7 @@
       const kvSources = Array.isArray(cfg.kv_source_layer_ids) && cfg.kv_source_layer_ids.length
         ? new Set(cfg.kv_source_layer_ids.map((x) => Math.trunc(x)))
         : null;
-      const idxSources = Array.isArray(cfg.index_source_layer_ids) && cfg.index_source_layer_ids.length
-        ? new Set(cfg.index_source_layer_ids.map((x) => Math.trunc(x)))
-        : null;
+      const isV41Cfg = String(cfg.model_type || "").toLowerCase() === "deepseek_v41" || Boolean(kvSources);
       let sliding = 0, compressed = 0;
       const ratioCounts = new Map();   // compress_ratio → 层数
       ratios.forEach((r, lid) => {
@@ -157,13 +160,50 @@
         }
       });
       const elems = sliding + compressed;
+      // V4.1 源码口径 (deepseek_v41/cache_config.py:42-122 & model.py:732):
+      //   仅 kv_source_layer_ids 的 indexer 拥有物理 k_cache (owns_k = role.is_kv_source)
+      //   packed (A5/fp8): SWA=544 B/tok, MLA=320 B/state, index=68 B/state, folded(candidate)=68 B/tok
+      //   bf16 (非 packed): SWA=1024 B/tok, MLA=1024 B/state, index=130 B/state, folded=0
+      if (isV41Cfg) {
+        const packed = kvB <= 1;
+        const swaPerTok = packed ? (hd + Math.floor(hd / 32) * 2) : (hd * 2);
+        const mlaPerState = packed ? (Math.floor(hd / 2) + Math.floor(hd / 16) * 2) : (hd * 2);
+        const idxPerState = packed ? (Math.floor(ihd / 2) + Math.floor(ihd / 32)) : (ihd * 1 + 2);
+        const candId = num(cfg.candidate_source_layer_id);
+        const hasFolded = packed && candId !== null && kvSources && kvSources.has(Math.trunc(candId));
+        const foldedPerTok = hasFolded ? (Math.floor(ihd / 2) + Math.floor(ihd / 32)) : 0;
+        const kvBytes = sequences * (sliding * swaPerTok + compressed * mlaPerState);
+        const idxBytesMain = sequences * compressed * idxPerState;
+        const idxBytesFolded = hasFolded ? sequences * tokens * foldedPerTok : 0;
+        const indexBytes = idxBytesMain + idxBytesFolded;
+        const ratioParts = Array.from(ratioCounts.entries()).sort((a, b) => b[0] - a[0])
+          .map(([r, c]) => `ratio_${r}_kv_sources(${fmtN(c)}) × ⌊tokens(${fmtN(tokens)}) ÷ ${r}⌋`);
+        const rows = [
+          textRow("① sliding_window KV 元素（每序列）",
+            `num_hidden_layers(${fmtN(ratios.length)}) × sliding_window(${fmtN(window)})`,
+            fmtN(sliding)),
+          textRow("② 压缩长上下文 KV 状态（每序列，仅 kv_source_layer_ids）",
+            ratioParts.length ? ratioParts.join(" + ") : "0",
+            fmtN(compressed)),
+          bytesRow("③ KV Cache 字节（SWA + 长上下文 MLA）",
+            `sequences(${sequences}) × [SWA(${fmtN(sliding)}) × ${swaPerTok} B + MLA(${fmtN(compressed)}) × ${mlaPerState} B]`,
+            kvBytes),
+          bytesRow("④ Index Cache 字节（仅 owns_k=kv_source 层" + (hasFolded ? " + folded candidate" : "") + "）",
+            `sequences(${sequences}) × [index(${fmtN(compressed)}) × ${idxPerState} B`
+            + (hasFolded ? ` + folded(${fmtN(tokens)}) × ${foldedPerTok} B` : "") + "]",
+            indexBytes),
+          bytesRow("⑤ 合计", `③ + ④`, kvBytes + indexBytes),
+        ];
+        return build("deepseek_v4_hybrid", kvBytes, indexBytes, rows,
+          packed ? "DeepSeek-V4.1 A5 packed 口径：SWA 544B/tok、MLA 320B/state、Index 68B/state（仅 kv_source 持有物理 k_cache）。"
+            : "DeepSeek-V4.1 BF16 非 packed 口径：SWA/MLA 1024B、Index 130B、无 folded cache。");
+      }
       const kvBytes = sequences * elems * hd * kvB;
-      // indexer 只挂在压缩层上:V4 是 ratio=4, V4.1 是 index_source_layer_ids (或 ratio=2/1),
-      // 每层 index 元素数 = ⌊tokens ÷ ratio⌋。
+      // V4: indexer 挂在 ratio=4 (或 2) 的压缩层上，每层 index 元素数 = ⌊tokens ÷ ratio⌋。
       let idxLayers = 0, idxElems = 0;
       const idxCounts = new Map();     // indexer 层的 ratio → 层数
-      ratios.forEach((r, lid) => {
-        const isIdxLayer = idxSources ? idxSources.has(lid) : (r === 4 || r === 2);
+      ratios.forEach((r) => {
+        const isIdxLayer = (r === 4 || r === 2);
         if (isIdxLayer && r > 0) {
           idxLayers++;
           idxElems += Math.floor(tokens / r);

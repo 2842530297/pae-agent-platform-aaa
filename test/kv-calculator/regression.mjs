@@ -146,6 +146,7 @@ globalThis.fetch = async (url, init) => {
   "js/engine/device.js",
   "js/engine/profile.js",
   "js/engine/layout.js",
+  "js/engine/pool_solver.js",
   "js/engine/layout_v4.js",
   "js/engine/layout_v41.js",
   "js/engine/layout_glm.js",
@@ -597,6 +598,28 @@ console.log("12. PA.memory.estimate & PA.memory.apply:");
   // Switch to uncached Qwen3-8B -> synchronous loading response
   const uncachedApply = globalThis.PA.memory.apply({ model: "Qwen3-8B" });
   eq(uncachedApply.phase, "weight_loading", "PA.memory.apply returns phase=weight_loading when target model is not cached");
+}
+
+// =========================================================================
+// Test 13: UI DSpark spec_method preservation & host_memory sync / SWA rendering
+// =========================================================================
+console.log("13. DSpark spec_method & host_memory sync / SWA rendering:");
+{
+  app.selectByName("DeepSeek-V4.1-Flash-1017");
+  fakeEl("f-spec_type").value = "mtp";
+  fakeEl("f-num_speculative_tokens").value = "5";
+  fakeEl("f-async_scheduling").value = "2";
+  app.recompute();
+  const effIn = app.buildEffInput();
+  eq(effIn.spec_method, "dspark", "buildEffInput preserves dspark spec_method on V4.1 when draft weights are DSpark");
+  eq(app.state.result && app.state.result.combinations[0].v41_layout.draft_slots, 4,
+    "V4.1 UI computes draft_slots = spec - 1 = 4");
+  eq(app.state.result && app.state.result.combinations[0].v41_layout.async_scheduling, false,
+    "UI async_scheduling=0 propagates false to v41_layout");
+  const concHtmlSync = fakeEl("concurrency").innerHTML;
+  ok(!concHtmlSync.includes("− 2 − spec_tokens"), "V4.1 sync mode host_memory does not display − 2 − spec_tokens");
+  ok(concHtmlSync.includes("final_context_tokens(") && concHtmlSync.includes("− 1"),
+    "V4.1 sync mode host_memory displays final_context_tokens − 1");
 }
 
 console.log(`\nregression: ${passed} passed, ${failed} failed`);

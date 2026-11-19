@@ -84,6 +84,22 @@
     var c = result.combinations && result.combinations[0];
     if (!c) return { error: "计算结果为空", phase: "empty" };
     var serving = (input && input.serving) || {};
+    var dp = Math.max(1, Math.trunc(c.dp || 1));
+    var ec = c.effective_concurrency || null;
+    var sw0 = (ec && Array.isArray(ec.sweep) && ec.sweep.length) ? ec.sweep[0] : null;
+    var mnsPerRank = Math.max(1, Math.trunc((c.runtime_meta && c.runtime_meta.mns_per_rank) || result.max_num_seqs || 64));
+    var mnsTotal = (ec && ec.max_num_seqs != null) ? Math.trunc(ec.max_num_seqs) : (mnsPerRank * dp);
+    var blocksFitPerRank = (c.runtime_meta && c.runtime_meta.blocks_fit_per_rank != null)
+      ? Math.max(0, Math.trunc(c.runtime_meta.blocks_fit_per_rank))
+      : (sw0 ? Math.max(0, Math.floor((Number(sw0.raw_concurrency) || 0) / dp)) : Math.floor((c.max_concurrency_memory || 0) / dp));
+    var memoryTotal = blocksFitPerRank * dp;
+    var effectiveTotal = sw0 && sw0.effective_concurrency != null
+      ? Math.trunc(sw0.effective_concurrency)
+      : Math.min(mnsTotal, memoryTotal);
+    var steadyEndTotal = (sw0 && sw0.steady_end_concurrency != null)
+      ? Math.trunc(sw0.steady_end_concurrency) : effectiveTotal;
+    var admissionWave1Total = (sw0 && sw0.admission_wave1_concurrency != null)
+      ? Math.trunc(sw0.admission_wave1_concurrency) : effectiveTotal;
     return {
       ok: true,
       caliber: "estimate",
@@ -94,8 +110,9 @@
         num_npus: input && input.num_npus,
         tp: serving.tp,
         input_len: input && input.input_len,
-        input_len_effective: c.input_len,
+        input_len_effective: result.input_len,
         chat_template: (input && input.chat_template) || "none",
+        chat_template_calibrated: result.chat_template_calibrated !== false,
         output_len: input && input.output_len,
         max_model_len: serving.max_model_len || result.max_model_len,
         gpu_memory_utilization: serving.gpu_memory_utilization,
@@ -109,20 +126,40 @@
         weight_per_rank: c.weight_per_npu_gb,
         peak_activation: c.peak_activation_gb,
         non_torch: c.non_torch_gb,
+        npu_graph: c.npu_graph_gb,
         budget_per_rank: c.budget_per_npu_gb,
         available_kv: c.available_kv_gb,
       },
       pool: {
         tokens: c.kv_cache_size,
         num_blocks: c.num_blocks,
+        usable_blocks: c.num_blocks > 0 ? c.num_blocks - 1 : 0,
         block_size: c.block_size,
+        bytes_per_block: c.bytes_per_block,
         kv_bytes_per_token: result.kv_bytes_per_token,
+        single_max_tokens: c.single_max_tokens,
       },
       concurrency: {
+        effective: effectiveTotal,
+        effective_per_rank: Math.floor(effectiveTotal / dp),
+        steady_end: steadyEndTotal,
+        admission_wave1: admissionWave1Total,
+        memory: memoryTotal,
+        memory_per_rank: blocksFitPerRank,
         vllm: c.max_concurrency_vllm,
+        max_model_len_vllm: c.max_concurrency_vllm,
         typical: c.max_concurrency_typical,
-        memory: c.max_concurrency_memory,
-        max_num_seqs: result.max_num_seqs,
+        max_num_seqs: mnsTotal,
+        max_num_seqs_per_rank: mnsPerRank,
+        blocks: {
+          admission_required: sw0 && sw0.admission_required_blocks != null ? sw0.admission_required_blocks : (c.admission_required_blocks || c.transient_blocks_runtime || c.per_request_blocks || 0),
+          peak_held: sw0 && sw0.peak_held_blocks != null ? sw0.peak_held_blocks : (c.peak_held_blocks_per_request || c.per_request_blocks || 0),
+          end_held: sw0 && (sw0.running_held_blocks != null || sw0.steady_blocks != null)
+            ? (sw0.running_held_blocks != null ? sw0.running_held_blocks : sw0.steady_blocks)
+            : (c.running_held_blocks_per_request || c.steady_blocks_per_request || c.per_request_blocks || 0),
+          start_held: sw0 && sw0.start_held_blocks != null ? sw0.start_held_blocks : (c.start_held_blocks_per_request || 0),
+          sawtooth_delta: sw0 && sw0.sawtooth_delta != null ? sw0.sawtooth_delta : (c.sawtooth_delta || 0),
+        },
       },
     };
   }

@@ -123,7 +123,13 @@
 
     const mnbts = maxNumBatchedTokens
       || Math.trunc(dget(defaults, "v4_max_num_batched_tokens", 8192));
-    const inFlight = mnbts;
+    const asyncOn = opts.asyncScheduling === null || opts.asyncScheduling === undefined
+      ? true : Boolean(opts.asyncScheduling);
+    // 在飞 token 窗口 = asyncDepth × max_num_batched_tokens（与 evaluate.js evalV4Branch 口径统一）
+    const asyncDepth = Math.max(1, Math.trunc(
+      "asyncDepth" in opts && opts.asyncDepth !== null && opts.asyncDepth !== undefined
+        ? opts.asyncDepth : (asyncOn ? 2 : 1)));
+    const inFlight = asyncDepth * mnbts;
 
     const LAdmission = Math.trunc(maxModelLen || seqLen || 0);
 
@@ -218,18 +224,20 @@
     const sumMaxMem = vllmGroups.reduce((acc, [mp, sp]) => acc + mp * sp, 0);
     const nbprVllm = g0Page ? cdiv(sumMaxMem, g0Page) : 0;
 
-    // --- 稳态持有口径（按 actual seqLen = input + output 与 spec_tokens 计算，不再错用 max_model_len） ---
+    // --- 稳态持有口径（按 actual seqLen = input + output 与 spec_tokens/async_scheduling 计算） ---
+    // kv_cache_manager.py:526-529: num_tokens_need_slot = (L - 1) + (1 + spec) + spec = L + 2*spec（Sync/Async 相同）
     const runtimeSpec = Math.max(0, Math.trunc(opts.runtimeSpecTokens || 0));
-    const inFlightSteady = runtimeSpec > 0 ? (1 + runtimeSpec) : 0;
+    const lookaheadSteady = 2 * runtimeSpec;
+    const inFlightSteady = asyncOn ? (1 + runtimeSpec) : 0;
     function _v4SteadyGroup(Lv, win, blk) {
       if (!Lv) return 0;
-      const alloc = cdiv(Lv + 2 * runtimeSpec, blk);
+      const alloc = cdiv(Lv + lookaheadSteady, blk);
       const freed = Math.floor(Math.max(0, Lv - inFlightSteady - win) / blk);
       return Math.max(0, alloc - freed);
     }
     const LSteady = Lt || La;
-    const g0St = nR4 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 4) : 0;
-    const g1St = nR128 ? _mlaBlocks(LSteady + 2 * runtimeSpec, 128) : 0;
+    const g0St = nR4 ? _mlaBlocks(LSteady + lookaheadSteady, 4) : 0;
+    const g1St = nR128 ? _mlaBlocks(LSteady + lookaheadSteady, 128) : 0;
     const g2St = _v4SteadyGroup(LSteady, window, swaBlock);
     const g3St = g2St;
     const g4St = nR4 ? _v4SteadyGroup(LSteady, c4Window, c4Block) : 0;

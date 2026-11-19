@@ -56,6 +56,7 @@ load("js/engine/common.js");
 load("js/engine/device.js");
 load("js/engine/profile.js");
 load("js/engine/layout.js");
+load("js/engine/pool_solver.js");
 load("js/engine/layout_v4.js");
 load("js/engine/layout_v41.js");
 load("js/engine/layout_glm.js");

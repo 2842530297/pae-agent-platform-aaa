@@ -102,6 +102,22 @@
 
   const NON_KV_LAYER_TYPES = new Set(["linear_attention", "linear", "mamba", "recurrent", "rwkv"]);
 
+  function _bailingLinearCount(inner, totalLayers) {
+    const gs = Math.max(2, Math.trunc(dget(inner, "layer_group_size", null) || 5));
+    return Math.floor(totalLayers / gs) * (gs - 1);
+  }
+
+  function _resolveKvHeads(inner) {
+    const explicit = dget(inner, "num_key_value_heads", null)
+      || dget(inner, "num_attention_groups", null)
+      || dget(inner, "num_attention_groups_full_attention", null);
+    if (explicit) return Math.trunc(explicit);
+    const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
+    if (mt === "step3p5") return 8;
+    if (mt === "step5") return 4;
+    return Math.trunc(dget(inner, "num_attention_heads", null) || 0);
+  }
+
   function layerSplit(inner, totalLayers) {
     if (!totalLayers) return [null, 0, "all_layers"];
     const layerTypes = dget(inner, "layer_types", null);
@@ -114,11 +130,28 @@
       if (numKv <= 0) return [mainTypes.length, 0, "layer_types_all_nonkv_fallback"];
       return [numKv, nonKv, "layer_types"];
     }
+    // Kimi-K3 (kimi_linear): layer split lives in linear_attn_config.{full_attn_layers, kda_layers}
+    const lac = dget(inner, "linear_attn_config", null);
+    if (lac && typeof lac === "object" && Array.isArray(lac.kda_layers) && lac.kda_layers.length > 0) {
+      const kdaTotal = lac.kda_layers.length;
+      const fullTotal = Array.isArray(lac.full_attn_layers)
+        ? lac.full_attn_layers.length : Math.max(0, totalLayers - kdaTotal);
+      if (kdaTotal > 0 && fullTotal > 0 && kdaTotal + fullTotal === totalLayers) {
+        return [fullTotal, kdaTotal, "linear_attn_config"];
+      }
+    }
+    const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
+    // Ling-2.5/2.6/3.0 & Ring-2.5 (bailing_hybrid): every layer_group_size(default 5) has (gs-1) KDA + 1 MLA; tail is MLA
+    if (mt === "bailing_hybrid") {
+      const nonKv = _bailingLinearCount(inner, totalLayers);
+      if (nonKv > 0 && nonKv < totalLayers) {
+        return [totalLayers - nonKv, nonKv, "bailing_hybrid"];
+      }
+    }
     const interval = dget(inner, "full_attention_interval", null);
     let iv = 0;
     if (interval) { iv = Math.trunc(interval); }
     else {
-      const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
       if (mt === "qwen3_next" || mt.startsWith("qwen3_5")) iv = 4;
     }
     if (iv > 0) {
@@ -126,6 +159,23 @@
       return [numKv, Math.max(0, totalLayers - numKv), "full_attention_interval"];
     }
     return [totalLayers, 0, "all_layers"];
+  }
+
+  function countAttentionSubtypes(inner, totalLayers, mtpLayers, nonKv) {
+    const layerTypes = dget(inner, "layer_types", null);
+    if (!totalLayers || !Array.isArray(layerTypes) || layerTypes.length === 0) return null;
+    const mainTypes = layerTypes.slice(0, totalLayers);
+    let sliding = 0;
+    for (const t of mainTypes) if (String(t).toLowerCase() === "sliding_attention") sliding++;
+    if (sliding <= 0) return null;
+    const full = Math.max(0, mainTypes.length - (nonKv || 0) - sliding);
+    let mtpSliding = 0;
+    if (mtpLayers > 0) {
+      for (const t of layerTypes.slice(totalLayers, totalLayers + mtpLayers)) {
+        if (String(t).toLowerCase() === "sliding_attention") mtpSliding++;
+      }
+    }
+    return { sliding_attention_layers: sliding, full_attention_layers: full, mtp_sliding_layers: mtpSliding };
   }
 
   function countKvLayers(inner, totalLayers) {
@@ -151,10 +201,7 @@
   function attnParamsSplit(inner) {
     const H = _iv(inner, "hidden_size");
     const nHeads = _iv(inner, "num_attention_heads");
-    const kvHeads = _iv(inner, "num_key_value_heads")
-      || _iv(inner, "num_attention_groups")
-      || _iv(inner, "num_attention_groups_full_attention")
-      || nHeads;
+    const kvHeads = _resolveKvHeads(inner);
     const headDim = _iv(inner, "head_dim") || (nHeads ? Math.floor(H / nHeads) : 0);
     const qDim = nHeads * headDim;
     const qOut = qDim * (dget(inner, "attn_output_gate", null) ? 2 : 1);
@@ -461,10 +508,7 @@
     const inner = innerConfig(hf);
 
     const layers = Math.trunc(dget(inner, "num_hidden_layers", null) || 0) || null;
-    const kvHeads = Math.trunc(dget(inner, "num_key_value_heads", null)
-      || dget(inner, "num_attention_groups", null)
-      || dget(inner, "num_attention_groups_full_attention", null)
-      || dget(inner, "num_attention_heads", null) || 0) || null;
+    const kvHeads = _resolveKvHeads(inner) || null;
     const hidden = Math.trunc(dget(inner, "hidden_size", null) || 0) || null;
     let headDim = null;
     let headDimSource = "derived";
@@ -482,9 +526,74 @@
     const [numKvLayers, numKvLayersSource] = countKvLayers(inner, layers);
     const [_fullModel, numLinearAttn, _splitSrc] = layerSplit(inner, layers);
     const mtpNumLayers = _iv(inner, "mtp_num_hidden_layers") || _iv(inner, "num_nextn_predict_layers");
-    const fullCount = (numKvLayers || 0) + mtpNumLayers;
+    // 仅在启用推测解码 (runtimeSpecTokens > 0) 时才把 MTP 层计入 fullCount / kv_group_size，
+    // 避免 spec=0 时污染 Qwen3.5/3.6/3.8 等混合线性模型的 kv_group_size 与 kv_padding_waste。
+    const fullCount = (numKvLayers || 0) + (runtimeSpecTokens > 0 ? mtpNumLayers : 0);
     const hasLinearAttention = numLinearAttn > 0;
     const [kvGroupSize, numLinearGroups, kvPaddingWaste] = computeHybridLayout(fullCount, numLinearAttn);
+    const _attnSubtypes = countAttentionSubtypes(inner, layers, mtpNumLayers, numLinearAttn);
+    const _modelType = dget(inner, "model_type", null) || dget(hf, "model_type", null);
+    const _architectures = (function () {
+      const a = dget(hf, "architectures", null) || dget(inner, "architectures", null);
+      return Array.isArray(a) ? a.slice() : null;
+    })();
+    const _mtLower = String(_modelType || "").toLowerCase();
+    const _lac = dget(inner, "linear_attn_config", null);
+    const _isBailingHybrid = _mtLower === "bailing_hybrid";
+    // BailingMoeV2_5ForCausalLM (Ling-2.5/2.6, Ring-2.5) 仅有 (num_heads/tp, head_dim, head_dim) 线性状态，
+    // 没有 conv1d 状态（见 vllm/model_executor/models/bailing_moe_linear.py:794-812）；
+    // 仅 BailingMoeV3ForCausalLM (Ling-3.0) 使用 KDA + short_conv_kernel_size=4。
+    const _isBailingV25 = _isBailingHybrid
+      && Array.isArray(_architectures)
+      && _architectures.some((a) => /v2[_.]?5/i.test(String(a)))
+      && !dget(inner, "short_conv_kernel_size", null);
+    const _isKdaHybrid = Boolean((_lac && typeof _lac === "object" && Array.isArray(_lac.kda_layers) && _lac.kda_layers.length > 0)
+      || _isBailingHybrid);
+    const _kdaNumHeads = _lac ? _intOrNull(_lac.num_heads) : (_isBailingHybrid ? _intOrNull(dget(inner, "num_attention_heads", null)) : null);
+    const _kdaHeadDim = _lac ? _intOrNull(_lac.head_dim) : (_isBailingHybrid ? headDim : null);
+    const _kdaConvKernel = _lac
+      ? _intOrNull(_lac.short_conv_kernel_size)
+      : (_isBailingV25 ? 0 : (_isBailingHybrid ? (_intOrNull(dget(inner, "short_conv_kernel_size", null)) || 4) : null));
+    const _linearNumKeyHeads = _intOrNull(dget(inner, "linear_num_key_heads", null)) || _kdaNumHeads;
+    const _linearNumValueHeads = _intOrNull(dget(inner, "linear_num_value_heads", null)) || _kdaNumHeads;
+    const _linearKeyHeadDim = _intOrNull(dget(inner, "linear_key_head_dim", null)) || _kdaHeadDim;
+    const _linearValueHeadDim = _intOrNull(dget(inner, "linear_value_head_dim", null)) || _kdaHeadDim;
+    const _rawConvKernel = _intOrNull(dget(inner, "linear_conv_kernel_dim", null));
+    const _linearConvKernelDim = _rawConvKernel !== null ? _rawConvKernel : _kdaConvKernel;
+    const _mambaSsmDtypeRaw = dget(inner, "mamba_ssm_dtype", null);
+    const _mambaSsmDtype = _mambaSsmDtypeRaw !== null
+      ? String(_mambaSsmDtypeRaw) : (_isKdaHybrid ? "float32" : null);
+    const _sac = dget(inner, "sparse_attention_config", null);
+    let _msaMeta = null;
+    if (_sac && typeof _sac === "object" && (_sac.use_sparse_attention || Array.isArray(_sac.sparse_attention_freq))) {
+      const freq = Array.isArray(_sac.sparse_attention_freq) ? _sac.sparse_attention_freq : null;
+      let sparseLayers = 0;
+      if (freq && layers) {
+        for (let i = 0; i < Math.min(layers, freq.length); i++) if (Number(freq[i]) !== 0) sparseLayers++;
+      } else {
+        sparseLayers = Math.trunc(dget(inner, "sparse_attention_layers", null) || layers || 0);
+      }
+      if (sparseLayers > 0) {
+        _msaMeta = {
+          msa_sparse_layers: sparseLayers,
+          msa_index_head_dim: Math.trunc(_sac.sparse_index_dim || dget(inner, "index_head_dim", null) || 128),
+          msa_index_num_key_heads: Math.trunc(dget(inner, "index_num_key_heads", null) || 1),
+        };
+      }
+    }
+    const _sparseCfg = dget(inner, "sparse_config", null);
+    let _step5Meta = null;
+    if ((_sparseCfg && typeof _sparseCfg === "object" && _sparseCfg.enabled && _sparseCfg.proxy_dim)
+        || _mtLower === "step5") {
+      const proxyDim = Math.trunc((_sparseCfg && _sparseCfg.proxy_dim) || 256);
+      const summaryStride = Math.trunc((_sparseCfg && (_sparseCfg.summary_stride || _sparseCfg.block_size)) || 8);
+      if (proxyDim > 0 && summaryStride > 0) {
+        _step5Meta = {
+          step5_summary_proxy_dim: proxyDim,
+          step5_summary_stride: summaryStride,
+        };
+      }
+    }
     const [weightGb, weightBreakdown, weightSource] = refineWeightGb(
       parseFloat(paramsB), qbytes, inner, hf, runtimeSpecTokens, model);
     const isMoe = isMoeConfig(inner);
@@ -506,11 +615,6 @@
     const nRoutedExpertsCfg = dget(inner, "n_routed_experts", null)
       || dget(inner, "num_local_experts", null) || dget(inner, "num_experts", null);
 
-    const _modelType = dget(inner, "model_type", null) || dget(hf, "model_type", null);
-    const _architectures = (function () {
-      const a = dget(hf, "architectures", null) || dget(inner, "architectures", null);
-      return Array.isArray(a) ? a.slice() : null;
-    })();
     const _isV41Profile = String(_modelType || "").toLowerCase() === "deepseek_v41"
       || (Array.isArray(_architectures) && _architectures.some((a) => String(a).includes("V41")));
     return {
@@ -552,8 +656,19 @@
         ? { kv_cache_dtype: dget(inner, "kv_cache_dtype", null) } : {}),
       ...(dget(inner, "indexer_dtype", null) !== null
         ? { indexer_dtype: dget(inner, "indexer_dtype", null) } : {}),
-      ...(dget(inner, "mamba_ssm_dtype", null) !== null
-        ? { mamba_ssm_dtype: String(dget(inner, "mamba_ssm_dtype", null)) } : {}),
+      ...(_mambaSsmDtype !== null
+        ? { mamba_ssm_dtype: _mambaSsmDtype } : {}),
+      ...(dget(inner, "mamba_chunk_size", null) !== null
+        ? { mamba_chunk_size: _intOrNull(dget(inner, "mamba_chunk_size", null)) } : {}),
+      ...(dget(inner, "index_topk_freq", null) !== null
+        ? { index_topk_freq: _intOrNull(dget(inner, "index_topk_freq", null)) } : {}),
+      ...(dget(inner, "index_skip_topk_offset", null) !== null
+        ? { index_skip_topk_offset: _intOrNull(dget(inner, "index_skip_topk_offset", null)) } : {}),
+      ...(dget(inner, "index_topk_pattern", null) !== null
+        ? { index_topk_pattern: dget(inner, "index_topk_pattern", null) } : {}),
+      ...(_msaMeta || {}),
+      ...(_step5Meta || {}),
+      ...(_attnSubtypes || {}),
       ...(dget(inner, "num_experts_per_tok", null) !== null || dget(inner, "moe_topk", null) !== null
         ? { num_experts_per_tok: _intOrNull(dget(inner, "num_experts_per_tok", null) || dget(inner, "moe_topk", null)) } : {}),
       ...(_modelType ? { model_type: _modelType } : {}),
@@ -562,11 +677,11 @@
       v_head_dim: _intOrNull(dget(inner, "v_head_dim", null)),
       mtp_num_speculative_tokens: mtpSpecTokens,
       max_position_embeddings: _intOrNull(dget(inner, "max_position_embeddings", null)),
-      linear_num_key_heads: _intOrNull(dget(inner, "linear_num_key_heads", null)),
-      linear_num_value_heads: _intOrNull(dget(inner, "linear_num_value_heads", null)),
-      linear_key_head_dim: _intOrNull(dget(inner, "linear_key_head_dim", null)),
-      linear_value_head_dim: _intOrNull(dget(inner, "linear_value_head_dim", null)),
-      linear_conv_kernel_dim: _intOrNull(dget(inner, "linear_conv_kernel_dim", null)),
+      linear_num_key_heads: _linearNumKeyHeads,
+      linear_num_value_heads: _linearNumValueHeads,
+      linear_key_head_dim: _linearKeyHeadDim,
+      linear_value_head_dim: _linearValueHeadDim,
+      linear_conv_kernel_dim: _linearConvKernelDim,
       runtime_spec_tokens: Math.trunc(runtimeSpecTokens || 0),
       mtp_runtime_enabled: Boolean(runtimeSpecTokens && runtimeSpecTokens > 0),
       vocab_size: _intOrNull(dget(inner, "vocab_size", null)),
@@ -614,7 +729,7 @@
     QUANT_BYTES, normalizeQuantKey, quantBytes, normalizeModelKeyProfile, paramsFromName,
     W8A8_SELF_ATTN_QUANT_MODELS, MTP_DRAFT_EMBED_MODELS, W4A8_CHECKPOINT_LAYOUTS,
     estimateParamsFromHfConfig, unwrapModelConfig, NON_KV_LAYER_TYPES, layerSplit,
-    countKvLayers, computeHybridLayout, attnParamsSplit, attnParams, ffnParams,
+    countKvLayers, computeHybridLayout, countAttentionSubtypes, attnParamsSplit, attnParams, ffnParams,
     linearAttnParams, w4a8PerChannelScaleGb, w4a8ScaleOffsetGb, visionParams,
     refineWeightGb, buildModelProfile,
   };

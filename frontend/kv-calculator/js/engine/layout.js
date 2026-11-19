@@ -51,8 +51,22 @@
     return fallbackBytes;
   }
 
-  function resolveHybridBlockSize(profile, tp, defaults, runtimeSpecTokens, kvCacheDtype) {
+  function _gcd(a, b) {
+    a = Math.abs(Math.trunc(a || 0));
+    b = Math.abs(Math.trunc(b || 0));
+    while (b) { const t = a % b; a = b; b = t; }
+    return a || 1;
+  }
+  function _lcm(a, b) {
+    a = Math.abs(Math.trunc(a || 0));
+    b = Math.abs(Math.trunc(b || 0));
+    if (!a || !b) return Math.max(a, b, 1);
+    return Math.trunc((a / _gcd(a, b)) * b);
+  }
+
+  function resolveHybridBlockSize(profile, tp, defaults, runtimeSpecTokens, kvCacheDtype, opts) {
     if (runtimeSpecTokens === undefined) runtimeSpecTokens = 0;
+    const o = opts || {};
     const nvh = dget(profile, "linear_num_value_heads", null);
     const vdim = dget(profile, "linear_value_head_dim", null);
     const kdim = dget(profile, "linear_key_head_dim", null);
@@ -60,13 +74,18 @@
     const ck = dget(profile, "linear_conv_kernel_dim", null);
     const headDim = dget(profile, "head_dim", null);
     let kvHeads = dget(profile, "num_key_value_heads", null);
+    const kvLora = dget(profile, "kv_lora_rank", null);
+    const ropeDim = dget(profile, "qk_rope_head_dim", null);
+    const isMla = Boolean(kvLora && ropeDim);
     const spec = Math.trunc(runtimeSpecTokens || 0);
-    if (!(nvh && vdim && kdim && nkh && ck && headDim && kvHeads)) {
+    // 允许 ck === 0（如 BailingMoeV2_5ForCausalLM 无 conv1d 状态，仅有 temporal state）
+    const hasCk = ck !== null && ck !== undefined;
+    if (!(nvh && vdim && kdim && nkh && hasCk && (isMla || (headDim && kvHeads)))) {
       return [Math.trunc(dget(defaults, "kv_block_size", null) || 16),
         "kv_block_size_default(no linear dims, cannot derive)", null];
     }
     tp = Math.max(1, Math.trunc(tp));
-    kvHeads = Math.trunc(kvHeads);
+    kvHeads = kvHeads ? Math.trunc(kvHeads) : 1;
     const baseDtypeB = parseFloat(dget(defaults, "kv_dtype_bytes_default", null) || 2) || 2;
     const kvDtypeB = KVC.common && KVC.common.kvDtypeBytes
       ? KVC.common.kvDtypeBytes(kvCacheDtype, baseDtypeB) : baseDtypeB;
@@ -74,20 +93,38 @@
     //   conv_state uses model/mamba_cache_dtype (bf16=2B), temporal_state honors mamba_ssm_dtype (e.g. float32=4B).
     const convDtypeB = 2;
     const ssmDtypeB = _mambaSsmDtypeBytes(profile, convDtypeB);
+    const ckInt = Math.trunc(ck);
     const convDim = Math.trunc(kdim) * Math.trunc(nkh) * 2 + Math.trunc(vdim) * Math.trunc(nvh);
-    const convSize = cdiv(convDim, tp) * (Math.trunc(ck) - 1 + spec) * convDtypeB;
+    const convSize = ckInt > 0
+      ? cdiv(convDim, tp) * (ckInt - 1 + spec) * convDtypeB : 0;
     const temporalSize = cdiv(Math.trunc(nvh), tp) * Math.trunc(vdim) * Math.trunc(kdim) * ssmDtypeB;
     // MambaSpec.page_size_bytes = sum of state tensor bytes (kv_cache_interface.py:1021-1024)
     const ssmBlockPage = convSize + temporalSize;
-    // FullAttentionSpec(block_size=1): K+V = 2 * kv_heads_per_rank * head_dim * kv_dtype_bytes
-    // (vllm/platforms/interface.py:854-863)
+    // FullAttentionSpec / MLAAttentionSpec (block_size=1):
+    //   MLA = (kv_lora_rank + qk_rope_head_dim) * kv_dtype_bytes; GQA = 2 * kv_heads_per_rank * head_dim * kv_dtype_bytes
     const attnKvh = Math.max(1, Math.floor(kvHeads / tp));
-    const attnTokenKv = 2 * Math.trunc(headDim) * attnKvh * kvDtypeB;
-    const K = 128;
-    const blockSize = K * Math.max(1, cdiv(ssmBlockPage, K * attnTokenKv));
+    const attnTokenKv = isMla
+      ? (Math.trunc(kvLora) + Math.trunc(ropeDim)) * kvDtypeB
+      : 2 * Math.trunc(headDim) * attnKvh * kvDtypeB;
+    // vllm/platforms/interface.py:895-929 (_align_hybrid_block_size):
+    //   kernel_block_alignment_size = max(min_supported(Ascend=128), launch_block_size)
+    const launchBs = Math.trunc(o.launchBlockSize || 0);
+    const K = Math.max(128, launchBs > 0 ? launchBs : 128);
+    let blockSize, modeTag;
+    if (String(o.mambaCacheMode || "").toLowerCase() === "all") {
+      const baseChunk = Math.trunc(o.mambaChunkSize || dget(profile, "mamba_chunk_size", null) || 128);
+      const chunkSize = _lcm(baseChunk, K);
+      const attnTokensPerState = cdiv(ssmBlockPage, attnTokenKv);
+      blockSize = chunkSize * Math.max(1, cdiv(attnTokensPerState, chunkSize));
+      modeTag = `all,chunk=${chunkSize}`;
+    } else {
+      blockSize = K * Math.max(1, cdiv(ssmBlockPage, K * attnTokenKv));
+      modeTag = `${K}`;
+    }
+    const convTag = ckInt > 0 ? "conv+ssm" : "ssm_only";
     // pad_mamba_page_to_attn_page (interface.py:943-953) + shared KV backing (worker.py:725-734):
     // block pool page size equals 1 full-attn group (align = 1.0).
-    return [blockSize, "vllm_hybrid_derived(conv+ssm,K+V,128)", 1.0];
+    return [blockSize, `vllm_hybrid_derived(${convTag},K+V,${modeTag})`, 1.0];
   }
 
   KVC.layout = { resolveBlockLayout, resolveHybridBlockSize };

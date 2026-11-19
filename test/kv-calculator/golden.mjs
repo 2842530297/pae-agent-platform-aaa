@@ -24,6 +24,7 @@ load("js/engine/common.js");
 load("js/engine/device.js");
 load("js/engine/profile.js");
 load("js/engine/layout.js");
+load("js/engine/pool_solver.js");
 load("js/engine/layout_v4.js");
 load("js/engine/layout_v41.js");
 load("js/engine/layout_glm.js");
@@ -143,6 +144,18 @@ const SKIP_PATH_RES = [
   // JS-only:legacy 分支的 per-token 来源标注(便于核对走哪条公式)与单源运行时明细
   /\.combinations\[\d+\]\.kv_bytes_source$/,
   /\.combinations\[\d+\]\.(mem_components|runtime_meta)(\.|$)/,
+  // 2026-11 纯仿真源码精修（与旧 Python golden 刻意分叉，由 formula_verify.mjs / catalog_audit.mjs 锁定）:
+  //   1) profile: 保留 index_topk_freq / index_skip_topk_offset，且 spec=0 不再把 MTP 层混入 kv_group_size
+  //   2) layout_v4: in_flight_tokens 按 asyncDepth × mnbts（修复旧 Python 漏乘 asyncDepth），groups.*.max_pages 随之更新
+  //   3) layout_glm: MTP 层按 deepseek_v2.py:1164 分配独立 Indexer，并输出 indexer_source
+  //   4) 950 系列（950DT / 950PR）统一默认 os_reserved_gb = 4.25 GiB（A2/A3 为 3.5 GiB）
+  //   5) pool_solver 新增诊断字段: single_max_tokens / single_max_detail / peak_held_blocks_per_request 等
+  /\.(index_topk_freq|index_skip_topk_offset|index_topk_pattern|indexer_source)$/,
+  /^qwen3\.5-.*\.(kv_group_size|kv_padding_waste)$/,
+  /\.v4_structural\.groups\.g[2345]_[^.]+\.max_pages$/,
+  /^(dsv32|glm-5).*\.(glm_dsa_structural|glm_dsa_layout)\.sum_page_bytes_per_block$/,
+  /^a5-950pr-.*\.(os_reserved_gb|free_hbm_gb|vllm_budget_gb)$/,
+  /\.combinations\[\d+\]\.(peak_held_blocks_per_request|start_held_blocks_per_request|sawtooth_delta|peak_context_len|multi_chunk_peak_blocks|decode1_peak_blocks|decode1_peak_concurrent|single_max_tokens|single_max_detail)(\.|$)/,
 ];
 function diff(expected, got, pathStr, out) {
   if (SKIP_PATHS.has(pathStr)) return;

@@ -92,6 +92,15 @@ function () {
         s = JSON.stringify(obj);
       }
     }
+    if (obj.chunks && obj.chunks.length > 3) {
+      var nc = obj.chunks.length;
+      while (s.length > MAX_BYTES && obj.chunks.length > 3) {
+        obj.chunks.pop();
+        obj.truncated = true;
+        obj.chunksOmitted = nc - obj.chunks.length;
+        s = JSON.stringify(obj);
+      }
+    }
     if (s.length > MAX_BYTES) {
       return { error: '结果过大，请缩小查询范围', bytes: s.length };
     }
@@ -158,7 +167,11 @@ function () {
   function cardLabel(dir, rank) {
     var mx = /^dp(\d+)_pp(\d+)_tp(\d+)_dcp(\d+)_ep(\d+)_rank(\d+)_/.exec(dir || '');
     if (mx) return 'tp' + mx[3] + '·ep' + mx[5] + '·rank' + mx[6];
-    if (rank) return 'pp' + (rank.pp || 0) + '·tp' + (rank.tp || 0) + '·ep' + (rank.ep || 0) + '·rank' + (rank.rn || 0);
+    var pid = /_(\d{3,})_(\d{10,})/.exec(dir || '');
+    if (pid) return 'proc' + pid[1];
+    if (rank && (rank.rn || rank.tp || rank.ep || rank.pp)) {
+      return 'pp' + (rank.pp || 0) + '·tp' + (rank.tp || 0) + '·ep' + (rank.ep || 0) + '·rank' + (rank.rn || 0);
+    }
     return dir || '?';
   }
   function stageOfKey(rec, key) {
@@ -269,6 +282,70 @@ function () {
       if (seg.passes[i] && !seg.passes[i].sampling) out.push(i);
     }
     return out;
+  }
+
+  var ARGMAX_RE = /ArgMaxV2|(?:^|_)ArgMax(?:_|$)/i;
+  var ARGMAX_SKIP_RE = /Cast/i;
+
+  function collectArgMax(seg) {
+    var out = [];
+    var csv = csvApi();
+    var map = seg && seg.map;
+    var rows = seg && seg.rows;
+    if (!csv || !map || !rows || !map.has || !map.has('name')) return out;
+    var minStart = seg.minStart || 0;
+    var i, row, name, start, dur;
+    for (i = 1; i < rows.length; i++) {
+      row = rows[i];
+      if (!row) continue;
+      name = map.getTrim ? map.getTrim(row, 'name') : map.get(row, 'name');
+      if (!name || !ARGMAX_RE.test(name) || ARGMAX_SKIP_RE.test(name)) continue;
+      start = csv.num(map.get(row, 'start'));
+      dur = csv.num(map.get(row, 'dur'));
+      if (start == null) continue;
+      out.push({ s: start - minStart, d: dur > 0 ? dur : 0 });
+    }
+    out.sort(function (a, b) { return a.s - b.s; });
+    return out;
+  }
+
+  /** 无层窗 / 无 slot_mapping 时，用 ArgMax 把一次前向切成一步。 */
+  function syntheticArgMaxPasses(seg) {
+    var ev = collectArgMax(seg);
+    if (ev.length < 2) return [];
+    var passes = [];
+    var i, s, e, p;
+    for (i = 0; i < ev.length; i++) {
+      s = i === 0 ? 0 : ev[i - 1].s + ev[i - 1].d;
+      e = ev[i].s + ev[i].d;
+      if (!(e > s)) e = s + Math.max(ev[i].d, 1);
+      passes.push({
+        k: i, s: s, e: e, d: e - s, nWin: 1, sampling: false, phase: null, synthetic: 'argmax'
+      });
+    }
+    var ds = passes.map(function (x) { return x.d; }).sort(function (a, b) { return a - b; });
+    var med = ds[Math.floor(ds.length / 2)] || 0;
+    if (med > 0 && passes[0].d > med * 2) passes[0].phase = 'prefill';
+    for (i = 0; i < passes.length; i++) {
+      p = passes[i];
+      if (p.phase) continue;
+      if (i > 0 && passes[0].phase === 'prefill') p.phase = 'decode';
+      else if (med > 0 && p.d < med * 0.5) p.phase = 'decode';
+    }
+    return passes;
+  }
+
+  function cardPasses(seg) {
+    var mpis = modelPassIdx(seg);
+    if (mpis.length) {
+      return {
+        metric: 'passDur',
+        items: mpis.map(function (pi) { return seg.passes[pi]; }).filter(Boolean)
+      };
+    }
+    var syn = syntheticArgMaxPasses(seg);
+    if (syn.length) return { metric: 'argmaxStep', items: syn };
+    return { metric: null, items: [] };
   }
   function layerType(model, j) {
     if (model && model._expanded && model._expanded[j]) return model._expanded[j].type;
@@ -753,10 +830,14 @@ function () {
 
   var INST_LIMIT = 30;
   var ALIGN_LIMIT = 30;
+  var CARD_CHUNK_MAX = 32;
+  var CHUNK_CLOSE_RATIO = 0.02;
+  var CHUNK_OUT_MAX = 12;
 
-  function cardSpecs(st, args) {
+  function cardSpecs(st, args, maxN) {
+    var cap = maxN > 0 ? maxN : 8;
     var specs = [];
-    if (args.cards && args.cards.length) specs = args.cards.slice(0, 8);
+    if (args.cards && args.cards.length) specs = args.cards.slice(0, cap);
     else {
       if (args.a) specs.push(args.a);
       if (args.b) specs.push(args.b);
@@ -764,7 +845,7 @@ function () {
     }
     if (!specs.length) {
       cardsOf(st).forEach(function (c) {
-        if (!c.err && specs.length < 8) specs.push(c.key);
+        if (!c.err && specs.length < cap) specs.push(c.key);
       });
     }
     var seen = {};
@@ -775,7 +856,346 @@ function () {
       seen[k] = true;
       out.push(s);
     });
-    return out.slice(0, 8);
+    return out.slice(0, cap);
+  }
+
+  function unionBusyUs(iv) {
+    if (!iv.length) return 0;
+    iv.sort(function (a, b) { return a[0] - b[0]; });
+    var lo = iv[0][0], hi = iv[0][1], tot = 0, i;
+    for (i = 1; i < iv.length; i++) {
+      if (iv[i][0] <= hi) {
+        if (iv[i][1] > hi) hi = iv[i][1];
+      } else {
+        tot += hi - lo;
+        lo = iv[i][0];
+        hi = iv[i][1];
+      }
+    }
+    tot += hi - lo;
+    return tot;
+  }
+
+  function passCommInWindow(seg, pass) {
+    var out = { commUs: 0, commN: 0, kernelUs: 0, computeUs: 0, busyUs: 0, idleUs: 0, nRows: 0 };
+    var csv = csvApi();
+    var map = seg && seg.map;
+    var rows = seg && seg.rows;
+    if (!pass || !csv || !map || !rows || !map.has || !map.has('name')) return out;
+    var minStart = seg.minStart || 0;
+    var i, row, name, start, dur, rel, lo, hi;
+    var span = pass.d > 0 ? pass.d : (pass.e - pass.s);
+    var iv = [];
+    for (i = 1; i < rows.length; i++) {
+      row = rows[i];
+      if (!row) continue;
+      start = csv.num(map.get(row, 'start'));
+      dur = csv.num(map.get(row, 'dur'));
+      if (start == null || dur == null || !(dur > 0)) continue;
+      rel = start - minStart;
+      if (rel >= pass.e || rel + dur <= pass.s) continue;
+      lo = rel < pass.s ? pass.s : rel;
+      hi = rel + dur > pass.e ? pass.e : rel + dur;
+      if (!(hi > lo)) continue;
+      out.nRows++;
+      out.kernelUs += hi - lo;
+      iv.push([lo, hi]);
+      name = map.getTrim ? map.getTrim(row, 'name') : map.get(row, 'name');
+      if (COMM_RE.test(name || '')) {
+        out.commUs += hi - lo;
+        out.commN++;
+      }
+    }
+    out.computeUs = out.kernelUs - out.commUs;
+    if (out.computeUs < 0) out.computeUs = 0;
+    out.busyUs = unionBusyUs(iv);
+    out.idleUs = span > out.busyUs ? span - out.busyUs : 0;
+    return out;
+  }
+
+  /**
+   * 按负载分析的模型 chunk（非采样 pass）跨卡比快慢。
+   * 每段用 pass.d（层窗墙钟），同一 pp 内比；再累计各卡当慢次数与拖累 gapUs。
+   */
+  function compare_card_chunks(args, stIn) {
+    args = args || {};
+    var st = stateOf(stIn);
+    var miss = needRec(st);
+    if (miss) return miss;
+    var specs = cardSpecs(st, args, CARD_CHUNK_MAX);
+    if (!specs.length) return { error: '当前数据集没有卡列表。' };
+    var phaseFilt = args.phase ? String(args.phase).toLowerCase() : '';
+    if (phaseFilt && phaseFilt !== 'prefill' && phaseFilt !== 'decode') {
+      return { error: 'phase 只能是 prefill 或 decode。' };
+    }
+    var closeRatio = args.closeRatio != null ? +args.closeRatio : CHUNK_CLOSE_RATIO;
+    if (!(closeRatio >= 0) || closeRatio >= 1) closeRatio = CHUNK_CLOSE_RATIO;
+
+    var opened = [];
+    var noPass = 0;
+    specs.forEach(function (spec) {
+      var one = stateForCard(st, spec);
+      if (!one || one.error) {
+        opened.push({ card: String(spec), error: (one && one.error) || '无法解析卡', candidates: one && one.candidates });
+        return;
+      }
+      var seg = segGet(one.segs, one.cardKey);
+      if (!seg || !seg.rows) {
+        opened.push({ card: one.label, cardKey: one.cardKey, error: '这张卡的算子明细还没解析。' });
+        return;
+      }
+      var split = cardPasses(seg);
+      if (!split.items.length) {
+        noPass++;
+        opened.push({
+          card: one.label, cardKey: one.cardKey,
+          error: '没有模型 chunk，也没有至少两步 ArgMax，无法按段比。'
+        });
+        return;
+      }
+      var meta = cardOfKey(one, one.cardKey) || {};
+      var chunks = [];
+      split.items.forEach(function (p, i) {
+        if (!p) return;
+        var ph = p.phase || null;
+        if (phaseFilt && ph !== phaseFilt) return;
+        var win = passCommInWindow(seg, p);
+        var totalUs = p.d > 0 ? p.d : win.kernelUs;
+        chunks.push({
+          k: i + 1,
+          phase: ph,
+          nWin: p.nWin || 0,
+          totalUs: totalUs,
+          commUs: win.commUs,
+          commN: win.commN,
+          computeUs: win.computeUs,
+          idleUs: win.idleUs,
+          busyUs: win.busyUs,
+          nRows: win.nRows
+        });
+      });
+      opened.push({
+        card: one.label,
+        cardKey: one.cardKey,
+        pp: meta.pp,
+        tp: meta.tp,
+        ep: meta.ep,
+        metric: split.metric,
+        nChunks: chunks.length,
+        chunks: chunks
+      });
+    });
+
+    var okCards = opened.filter(function (c) { return c.chunks && c.chunks.length; });
+    if (okCards.length < 2) {
+      return clip({
+        error: '至少两张卡要有模型 chunk 或两步以上 ArgMax 才能按段比快慢卡。',
+        cards: opened,
+        nNoPass: noPass
+      });
+    }
+
+    var byPp = {};
+    okCards.forEach(function (c) {
+      var pp = c.pp == null ? 0 : c.pp;
+      if (!byPp[pp]) byPp[pp] = [];
+      byPp[pp].push(c);
+    });
+
+    var acc = {};
+    okCards.forEach(function (c) {
+      acc[c.cardKey] = {
+        card: c.card,
+        cardKey: c.cardKey,
+        pp: c.pp,
+        tp: c.tp,
+        ep: c.ep,
+        slowN: 0,
+        fastN: 0,
+        slowPrefillN: 0,
+        slowDecodeN: 0,
+        dragUs: 0,
+        hostGapN: 0,
+        computeN: 0,
+        waitN: 0,
+        comparedN: 0
+      };
+    });
+
+    var nCompared = 0, nImbalanced = 0, nBalanced = 0, nSkipped = 0, nTie = 0;
+    var imbal = [];
+
+    Object.keys(byPp).forEach(function (ppKey) {
+      var group = byPp[ppKey];
+      if (group.length < 2) {
+        nSkipped++;
+        return;
+      }
+      var kSet = {};
+      group.forEach(function (c) {
+        c.chunks.forEach(function (ck) { kSet[ck.k] = true; });
+      });
+      Object.keys(kSet).map(function (x) { return +x; }).sort(function (a, b) { return a - b; }).forEach(function (k) {
+        var rows = [];
+        group.forEach(function (c) {
+          var hit = null;
+          c.chunks.forEach(function (ck) { if (ck.k === k) hit = ck; });
+          if (hit && hit.totalUs > 0) {
+            rows.push({
+              card: c.card,
+              cardKey: c.cardKey,
+              nWin: hit.nWin,
+              totalUs: hit.totalUs,
+              commUs: hit.commUs,
+              computeUs: hit.computeUs || 0,
+              idleUs: hit.idleUs || 0,
+              phase: hit.phase
+            });
+          }
+        });
+        if (rows.length < 2) { nSkipped++; return; }
+        var nWinMin = rows[0].nWin, nWinMax = rows[0].nWin;
+        rows.forEach(function (r) {
+          if (r.nWin < nWinMin) nWinMin = r.nWin;
+          if (r.nWin > nWinMax) nWinMax = r.nWin;
+        });
+        if (nWinMin > 0 && nWinMax > nWinMin * 2) { nSkipped++; return; }
+
+        nCompared++;
+        rows.forEach(function (r) { acc[r.cardKey].comparedN++; });
+        var maxUs = rows[0].totalUs, minUs = rows[0].totalUs;
+        rows.forEach(function (r) {
+          if (r.totalUs > maxUs) maxUs = r.totalUs;
+          if (r.totalUs < minUs) minUs = r.totalUs;
+        });
+        var gapUs = maxUs - minUs;
+        var close = !(maxUs > 0) || gapUs / maxUs < closeRatio;
+        var ph = null;
+        rows.forEach(function (r) { if (r.phase && !ph) ph = r.phase; });
+
+        if (close) {
+          nBalanced++;
+          return;
+        }
+        nImbalanced++;
+        var slow = rows.filter(function (r) { return r.totalUs === maxUs; });
+        var fast = rows.filter(function (r) { return r.totalUs === minUs; });
+        var uniqueSlow = slow.length === 1;
+        var uniqueFast = fast.length === 1;
+        if (!uniqueSlow) nTie++;
+        if (uniqueSlow) {
+          var sAcc = acc[slow[0].cardKey];
+          sAcc.slowN++;
+          sAcc.dragUs += gapUs;
+          if (ph === 'prefill') sAcc.slowPrefillN++;
+          else if (ph === 'decode') sAcc.slowDecodeN++;
+        }
+        if (uniqueFast) acc[fast[0].cardKey].fastN++;
+
+        var kind = 'mixed';
+        var dIdle = 0, dCompute = 0, dWait = 0, dComm = 0;
+        if (uniqueSlow && uniqueFast) {
+          dIdle = (slow[0].idleUs || 0) - (fast[0].idleUs || 0);
+          dCompute = (slow[0].computeUs || 0) - (fast[0].computeUs || 0);
+          dWait = (fast[0].commUs || 0) - (slow[0].commUs || 0);
+          dComm = (slow[0].commUs || 0) - (fast[0].commUs || 0);
+          if (dIdle > 0 && dIdle >= dCompute) kind = 'hostGap';
+          else if (dCompute > 0 && dCompute > dIdle) kind = 'compute';
+          else if (dWait > 0) kind = 'wait';
+          else if (dComm > 0) kind = 'comm';
+          if (kind === 'hostGap') acc[slow[0].cardKey].hostGapN++;
+          else if (kind === 'compute') acc[slow[0].cardKey].computeN++;
+          else if (kind === 'wait') acc[slow[0].cardKey].waitN++;
+        }
+
+        var rec = {
+          k: k,
+          phase: ph,
+          slow: uniqueSlow ? slow[0].card : slow.map(function (r) { return r.card; }).join(','),
+          fast: uniqueFast ? fast[0].card : fast.map(function (r) { return r.card; }).join(','),
+          gapUs: Math.round(gapUs),
+          gapDur: us(gapUs),
+          kind: kind,
+          dIdleUs: Math.round(dIdle),
+          dComputeUs: Math.round(dCompute),
+          dWaitUs: Math.round(dWait)
+        };
+        imbal.push(rec);
+      });
+    });
+
+    var ranks = Object.keys(acc).map(function (k) { return acc[k]; });
+    ranks.forEach(function (r) {
+      r.dragDur = us(r.dragUs);
+      r.appeared = r.slowN > 0;
+    });
+    ranks.sort(function (a, b) {
+      if (b.dragUs !== a.dragUs) return b.dragUs - a.dragUs;
+      if (b.slowN !== a.slowN) return b.slowN - a.slowN;
+      return String(a.card).localeCompare(String(b.card));
+    });
+    var appeared = ranks.filter(function (r) { return r.appeared; }).map(function (r) { return r.card; });
+    var worstDrag = ranks.length && ranks[0].dragUs > 0 ? ranks[0] : null;
+    var rotating = appeared.length >= 2 && ranks[0] && ranks[1]
+      && ranks[0].slowN > 0 && ranks[1].slowN > 0
+      && ranks[0].slowN < nImbalanced;
+
+    imbal.sort(function (a, b) { return b.gapUs - a.gapUs; });
+    var worst = imbal.slice(0, 8);
+    var chunksOut = imbal.slice(0, CHUNK_OUT_MAX);
+    chunksOut.sort(function (a, b) {
+      if (a.pp !== b.pp) return a.pp - b.pp;
+      return a.k - b.k;
+    });
+
+    var nHostGap = 0, nComputeKind = 0, nWaitKind = 0, nCommKind = 0;
+    imbal.forEach(function (r) {
+      if (r.kind === 'hostGap') nHostGap++;
+      else if (r.kind === 'compute') nComputeKind++;
+      else if (r.kind === 'wait') nWaitKind++;
+      else if (r.kind === 'comm') nCommKind++;
+    });
+    var cause = 'mixed';
+    if (nHostGap >= nComputeKind && nHostGap >= nWaitKind && nHostGap >= nCommKind && nHostGap > 0) cause = 'hostGap';
+    else if (nComputeKind >= nWaitKind && nComputeKind >= nCommKind && nComputeKind > 0) cause = 'compute';
+    else if (nWaitKind >= nCommKind && nWaitKind > 0) cause = 'wait';
+    else if (nCommKind > 0) cause = 'comm';
+
+    var metric = (okCards[0] && okCards[0].metric) || 'passDur';
+    var noteCore = metric === 'argmaxStep'
+      ? '没有层窗/slot_mapping，按各卡第 i 次 ArgMax 切成一步。不是 msprof StepTraceTime。'
+      : 'chunk 是负载分析的模型 pass（采样已排除），不是 msprof StepTraceTime。Prefill 标签在混部时可能含 decode。';
+    return clip({
+      metric: metric,
+      closeRatio: closeRatio,
+      nCards: okCards.length,
+      nCompared: nCompared,
+      nImbalanced: nImbalanced,
+      nBalanced: nBalanced,
+      nSkipped: nSkipped,
+      nTie: nTie,
+      nHostGap: nHostGap,
+      nComputeKind: nComputeKind,
+      nWaitKind: nWaitKind,
+      nCommKind: nCommKind,
+      cause: cause,
+      rotating: !!rotating,
+      appeared: appeared,
+      worstDrag: worstDrag ? {
+        card: worstDrag.card,
+        cardKey: worstDrag.cardKey,
+        slowN: worstDrag.slowN,
+        dragUs: worstDrag.dragUs,
+        dragDur: worstDrag.dragDur,
+        hostGapN: worstDrag.hostGapN
+      } : null,
+      ranks: ranks,
+      worst: worst,
+      chunks: chunksOut,
+      chunksOmitted: Math.max(0, imbal.length - chunksOut.length),
+      errors: opened.filter(function (c) { return c.error; }),
+      note: noteCore + ' kind=hostGap：慢卡设备核空隙更大（Host/PyTorch）。快卡 comm 更长是在等。不要用整段 launch 合计否定 HostBound。'
+    });
   }
 
   function numField(map, row, key) {
@@ -1086,6 +1506,7 @@ function () {
       list_cards: function (a) { return list_cards(a, st); },
       get_comm: function (a) { return get_comm(a, st); },
       compare_cards: function (a) { return compare_cards(a, st); },
+      compare_card_chunks: function (a) { return compare_card_chunks(a, st); },
       get_op_instances: function (a) { return get_op_instances(a, st); },
       align_op: function (a) { return align_op(a, st); }
     };
@@ -1103,6 +1524,7 @@ function () {
     list_cards: list_cards,
     get_comm: get_comm,
     compare_cards: compare_cards,
+    compare_card_chunks: compare_card_chunks,
     get_op_instances: get_op_instances,
     align_op: align_op,
     resolveCard: resolveCard,

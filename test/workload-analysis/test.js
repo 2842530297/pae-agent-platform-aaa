@@ -3033,6 +3033,127 @@ sec('query: 分卡绑定', function () {
   ok(!!amb.error && amb.candidates && amb.candidates.length === 2, 'pp0 同时命中两张卡');
   var bad = query.get_hot_ops({ card: 'rank9' }, st);
   ok(!!bad.error, '不存在的卡');
+  var noChunk = query.compare_card_chunks({}, st);
+  ok(!!noChunk.error && /模型 chunk/.test(noChunk.error || ''), '无 pass 时不能按段比');
+});
+
+sec('query: 按 chunk 统计快慢卡', function () {
+  function cardSeg(passes) {
+    var rows = [['Name', 'Duration(us)', 'Start Time(us)']];
+    rows.push(['MatMulV3', '10', '0']);
+    rows.push(['hcom_allReduce_AicpuKernel', '5', '20']);
+    var map = C.buildHeaderMap(rows[0], ST.headerWanted(SEM));
+    return { rows: rows, map: map, minStart: 0, passes: passes, windows: [] };
+  }
+  function pass(k, s, e, phase, nWin) {
+    return { k: k, s: s, e: e, d: e - s, phase: phase, nWin: nWin || 4, sampling: false };
+  }
+  var rec = {
+    form: 'run', name: 'chunk-slow',
+    ranks: [
+      { key: 'r0', dir: 'dp0_pp0_tp0_dcp0_ep0_rank0_x', pp: 0, tp: 0, ep: 0, rn: 0 },
+      { key: 'r1', dir: 'dp0_pp0_tp1_dcp0_ep1_rank1_x', pp: 0, tp: 1, ep: 1, rn: 1 }
+    ],
+    stages: [{ pp: 0, nRank: 2, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var segs = new Map();
+  segs.set('r0', cardSeg([
+    pass(0, 0, 1000, 'prefill'),
+    pass(1, 1000, 1500, 'decode')
+  ]));
+  segs.set('r1', cardSeg([
+    pass(0, 0, 2000, 'prefill'),
+    pass(1, 2000, 2300, 'decode')
+  ]));
+  var st = { rec: rec, segs: segs, sem: SEM, sel: { rk: 'r0', kind: 'file' }, label: '默认' };
+  var out = query.compare_card_chunks({}, st);
+  eq(out.nCompared, 2, '两段都可比');
+  eq(out.nImbalanced, 2, '两段都不齐');
+  eq(out.rotating, true, '两张卡都当过慢卡');
+  ok(out.appeared && out.appeared.indexOf('tp1·ep1·rank1') >= 0
+    && out.appeared.indexOf('tp0·ep0·rank0') >= 0, '出现过慢卡的名单');
+  eq(out.worstDrag.card, 'tp1·ep1·rank1', 'prefill 差距更大，r1 拖累最重');
+  eq(out.worstDrag.slowN, 1, 'r1 慢 1 段');
+  var r0 = null, r1 = null;
+  out.ranks.forEach(function (r) {
+    if (r.cardKey === 'r0') r0 = r;
+    if (r.cardKey === 'r1') r1 = r;
+  });
+  eq(r0.slowN, 1, 'r0 decode 慢 1 次');
+  eq(r0.slowDecodeN, 1, 'r0 慢在 decode');
+  eq(r1.slowPrefillN, 1, 'r1 慢在 prefill');
+  eq(r1.dragUs, 1000, 'r1 drag = 2000-1000');
+  eq(r0.dragUs, 200, 'r0 drag = 500-300');
+  var evenSeg = cardSeg([pass(0, 0, 1000, 'prefill'), pass(1, 1000, 1500, 'decode')]);
+  segs.set('r1', evenSeg);
+  var even = query.compare_card_chunks({}, st);
+  eq(even.nImbalanced, 0, '墙钟接近则不记慢卡');
+  eq(even.appeared.length, 0, '没有出现过慢卡');
+});
+
+sec('query: 无层窗时按 ArgMax 步比快慢卡', function () {
+  function argSeg(steps) {
+    var rows = [['Name', 'Duration(us)', 'Start Time(us)']];
+    var t = 0;
+    steps.forEach(function (d) {
+      rows.push(['MatMulV3', String(d - 10), String(t)]);
+      rows.push(['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2', '10', String(t + d - 10)]);
+      t += d;
+    });
+    var map = C.buildHeaderMap(rows[0], ST.headerWanted(SEM));
+    return { rows: rows, map: map, minStart: 0, passes: [], windows: [] };
+  }
+  var rec = {
+    form: 'run', name: 'argmax-slow',
+    ranks: [
+      { key: 'r0', dir: 'x_651_20260108093239559_ascend_pt', pp: 0, tp: 0, ep: 0, rn: 0 },
+      { key: 'r1', dir: 'x_657_20260108093239560_ascend_pt', pp: 0, tp: 0, ep: 0, rn: 0 }
+    ],
+    stages: [{ pp: 0, nRank: 2, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var segs = new Map();
+  segs.set('r0', argSeg([1000, 500]));
+  segs.set('r1', argSeg([2000, 300]));
+  var st = { rec: rec, segs: segs, sem: SEM, sel: { rk: 'r0', kind: 'file' }, label: '默认' };
+  var listed = query.list_cards({}, st);
+  eq(listed.cards[0].label, 'proc651', '无 dp/pp/tp 目录用进程号当卡名');
+  var out = query.compare_card_chunks({}, st);
+  eq(out.metric, 'argmaxStep', '无 pass 走 ArgMax 切步');
+  eq(out.nCompared, 2, '两步可比');
+  eq(out.rotating, true, '两张卡轮流当慢卡');
+  eq(out.worstDrag.card, 'proc657', '第一步差距更大');
+});
+
+sec('query: 按段 idle 归因 Host/PyTorch', function () {
+  function hostGapSeg(spans) {
+    var rows = [['Name', 'Duration(us)', 'Start Time(us)']];
+    var t = 0;
+    spans.forEach(function (span) {
+      rows.push(['MatMulV3', '50', String(t)]);
+      rows.push(['aclnnArgMax_ArgMaxV2AiCore_ArgMaxV2', '10', String(t + span - 10)]);
+      t += span;
+    });
+    var map = C.buildHeaderMap(rows[0], ST.headerWanted(SEM));
+    return { rows: rows, map: map, minStart: 0, passes: [], windows: [] };
+  }
+  var rec = {
+    form: 'run', name: 'host-gap',
+    ranks: [
+      { key: 'r0', dir: 'x_651_20260108093239559_ascend_pt', pp: 0, tp: 0, ep: 0, rn: 0 },
+      { key: 'r1', dir: 'x_654_20260108093239560_ascend_pt', pp: 0, tp: 0, ep: 0, rn: 0 }
+    ],
+    stages: [{ pp: 0, nRank: 2, repKey: 'r0', altKeys: [{ key: 'r1' }] }]
+  };
+  var segs = new Map();
+  segs.set('r0', hostGapSeg([200, 200]));
+  segs.set('r1', hostGapSeg([1000, 200]));
+  var st = { rec: rec, segs: segs, sem: SEM, sel: { rk: 'r0', kind: 'file' }, label: '默认' };
+  var out = query.compare_card_chunks({}, st);
+  eq(out.cause, 'hostGap', '慢段空隙更大则 HostBound');
+  eq(out.nHostGap >= 1, true, '至少一段 hostGap');
+  eq(out.worst[0].kind, 'hostGap', '最严重一段是 hostGap');
+  ok(out.worst[0].dIdleUs > out.worst[0].dComputeUs, 'idle 差大于计算核差');
+  eq(out.worst[0].slow, 'proc654', '慢卡是空隙更大的卡');
 });
 
 sec('query: 同时刻同名算子', function () {

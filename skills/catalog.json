@@ -15,6 +15,7 @@
         "list_cards",
         "get_comm",
         "compare_cards",
+        "compare_card_chunks",
         "get_op_instances",
         "align_op",
         "get_host_apis",

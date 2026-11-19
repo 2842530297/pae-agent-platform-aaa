@@ -24,7 +24,7 @@ const SYSTEM =
   '没有当前数据组就请用户先在工作台新建并选择数据组。' +
   '当前页面写在提示开头。在负载分析页：只根据快照或工具结果里的数字，不要编造算子或耗时。引用数字时带上范围（哪个 chunk / 层）。当前数据组没有 Profiling 就请用户先在组内挂载。' +
   '若当前组已挂 Profiling，提示里会有「当前快照」。简单问题可直接根据快照回答；需要更多查询或完整用法时先 activate_skill("profiling-query")。' +
-  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。问不同卡上同一个位置的算子时用 align_op：各卡按执行顺序的第 i 次算同一位置，开始时间可以不同。要看某一张卡每次调用的序号和时间用 get_op_instances。指定第几次传 index（从 1 开始）。compare_cards 的合计和 avg 不能代替这一次调用。问 Host 侧接口（aclnn、aclrt、launch、api_statistic）时用 get_host_apis、search_host_apis、compare_host_apis，按同一张卡的 card 取。这些数字来自挂载时留存的 api_statistic.csv，查询时才解析；已经挂过且没有这份文件时，工具会要求重新挂载同一 Profiling 目录。不要把它说成设备算子耗时，也不要把它说成 ftrace 线程时长。问快慢卡时先用 compare_cards 认出慢卡和快卡，再判断差距来自计算、通信还是下发。判断下发快慢卡必须同时用这对卡的 device 同位置耗时和 get_host_apis / compare_host_apis。下发慢可以是 launch / aclrtLaunchKernel 更长，也可以是接口不更长、但同位置 durUs 接近且 startUs 相对该卡 minStart 更晚；更晚也要引用两边的 Host 接口数字。没有 Host 接口就不写下发快慢卡。规则在 profiling-query 的 references/triage.md。各卡原始 startUs 不要直接相减。get_host_context 只解释抢占、D 状态和迁移，不按卡拆开，不能单独把某张卡写成下发慢卡。' +
+  'Profiling 按卡绑定。快照里的算子和模块耗时属于 defaultCard，多卡时通常是代表卡。用户要多卡对比、通信分析、各卡差异，或把 Host 和某一张卡对照时，先看快照 cards，再对相关卡调用工具并传 card（label、rank 号或 key）。通信用 get_comm，多张卡对照用 compare_cards。问快慢卡时用 compare_card_chunks：按模型 chunk 统计各卡当慢次数和 dragUs，不要只用整段 compare_cards 的 totalUs。问不同卡上同一个位置的算子时用 align_op：各卡按执行顺序的第 i 次算同一位置，开始时间可以不同。要看某一张卡每次调用的序号和时间用 get_op_instances。指定第几次传 index（从 1 开始）。compare_cards 的合计和 avg 不能代替这一次调用，也不能代替按段快慢卡。问 Host 侧接口（aclnn、aclrt、launch、api_statistic）时用 get_host_apis、search_host_apis、compare_host_apis，按同一张卡的 card 取。这些数字来自挂载时留存的 api_statistic.csv，查询时才解析；已经挂过且没有这份文件时，工具会要求重新挂载同一 Profiling 目录。不要把它说成设备算子耗时，也不要把它说成 ftrace 线程时长。问快慢卡时先用 compare_card_chunks 看 appeared、slowN、dragUs，以及 cause/kind。kind=hostGap 或 cause=hostGap 表示该段慢卡设备核空隙（idleUs）更大，对应 Host/PyTorch 层执行更长；快卡 commUs 高是在等。不要写成通信瓶颈。api_statistic 是整段合计，轮转时 launch 合计接近不能否定 HostBound。规则在 profiling-query 的 references/triage.md。各卡原始 startUs 不要直接相减。get_host_context 只解释抢占、D 状态和迁移，不按卡拆开，不能单独把某张卡写成下发慢卡。' +
   '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、下发跟不上时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
   '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
   '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
@@ -747,6 +747,38 @@ function makeTools() {
         return j(api.compare_cards, payload);
       },
       isEnabled: enabled('compare_cards'),
+    }),
+    tool({
+      name: 'compare_card_chunks',
+      description: '按模型 chunk 跨卡比快慢：每段谁慢、slowN/dragUs、以及 kind（hostGap=Host/PyTorch 空隙、compute=设备核、wait=快卡在通信里等）。问快慢卡优先用这个。cause=hostGap 时不要用整段 api_statistic launch 合计来否定 HostBound。',
+      parameters: z.object({
+        cards: z.array(z.string()).max(32).optional().nullable(),
+        phase: z.enum(['prefill', 'decode']).optional().nullable().describe('只统计该相位的 chunk'),
+      }),
+      execute: async (args) => {
+        const api = q();
+        const specs = [];
+        if (Array.isArray(args.cards)) args.cards.forEach((c) => { if (c) specs.push(c); });
+        if (!specs.length && api && typeof api.list_cards === 'function') {
+          const listed = api.list_cards({});
+          (listed.cards || []).forEach((c) => {
+            if (c && !c.err && specs.length < 32) specs.push(c.key);
+          });
+        }
+        if (api && typeof api.ensureRank === 'function') {
+          for (let i = 0; i < specs.length; i++) {
+            try { await api.ensureRank(specs[i]); } catch (e) { /* 结果里带回错误 */ }
+          }
+        }
+        if (!api || typeof api.compare_card_chunks !== 'function') {
+          return JSON.stringify({ error: '当前数据组未挂载 Profiling' });
+        }
+        const payload = {};
+        if (specs.length) payload.cards = specs;
+        if (args.phase) payload.phase = args.phase;
+        return j(api.compare_card_chunks, payload);
+      },
+      isEnabled: enabled('compare_card_chunks'),
     }),
     tool({
       name: 'get_op_instances',

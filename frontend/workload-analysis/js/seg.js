@@ -1875,14 +1875,27 @@ function () {
     if (!layerRepeat && typeof require === 'function') {
       try { layerRepeat = require('./layer-repeat.js'); } catch (eLR) { layerRepeat = null; }
     }
+    var repeatCut = false;
     if (layerRepeat && nKernels >= 80) {
       var timedLR = [];
       for (var lri = 1; lri < rowN.length; lri++) {
         if (!rowN[lri] || isNaN(rowS[lri])) continue;
-        timedLR.push({ name: rowN[lri], s: rowS[lri] });
+        var durLR = rowD[lri] || 0;
+        timedLR.push({ name: rowN[lri], s: rowS[lri], e: rowS[lri] + durLR });
       }
       timedLR.sort(function (a, b) { return a.s - b.s; });
       try { repeatMatch = layerRepeat.analyze(timedLR); } catch (eAn) { repeatMatch = null; }
+    }
+    // 层界仍是标记窗。这里只记下重复算子切分，供标记方案对不上模型时再用。
+    if (repeatMatch && repeatMatch.cuts && repeatMatch.cuts.length) {
+      var c0 = repeatMatch.cuts[0];
+      var cN = repeatMatch.cuts[repeatMatch.cuts.length - 1];
+      var phCut = (sem && sem.phaseHints) || {};
+      var preCut = phCut.prefill || [], decCut = phCut.decode || [];
+      var spanCut = { s: c0.s, e: cN.e };
+      repeatMatch.phase = (preCut.length || decCut.length)
+        ? phaseOfPass(spanCut, rowN, rowS, preCut, decCut) : null;
+      if (!repeatMatch.phase) repeatMatch.phase = 'prefill';
     }
 
     return {
@@ -1892,7 +1905,7 @@ function () {
       markers: { cast: cast, argMaxExact: argMaxExact, argMaxAll: argMaxAll, hcPreStart: hcPreStart, slotMap: slotMap },
       unpairedPre: unpairedPre.length, unpairedPost: unpairedPost.length,
       mode: mode, scheme: scheme, probe: probe, warnings: warnings,
-      repeatMatch: repeatMatch
+      repeatMatch: repeatMatch, repeatCut: repeatCut
     };
   }
 

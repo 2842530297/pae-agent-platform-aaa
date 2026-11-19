@@ -72,7 +72,8 @@ function slimSeg(seg) {
       hcPreStart: (seg.markers.hcPreStart || []).map(function (m) { return { s: m.s, e: m.e }; }),
       slotMap: (seg.markers.slotMap || []).map(function (m) { return { s: m.s, e: m.e }; })
     },
-    repeatMatch: seg.repeatMatch || null
+    repeatMatch: seg.repeatMatch || null,
+    repeatCut: !!seg.repeatCut
   };
 }
 

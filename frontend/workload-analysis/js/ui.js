@@ -37,6 +37,8 @@ function () {
   var phaseNavCollapsed = false; // 上方 Prefill/Decode 方块是否收起
   var kernRects = [];         // 条带命中缓存 [rect]
   var rowH = 13, utilH = 7;
+  var TREE_CAP = 300;     // 左树一层 chunk 最多展开这么多层，其余只留一条提示
+  var BAND_CAP = 4000;    // 条带超过这么多个算子时按像素合并，避免整段重复前向把页面画死
 
   /* ---------------- 通用 DOM ---------------- */
   function h(tag, cls, txt) {
@@ -851,10 +853,11 @@ function () {
         }
         if (!pNode.children.length) pNode.children.push({ label: '（空采样 chunk）' });
       } else {
-        var seen = 0;
         // 单卡 PP 末段分片：本地单位 j → 全局层号 total-L+j（前缀分片偏移 0）
         var lOff = ppLayerOff(rec, units.length);
-        units.forEach(function (u, j) {
+        var nShow = units.length > TREE_CAP ? TREE_CAP : units.length;
+        for (var j = 0; j < nShow; j++) {
+          var u = units[j];
           var dur = unitDur(u);
           var isPair = !!u.w1;
           var g = j + 1 + lOff;
@@ -874,9 +877,10 @@ function () {
             n.children = phaseRowsOf(model, u, { rk: rk, passIdx: pi, layerJ: g });
           }
           pNode.children.push(n);
-          seen++;
-          if (seen >= 300) { pNode.children.push({ label: '…（截断显示）' }); return; }
-        });
+        }
+        if (units.length > TREE_CAP) {
+          pNode.children.push({ label: '…（共 ' + units.length + ' 层，仅显示前 ' + TREE_CAP + '）' });
+        }
       }
       attachMtpKids(pNode, seg, p, pi, rk);
       lastModelNode = pNode;
@@ -1009,7 +1013,8 @@ function () {
             sel: { rk: st.repKey, kind: 'pass', passIdx: pi, st: st.pp, chunkK: k + 1 },
             children: []
           };
-          for (var j = 0; j < units.length; j++) {
+          var nShowR = units.length > TREE_CAP ? TREE_CAP : units.length;
+          for (var j = 0; j < nShowR; j++) {
             var u = units[j];
             var g = lo ? (lo + j) : (j + 1); // 全局层号（展示 + 层型标注用）
             var col = unitColors(rec.model, g, u);
@@ -1029,6 +1034,9 @@ function () {
               });
             }
             kNode.children.push(ln);
+          }
+          if (units.length > TREE_CAP) {
+            kNode.children.push({ label: '…（共 ' + units.length + ' 层，仅显示前 ' + TREE_CAP + '）' });
           }
           attachMtpKids(kNode, seg, p, pi, st.repKey);
           if (grp2 === 'prefill') kPre.push(kNode);
@@ -1730,16 +1738,20 @@ function () {
     if (!(t1 > t0)) t1 = t0 + 1;
     var span = t1 - t0;
     var dpr = (window.devicePixelRatio || 1);
-    var lane = []; var laneEnd = [];
-    kerns.forEach(function (k) {
-      if (k.s === null) { k._lane = -1; return; }
-      var end = k.s + (k.dur || 0);
-      var l = 0;
-      for (; l < laneEnd.length; l++) if (k.s >= laneEnd[l]) break;
-      laneEnd[l] = Math.max(end, laneEnd[l] || 0);
-      k._lane = l;
-    });
-    var lanes = laneEnd.length;
+    var aggregated = ks.length > BAND_CAP;
+    if (aggregated) $('bandMeta').textContent += ' · 条带按像素合并';
+    var laneEnd = [];
+    if (!aggregated) {
+      kerns.forEach(function (k) {
+        if (k.s === null) { k._lane = -1; return; }
+        var end = k.s + (k.dur || 0);
+        var l = 0;
+        for (; l < laneEnd.length; l++) if (k.s >= laneEnd[l]) break;
+        laneEnd[l] = Math.max(end, laneEnd[l] || 0);
+        k._lane = l;
+      });
+    }
+    var lanes = aggregated ? 1 : laneEnd.length;
     var Hpx = Math.max(24, lanes * rowH + 6);
     cvs.width = W * dpr; cvs.height = Hpx * dpr;
     cvs.style.height = Hpx + 'px';
@@ -1748,6 +1760,43 @@ function () {
     cx.clearRect(0, 0, W, Hpx);
     var x0 = function (s) { return ((s - t0) / span) * W; };
     kernRects = [];
+    if (aggregated) {
+      var bins = Math.max(1, Math.floor(W));
+      var buckets = new Array(bins);
+      for (var bi = 0; bi < ks.length; bi++) {
+        var bk = ks[bi];
+        var bx = Math.floor(((bk.s - t0) / span) * bins);
+        if (bx < 0) bx = 0;
+        if (bx >= bins) bx = bins - 1;
+        var bucket = buckets[bx];
+        if (!bucket) {
+          bucket = buckets[bx] = { n: 0, dur: 0, s0: bk.s, s1: bk.s + (bk.dur || 0), cats: {} };
+        }
+        bucket.n++;
+        bucket.dur += bk.dur || 0;
+        if (bk.s < bucket.s0) bucket.s0 = bk.s;
+        var be = bk.s + (bk.dur || 0);
+        if (be > bucket.s1) bucket.s1 = be;
+        var bcat = catOf(bk.nm);
+        bucket.cats[bcat] = (bucket.cats[bcat] || 0) + 1;
+      }
+      for (var px = 0; px < bins; px++) {
+        var slot = buckets[px];
+        if (!slot) continue;
+        var topCat = 'other', topN = 0;
+        for (var ck in slot.cats) {
+          if (slot.cats[ck] > topN) { topN = slot.cats[ck]; topCat = ck; }
+        }
+        var xxb = px * (W / bins);
+        var wwb = Math.max(1, W / bins);
+        cx.fillStyle = catColor(topCat);
+        cx.fillRect(xxb, 1, wwb, rowH - 2);
+        kernRects.push({
+          x0: xxb, x1: xxb + wwb, y: 1, h: rowH - 2,
+          k: { nm: '合并 ' + slot.n + ' 个算子', s: slot.s0, dur: slot.dur, dnull: false, agg: true }
+        });
+      }
+    } else {
     var utilKeys = [];
     SEM.utilCols.tableCols.forEach(function (c) { if (c.kind && seg.map.has(c.key)) utilKeys.push(c.key); });
     var ratioKeys = utilKeys.filter(function (k) { return SEM.utilCols.kindOf(k) === 'ratio'; });
@@ -1785,6 +1834,7 @@ function () {
       }
       kernRects.push({ x0: xx, x1: xx + ww, y: yy, h: rowH - 2, k: k });
     });
+    }
     // MTP 投机步区间：整文件/跨步视图下铺一层标记，避免 FA 色块被当成主模型层
     // （同 specStep 的连续窗段画一条带；hc 步号按主 chunk 重置，多次 decode 各画各的）
     if (seg.windows && sel && sel.kind !== 'span') {
@@ -1960,7 +2010,7 @@ function () {
     });
     cvs.addEventListener('mouseleave', function () { tip.style.display = 'none'; wrap._cur = null; });
     cvs.addEventListener('click', function () {
-      if (!wrap._cur) return;
+      if (!wrap._cur || wrap._cur.agg) return;
       showDrawer(wrap._cur);
     });
   }
@@ -1971,7 +2021,7 @@ function () {
     $('drwTitle').textContent = k.nm;
     var body = $('drwBody'); clear(body);
     var map = seg.map;
-    var row = seg.rows[k.i];
+    var row = (k.i != null) ? seg.rows[k.i] : null;
     var headers = seg.rows[0];
     var added = false;
     function addRow(kk, vv, mono) {
@@ -1990,6 +2040,11 @@ function () {
     var nms = k.nm;
     addRow('类别', catOf(nms) + (catOf(nms) === 'other' ? '（未识别）' : ''), false);
     addRow('所属 rank', sel.rk, true);
+    if (!row) {
+      if (!added) body.appendChild(h('div', 'loading-hint', '无明细'));
+      $('drawer').classList.add('open');
+      return;
+    }
     // util 键
     var u = utilVals(seg, row, map);
     Object.keys(u).forEach(function (key) {

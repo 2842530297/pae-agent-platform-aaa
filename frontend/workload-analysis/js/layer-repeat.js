@@ -206,6 +206,24 @@
     return n ? acc / n : null;
   }
 
+  /** 第一份前向的层界：与 copyBlocks 同一套起点，时间取排序后的核。 */
+  function layerCuts(run, gap, offset, timed, layers) {
+    if (!run || run[0] - offset < 0) return null;
+    var cuts = [];
+    for (var i = 0; i < layers; i++) {
+      if (i >= run.length) return null;
+      var start = run[i] - offset;
+      var end = (i + 1 < run.length ? run[i + 1] : run[i] + gap) - offset;
+      if (start < 0 || end > timed.length || end <= start) return null;
+      var s = timed[start].s;
+      var e = end < timed.length ? timed[end].s
+        : (timed[end - 1].e != null ? timed[end - 1].e : timed[end - 1].s);
+      if (!(e > s)) e = s + 1;
+      cuts.push({ s: s, e: e });
+    }
+    return cuts;
+  }
+
   function analyze(timed, paths) {
     paths = paths || loadPaths();
     if (!paths || !paths.length || !timed || timed.length < 300) return null;
@@ -307,7 +325,9 @@
               repeats: repeats,
               score: score,
               tick: tick.name,
-              offset: offset
+              offset: offset,
+              _run: run,
+              _gap: tick.gap
             };
             if (!best || score > best.score) best = cand;
           }
@@ -331,7 +351,8 @@
       if (score2 != null && score2 > second) second = score2;
     }
     if (second && best.score - second < MIN_LEAD) return null;
-    best.lead = best.score - second;
+    var cuts = layerCuts(best._run, best._gap, best.offset, timed, best.layers);
+    if (!cuts) return null;
     return {
       modelId: best.modelId,
       structureId: best.structureId,
@@ -339,7 +360,8 @@
       layers: best.layers,
       repeats: best.repeats,
       score: Math.round(best.score * 1000) / 1000,
-      lead: Math.round(best.lead * 1000) / 1000
+      lead: Math.round((best.score - second) * 1000) / 1000,
+      cuts: cuts
     };
   }
 

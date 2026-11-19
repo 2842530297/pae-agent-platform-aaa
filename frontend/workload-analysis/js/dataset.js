@@ -99,8 +99,11 @@ function () {
    *      （首层 RmsNorm + fused_add_rms_norm_cast 交替注意/FFN·MoE）；前处理 =
    *      slot_mapping ~ 首个 RmsNorm；后处理 = 末层至下一 slot_mapping。
    *  30 = 重复出现的算子先切层，再按结构路径对单层（融合算子外层 profile 与 inner
-   *      两条路都算同一步）。层数对不上模型库、但路径对上时，按其中一次前向标注。 */
-  var ENGINE_VER = 30;
+   *      两条路都算同一步）。层数对不上模型库、但路径对上时，按其中一次前向标注。
+   *  31 = 这条切分命中时，层界直接用它，不再用标记窗。标记切分只在没有切分结果时保留。
+   *  32 = 标记切层优先。标记窗对上模型（含同一 chunk 内整段重复）时保持原层界；
+   *      只有标记方案对不上模型库时，才改用重复算子的层界。 */
+  var ENGINE_VER = 32;
 
   /** rankKey 与解析结果的紧凑封装（由调用方扫描产出） */
   function normRank(rank) {
@@ -639,9 +642,37 @@ function () {
   }
 
   /** ---------- 整模型单文件组装 ---------- */
+  /** 标记窗对不上模型时，改用重复算子已经切好的一份前向。 */
+  function installRepeatCut(seg) {
+    var rm = seg.repeatMatch;
+    if (seg.repeatCut || !rm || !rm.cuts || !rm.cuts.length) return false;
+    var wins = [];
+    for (var ci = 0; ci < rm.cuts.length; ci++) {
+      var cut = rm.cuts[ci];
+      wins.push({
+        k: ci, s: cut.s, e: cut.e, d: cut.e - cut.s, short: false,
+        kind: null, role: 'single', fa: false, la: false, moe: false,
+        ffn: false, brk: false, spec: false, tail: false
+      });
+    }
+    var pass = {
+      k: 0, winLo: 0, winHi: wins.length - 1,
+      s: wins[0].s, e: wins[wins.length - 1].e,
+      nWin: wins.length, nShort: 0, sampling: false,
+      phase: rm.phase || 'prefill', mtp: false
+    };
+    pass.d = pass.e - pass.s;
+    seg.windows = wins;
+    seg.passes = [pass];
+    if (rm.chain) seg.scheme = rm.chain;
+    seg.repeatCut = true;
+    return true;
+  }
+
   function buildWhole(rank, models, sem) {
     var seg = rank.seg;
     var warnings = (seg.warnings || []).slice();
+    function consider() {
     var modelPasses = [], samplingPasses = [];
     for (var pi = 0; pi < seg.passes.length; pi++) {
       var p = seg.passes[pi];
@@ -656,11 +687,23 @@ function () {
     for (var qi = 0; qi < modelPasses.length; qi++) {
       var ws = modelWindowsOfPass(seg, modelPasses[qi].p);
       var u = unitsOfWindows(ws);
-      var mm = matchModel(u.units, models, null, {
-        scheme: seg.scheme, sem: sem,
-        tailCard: (seg.markers.argMaxAll || []).length > 0 // 含采样头 = 末 stage 卡（后缀分片判别用）
-      }); // 数组形态：层数 + 单位形态 + PP 前/末段分片
-      if (!mm.model && seg.repeatMatch && seg.repeatMatch.modelId) {
+      var mm = null;
+      var rmCut = seg.repeatCut && seg.repeatMatch && seg.repeatMatch.cuts &&
+        u.units.length === seg.repeatMatch.layers;
+      if (rmCut) {
+        mm = { model: null };
+        for (var rmc = 0; rmc < models.length; rmc++) {
+          if (models[rmc].id !== seg.repeatMatch.modelId || models[rmc].layers !== seg.repeatMatch.layers) continue;
+          mm = { model: models[rmc], layers: seg.repeatMatch.layers, repeats: seg.repeatMatch.repeats || 1 };
+          break;
+        }
+      } else {
+        mm = matchModel(u.units, models, null, {
+          scheme: seg.scheme, sem: sem,
+          tailCard: (seg.markers.argMaxAll || []).length > 0 // 含采样头 = 末 stage 卡（后缀分片判别用）
+        }); // 数组形态：层数 + 单位形态 + PP 前/末段分片
+      }
+      if (!mm.model && !rmCut && seg.repeatMatch && seg.repeatMatch.modelId) {
         var rm = seg.repeatMatch;
         for (var rmi = 0; rmi < models.length; rmi++) {
           if (models[rmi].id !== rm.modelId || models[rmi].layers !== rm.layers) continue;
@@ -692,6 +735,19 @@ function () {
       }
       if (!best) { best = u; primary = modelPasses[qi].p; primaryIdx = modelPasses[qi].pi; }
     }
+    return {
+      modelPasses: modelPasses, samplingPasses: samplingPasses,
+      primary: primary, primaryIdx: primaryIdx, best: best,
+      layers: layers, matched: matched, ppPrefix: ppPrefix,
+      skipHead: skipHead, skipTail: skipTail, repeated: repeated
+    };
+    }
+    var got = consider();
+    if (!got.matched && installRepeatCut(seg)) got = consider();
+    var modelPasses = got.modelPasses, samplingPasses = got.samplingPasses;
+    var primary = got.primary, primaryIdx = got.primaryIdx, best = got.best;
+    var layers = got.layers, matched = got.matched, ppPrefix = got.ppPrefix;
+    var skipHead = got.skipHead, skipTail = got.skipTail, repeated = got.repeated;
     if (!primary) { // 无任何 chunk（全采样 chunk 或空）→ 退化
       return {
         form: 'whole', mode: 'degraded',

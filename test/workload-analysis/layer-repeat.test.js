@@ -59,5 +59,13 @@ assert.strictEqual(rec.modelId, 'Toy-4');
 assert.strictEqual(rec.layers, 4);
 assert.strictEqual(rec.repeats, 12);
 assert.ok(rec.score >= lr.MIN_SCORE);
+assert.strictEqual(rec.cuts.length, 4);
+assert.strictEqual(rec.cuts[0].s, 0);
+assert.strictEqual(rec.cuts[0].e, 80);
+assert.strictEqual(rec.cuts[3].s, 240);
+assert.strictEqual(rec.cuts[3].e, 320);
+for (var ci = 1; ci < rec.cuts.length; ci++) {
+  assert.strictEqual(rec.cuts[ci].s, rec.cuts[ci - 1].e);
+}
 
 console.log('layer-repeat ok');

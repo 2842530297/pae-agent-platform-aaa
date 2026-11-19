@@ -255,7 +255,7 @@ if (!EVAL_READY) {
   const hash = contentHash();
   if (hash !== KVC.PRESETS.contentHash) {
     console.error(`  [中止] 源 golden 已更新(contentHash 不一致)。`);
-    console.error(`  请重跑: D:/anaconda3/python tools/build_presets.py`);
+    console.error(`  请同步更新 frontend/kv-calculator/js/presets.js 与 test/kv-calculator/fixtures/`);
     console.error(`  presets=${KVC.PRESETS.contentHash.slice(0, 12)}… src=${hash.slice(0, 12)}…`);
     process.exit(1);
   }

@@ -1,4 +1,4 @@
-/* models.js — 由 tools/build_presets.py 生成,勿手改 */
+/* models.js — 内置模型库（直接维护，由 catalog.js 合并 visualizer_catalog.js 与官方变体） */
 ;(function (global) { "use strict";
   const KVC = (global.KVC = global.KVC || {});
   KVC.MODELS = {

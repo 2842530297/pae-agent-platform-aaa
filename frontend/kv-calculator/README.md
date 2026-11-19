@@ -91,19 +91,11 @@ node ../../test/kv-calculator/unit.mjs
 npm test
 ```
 
-对拍含 contentHash 时效检查:源仓库 golden 输入/references 更新后,测试会提示重跑构建。
+## 内置数据说明
 
-## 重新生成内置数据
+`js/models.js`、`js/visualizer_catalog.js`、`js/engine/data.js`、`js/presets.js` 均已直接维护（不再依赖离线生成脚本）。
 
-模型库与数据表由构建脚本从源仓库(只读)生成:
-
-```bash
-D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-analyse] [--only presets|data|fixtures|all]
-```
-
-产物:`js/models.js`(模型库:family → 干净名模型 + config + 参考部署默认)、`js/presets.js`(11 golden case,对拍测试用)、`js/engine/data.js`(memory_defaults + model_params_b)、`tests/fixtures/`(对拍 fixture)。源仓库 golden 变更后必须重跑。
-
-**模型默认值口径**:每个模型的参考默认(设备/长度/TP/launch 参数/spec/c8/prefix)取自其 config 在源仓库 golden 中的第一个部署 case,选中模型即复现该参考部署的数字(已验证 4 模型权重/可用 KV/并发与 golden 位级一致;GLM-5.2 的 per_request_kv_gb 审计字段因 mla override 表键带量化后缀而与原名口径略有差异,核心指标不受影响)。
+**模型默认值口径**:每个模型的参考默认(设备/长度/TP/launch 参数/spec/c8/prefix)取自其典型部署配置,选中模型即复现该参考部署的数字。
 
 ## 口径说明(摘要)
 
@@ -127,7 +119,7 @@ D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-ana
   - **量化权重**:结构模型扩展为逐模块 dtype——`fp8`、`w8a8`、`fp4`(0.537 B/param = 4bit + 1/32 scale + padding)；`fp4+fp8` 混合仍由引擎 API 支持(attn=fp8、experts=fp4)，但 UI 不再提供该选项。**专家量化不设置 = 与量化格式相同**；界面已不再提供量化/专家量化输入，统一由所选权重仓库推导
   - **芯片内存**:950DT 名义 96 GiB，系统保留按设备表取 **4.25 GiB**（vLLM 可见 91.75 GiB），与 A2/A3 一样走名义链 `(HBM − os_reserved) × util`：`(96 − 4.25) × 0.9 = 82.58 GiB`（展示为 ① 96 → ② −4.25）；V4 峰值激活 **2.89**、non-torch **3.01**（设备表）。不再把 91.75 GiB 的预扣值当作「设备总显存」（2026-11-12 移除 `device_visible_hbm_gb`，预算链口径统一）
   - **并发**:稳态按源码 `cdiv(L+2spec, bs) − ⌊(L−f−window)/bs⌋`，`f=1+spec` 典型（950DT 实测 f=6，977/977 decode 样本；峰值 12）。950DT 0731 spec5 → S=202，`conc = 1 + ⌊(N−T)/S⌋` 给 **239**（实测 234，+2.1%；实测峰值对应 decode 中段 S≈197）。A2 37 配置（spec3，f=4）→ S=181、并发 36（实测 37，−2.7%）。`effective_concurrency` 统一 `min(max_num_seqs, …)` 并截断负值
-  - **数据位置提醒**:`js/engine/data.js` 头部仍写「生成」,本轮新增的 `os_reserved_gb_by_device`(950DT=4.25) / `v4_peak_activation_gb_by_device` / `v4_non_torch_gb_by_device` 是手工补的;重跑 `tools/build_presets.py` 前需要把这三张表同步进生成器,否则会被覆盖。`device_visible_hbm_gb` 已移除（950DT 回归名义链），重新生成时会自然消失
+  - **数据位置**:`js/engine/data.js` 直接维护设备默认参数（含 `os_reserved_gb_by_device` 中 `950DT`/`950PR = 4.25`、`A2`/`A3 = 3.5` 等）与模型参数量表。
 
 - 结果为容量估算,实际部署以 vLLM 启动日志为准
 
@@ -137,13 +129,10 @@ D:/anaconda3/python tools/build_presets.py [--src D:/work/auto_tune/kv-cache-ana
 index.html            入口(经典 script 引入,无模块/无 CDN)
 assets/style.css      主题(浅/深双模式,CSS 变量)
 js/engine/            计算引擎(与 Python 逐函数对译,零 DOM,Node 可 require)
-js/models.js          【生成】模型库(family → 模型,干净名,8 模型)
+js/models.js          内置模型库(与 visualizer_catalog.js / catalog.js 合并)
 js/views/             KPI / 瀑布图 / 并发曲线 / 组合表 / 结构分解
 js/app.js             表单编排(级联选择/重算)
-tools/build_presets.py 构建脚本(读源仓库,只读)
-tools/model_configs/  额外模型的官方 config(ModelScope 拉取,离线内置)
-../../test/kv-calculator/golden.mjs  golden 对拍(29 case,strict 零容差)
-../../test/kv-calculator/unit.mjs    纯函数单测
+../../test/kv-calculator/  自动化测试套件(golden / v4_formula / checkpoint / unit / ep_sync_sim / regression / catalog_audit / formula_verify / pa_memory_api)
 ```
 
 ## 维护纪律

@@ -1,4 +1,4 @@
-/* presets.js — 由 tools/build_presets.py 生成,勿手改 */
+/* presets.js — golden 对拍测试用 preset 快照（直接维护） */
 ;(function (global) { "use strict";
   const KVC = (global.KVC = global.KVC || {});
   KVC.PRESETS = {

@@ -26,6 +26,17 @@ def _forward_headers(request: Request) -> dict[str, str]:
     return headers
 
 
+@router.get("/api/v1/health")
+async def proxy_health():
+    url = f"{API_BASE_URL}/api/v1/health"
+    try:
+        async with httpx.AsyncClient(timeout=_STATUS_TIMEOUT) as client:
+            resp = await client.get(url)
+    except httpx.HTTPError:
+        return Response(content=b'{"ok":false,"service":"pae-backend"}', media_type="application/json", status_code=502)
+    return Response(content=resp.content, status_code=resp.status_code, media_type=resp.headers.get("content-type") or "application/json")
+
+
 @router.get("/api/v1/profiling-openai/status")
 async def proxy_status(request: Request):
     url = f"{API_BASE_URL}/api/v1/profiling-openai/status"

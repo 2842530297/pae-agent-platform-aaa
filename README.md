@@ -9,38 +9,42 @@
 
 前端用 Gradio 托管，页面仍是现有三列壳：左侧栏、中间主区（hash 切换）、右侧分析助手常驻。助手由 `@openai/agents` 构建（`agent.bundle.js`）。
 
-后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 本月 / 今日访客（按浏览器会话去重，同会话刷新不加；已有计数并入当前数据里的一个月，之后按自然月留在访问量文件中）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`；backend `:8000` 同样可用）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
+后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 本月 / 今日访客（按浏览器会话去重，同会话刷新不加；已有计数并入当前数据里的一个月，之后按自然月留在访问量文件中）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
 
 ## 启动
 
-Docker：
+用 Docker 起一个容器。页面在宿主机 `3000`，对话代理只监听容器内的 `127.0.0.1:8000`。项目根目录执行：
 
 ```bash
-docker compose up -d --build
+docker build -t pae-agent-platform -f docker/Dockerfile .
+docker rm -f pae
+docker run -d --name pae --restart unless-stopped \
+  -p 3000:3000 \
+  --env-file .env \
+  -e API_BASE_URL=http://127.0.0.1:8000 \
+  -e GRADIO_SERVER_NAME=0.0.0.0 \
+  -e GRADIO_SERVER_PORT=3000 \
+  -v "$PWD/data:/app/data" \
+  -v "$PWD/frontend:/app/frontend" \
+  -v "$PWD/skills:/app/skills" \
+  pae-agent-platform
 ```
 
+`.env` 里配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面可以看图。
+
 - 界面：`http://<服务器IP>:3000`
-- 对话代理健康检查：`http://<服务器IP>:8000/api/v1/health`
+- 页面健康检查：`http://<服务器IP>:3000/health`
+- 对话代理健康检查：`http://<服务器IP>:3000/api/v1/health`
 - 访问量展示：`http://<服务器IP>:3000/api/v1/stats`
 - 访问量 JSON：`http://<服务器IP>:3000/api/v1/stats/summary`
 - 意见收集展示：`http://<服务器IP>:3000/api/v1/feedback`
 - 意见收集 JSON：`http://<服务器IP>:3000/api/v1/feedback/summary`
 
-### Windows 本地
-
-用 Docker Desktop，在 PowerShell 里执行。助手包由前端镜像里的 `npm ci && npm run build` 生成，不用先在本机打包。本机 3000、8000 往往已被占用，所以叠一份 `docker-compose.windows.yml`：页面映射到 **13000**，后端映射到 **18000**。容器内部仍监听 3000 和 8000，Linux 上的 `docker compose up` 不受影响。
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d --build
-```
-
-- 界面：`http://127.0.0.1:13000`
-- 对话代理健康检查：`http://127.0.0.1:18000/api/v1/health`
-- 访问量与意见收集：把上一节地址里的端口换成 `13000`
+本机 3000 已被占用时，把 `-p 3000:3000` 改成 `-p 13000:3000`，并加上 `-e CORS_ORIGINS=http://localhost:13000,http://127.0.0.1:13000`。界面改为 `http://127.0.0.1:13000`。
 
 `./frontend` 会挂进容器。目录里没有 `frontend/agent/dist/agent.bundle.js` 时，镜像启动时用构建好的包补上。
 
-Docker Hub 拉基础镜像失败（`registry-1.docker.io` 返回 EOF）时，先从镜像站拉取并打成 Dockerfile 里的名字，再执行上面的 compose：
+Docker Hub 拉基础镜像失败（`registry-1.docker.io` 返回 EOF）时，先从镜像站拉取并打成 Dockerfile 里的名字，再执行上面的 `docker build`：
 
 ```powershell
 docker pull docker.m.daocloud.io/library/node:18-bookworm-slim
@@ -50,8 +54,6 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 ```
 
 构建时 BuildKit 仍会按 Dockerfile 里的 `node:18-bookworm-slim`、`python:3.12-slim` 访问 Docker Hub。这次请求若再失败，本地 tag 不会被用上，需要等 Hub 恢复后再构建。
-
-对话要在环境变量或项目根 `.env` 里配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面可以看图。
 
 ## 使用
 

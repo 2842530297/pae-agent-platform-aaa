@@ -18,9 +18,9 @@
 | 前端 | `frontend/app.py` | **3000** | Gradio 三列壳、静态页、Skill 目录、同源对话代理 |
 | 后端 | `backend.main:app` | **8000** | 持有 `OPENAI_API_KEY`，转发 `/api/v1/profiling-openai`，落盘整站 PV |
 
-浏览器只打 `:3000`。助手请求 `/api/v1/profiling-openai/*`，由 `frontend/chat_proxy.py` 转到 `:8000`。密钥不进前端、不进页面。
+浏览器只打 `:3000`。助手请求 `/api/v1/profiling-openai/*`，由 `frontend/chat_proxy.py` 转到容器内的 `127.0.0.1:8000`。密钥不进前端、不进页面。
 
-Docker 把 `./frontend` 和 `./skills` 挂进前端容器：静态文件改完刷新即可。**改 `app.py` 的挂载或中间件必须重启前端进程**，否则新 URL 会变成 FastAPI `{"detail":"Not Found"}`。
+Docker 用一个容器同时拉起这两个进程，只把 3000 映射到宿主机。`./frontend`、`./skills` 和 `./data` 都挂进这个容器：静态文件改完刷新即可。**改 `app.py` 的挂载或中间件必须重启容器**，否则新 URL 会变成 FastAPI `{"detail":"Not Found"}`。
 
 ## 架构图
 
@@ -234,7 +234,7 @@ skills/<id>/SKILL.md                 Activation
 test/                                全部自动化测试
 ```
 
-`frontend/agent/dist/agent.bundle.js` 不进 git，由前端镜像在构建时 `npm ci && npm run build` 生成。本机 `docker-compose` 挂载了 `./frontend`，改 `frontend/agent/src` 后在该目录执行 `npm ci && npm run build`，挂载目录里才会换成新包。测试入口见 [../test/README.md](../test/README.md)。
+`frontend/agent/dist/agent.bundle.js` 不进 git，由镜像在构建时 `npm ci && npm run build` 生成。容器挂载了 `./frontend`，改 `frontend/agent/src` 后在该目录执行 `npm ci && npm run build`，挂载目录里才会换成新包。测试入口见 [../test/README.md](../test/README.md)。
 
 ## 约束
 

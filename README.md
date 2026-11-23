@@ -16,7 +16,7 @@
 用 Docker 起一个容器。页面在宿主机 `3000`，对话代理只监听容器内的 `127.0.0.1:8000`。项目根目录执行：
 
 ```bash
-docker build -t pae-agent-platform -f docker/Dockerfile .
+docker build -t swr.cn-south-1.myhuaweicloud.com/atomgit-ai/ascend-visualization:v1.0 -f docker/Dockerfile .
 docker rm -f pae
 docker run -d --name pae --restart unless-stopped \
   -p 3000:3000 \
@@ -27,7 +27,7 @@ docker run -d --name pae --restart unless-stopped \
   -v "$PWD/data:/app/data" \
   -v "$PWD/frontend:/app/frontend" \
   -v "$PWD/skills:/app/skills" \
-  pae-agent-platform
+  swr.cn-south-1.myhuaweicloud.com/atomgit-ai/ascend-visualization:v1.0
 ```
 
 `.env` 里配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面可以看图。

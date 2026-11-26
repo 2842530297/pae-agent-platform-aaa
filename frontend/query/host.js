@@ -36,6 +36,7 @@
   }
 
   function loadScript(src) {
+    var url = (root.paeUrl ? root.paeUrl(src) : src);
     return new Promise(function (res, rej) {
       if (document.querySelector('script[data-pae-engine="' + src + '"]')) { res(); return; }
       var list = document.getElementsByTagName('script');
@@ -44,7 +45,7 @@
         if (ssrc.indexOf(src) !== -1) { res(); return; }
       }
       var s = document.createElement('script');
-      s.src = src;
+      s.src = url;
       s.async = false;
       s.setAttribute('data-pae-engine', src);
       s.onload = function () { res(); };

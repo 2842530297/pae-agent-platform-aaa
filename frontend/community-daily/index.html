@@ -52,7 +52,8 @@
 <div class="layout">
   <main id="main" class="main"></main>
 </div>
-<script>window.COMMUNITY_DAILY_SNAPSHOT = "/api/v1/community-daily/snapshot";</script>
+<script src="../shell/pae-base.js"></script>
+<script>window.COMMUNITY_DAILY_SNAPSHOT = window.paeUrl("/api/v1/community-daily/snapshot");</script>
 <script src="features.js"></script>
 <script src="principles.js"></script>
 <script src="app.js"></script>

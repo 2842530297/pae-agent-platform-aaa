@@ -2,6 +2,11 @@ import { Agent, OpenAIChatCompletionsModel, run, tool } from '@openai/agents';
 import OpenAI from 'openai';
 import { z } from 'zod';
 
+function paeUrl(path) {
+  if (typeof window !== 'undefined' && typeof window.paeUrl === 'function') return window.paeUrl(path);
+  return path;
+}
+
 const MAX_TURNS = 16;
 const SNAP_HOT = 8;
 const SKILL_BODY_CAP = 4000;
@@ -515,7 +520,7 @@ async function activateSkill(skillId) {
     });
   }
   try {
-    const r = await fetch('/skills/' + encodeURIComponent(id) + '/SKILL.md');
+    const r = await fetch(paeUrl('/skills/' + encodeURIComponent(id) + '/SKILL.md'));
     const text = await r.text();
     if (r.ok && text) return finishLocal(text);
   } catch (e) { /* fall through */ }
@@ -549,7 +554,7 @@ function safeSkillFileUrl(id, rel) {
   if (!activeSkills[sid]) return null;
   if (!p.startsWith('references/') || p.includes('..') || p.includes('\\')) return null;
   if (!/^[a-zA-Z0-9._/-]+$/.test(p)) return null;
-  return '/skills/' + encodeURIComponent(sid) + '/' + p.split('/').map(encodeURIComponent).join('/');
+  return paeUrl('/skills/' + encodeURIComponent(sid) + '/' + p.split('/').map(encodeURIComponent).join('/'));
 }
 
 async function readSkillFile(id, path) {
@@ -1108,7 +1113,7 @@ function makeTools() {
           const body = { url: String(url || '').trim() };
           if (max_chars != null) body.max_chars = max_chars;
           else body.max_chars = 16000;
-          const r = await fetch('/api/v1/web-fetch', {
+          const r = await fetch(paeUrl('/api/v1/web-fetch'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1186,7 +1191,7 @@ function makeTools() {
         if (days != null) q.set('days', String(days));
         if (limit != null) q.set('limit', String(limit));
         try {
-          const r = await fetch('/api/v1/community-daily/prs?' + q.toString(), { cache: 'no-store' });
+          const r = await fetch(paeUrl('/api/v1/community-daily/prs?' + q.toString()), { cache: 'no-store' });
           const raw = await r.text();
           try {
             const data = JSON.parse(raw);
@@ -1206,10 +1211,7 @@ function makeTools() {
 }
 
 function apiBase() {
-  const origin = typeof window !== 'undefined' && window.location && window.location.origin
-    ? window.location.origin
-    : '';
-  return origin + '/api/v1/profiling-openai';
+  return paeUrl('/api/v1/profiling-openai');
 }
 
 function eventStream(stream) {
@@ -1257,7 +1259,7 @@ function el(tag, cls, text) {
 
 async function loadCatalog() {
   try {
-    const r = await fetch('/skills/catalog.json');
+    const r = await fetch(paeUrl('/skills/catalog.json'));
     const d = await r.json();
     if (!r.ok || !d.items) return;
     catalog = d.items;
@@ -1345,9 +1347,9 @@ function mount() {
   async function checkCfg() {
     try {
       const headers = { 'X-PAE-Session': sid() };
-      let r = await fetch('/api/v1/profiling-openai/status', { headers });
+      let r = await fetch(paeUrl('/api/v1/profiling-openai/status'), { headers });
       if (r.status === 401) {
-        r = await fetch('/api/v1/profiling-openai/status', { headers: { 'X-PAE-Session': sid() } });
+        r = await fetch(paeUrl('/api/v1/profiling-openai/status'), { headers: { 'X-PAE-Session': sid() } });
       }
       const d = await r.json();
       if (r.ok) {

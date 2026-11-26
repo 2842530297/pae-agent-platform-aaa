@@ -483,7 +483,7 @@
         res(); return;
       }
       var s = document.createElement('script');
-      s.src = '/workload-analysis/js/store.js';
+      s.src = (root.paeUrl ? root.paeUrl('/workload-analysis/js/store.js') : '/workload-analysis/js/store.js');
       s.async = false;
       s.setAttribute('data-pae-engine', '/workload-analysis/js/store.js');
       s.onload = function () { res(); };

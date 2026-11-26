@@ -17,6 +17,9 @@
   var GUIDE_LOCAL = '/guide/';
   var MODEL_LOCAL = '/vllm-model-visualize/';
   var DAILY_LOCAL = '/community-daily/';
+  function appUrl(path) {
+    return (window.paeUrl ? window.paeUrl(path) : path);
+  }
   var current = 'home';
   var loaded = { workload: false, kv: false, scheduler: false, host: false, guide: false, model: false, daily: false };
   var profilingCtx = null;
@@ -94,7 +97,7 @@
   function pingVisit() {
     if (window.__paePvSent) return;
     window.__paePvSent = true;
-    fetch('/api/v1/stats/pageview', { method: 'POST', headers: visitHeaders(), body: '{}' })
+    fetch(appUrl('/api/v1/stats/pageview'), { method: 'POST', headers: visitHeaders(), body: '{}' })
       .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
       .then(paintVisitStats)
       .catch(function () {});
@@ -105,7 +108,7 @@
   function pingPage(page) {
     if (!PAGES[page] || page === lastPvPage) return;
     lastPvPage = page;
-    fetch('/api/v1/stats/pageview', {
+    fetch(appUrl('/api/v1/stats/pageview'), {
       method: 'POST',
       headers: visitHeaders(),
       body: JSON.stringify({ page: page })
@@ -166,7 +169,7 @@
         msg.textContent = '提交中…';
       }
       var sid = window.paeReadSid();
-      fetch('/api/v1/feedback', {
+      fetch(appUrl('/api/v1/feedback'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-PAE-Session': sid },
         body: JSON.stringify({
@@ -296,7 +299,7 @@
           window.PA.host.notifyCurrent();
         }
       });
-      frame.src = '/workload-analysis/?embed=1&theme=' + currentTheme();
+      frame.src = appUrl('/workload-analysis/?embed=1&theme=' + currentTheme());
       loaded.workload = true;
       return;
     }
@@ -332,7 +335,7 @@
         } catch (e) {}
         sendKvInit();
       });
-      frame.src = KV_LOCAL + '?embed=1&theme=' + currentTheme();
+      frame.src = appUrl(KV_LOCAL + '?embed=1&theme=' + currentTheme());
       loaded.kv = true;
       return;
     }
@@ -354,7 +357,7 @@
           window.PA.host.notifyScheduler();
         }
       });
-      frame.src = SCHED_LOCAL + '?embed=1&theme=' + currentTheme();
+      frame.src = appUrl(SCHED_LOCAL + '?embed=1&theme=' + currentTheme());
       loaded.scheduler = true;
       return;
     }
@@ -396,7 +399,7 @@
           }
         } catch (e) {}
       });
-      var src = HOST_LOCAL + '?embed=1&theme=' + currentTheme();
+      var src = appUrl(HOST_LOCAL + '?embed=1&theme=' + currentTheme());
       src += '&v=' + Date.now();
       frame.src = src;
       loaded.host = true;
@@ -429,7 +432,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = MODEL_LOCAL + '?embed=1&theme=' + currentTheme();
+      frame.src = appUrl(MODEL_LOCAL + '?embed=1&theme=' + currentTheme());
       loaded.model = true;
       return;
     }
@@ -447,7 +450,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = DAILY_LOCAL + '?embed=1&theme=' + currentTheme();
+      frame.src = appUrl(DAILY_LOCAL + '?embed=1&theme=' + currentTheme());
       loaded.daily = true;
       return;
     }
@@ -465,7 +468,7 @@
           frame.contentWindow.postMessage({ type: 'pae-theme', theme: currentTheme() }, window.location.origin);
         } catch (e) {}
       });
-      frame.src = GUIDE_LOCAL + '?embed=1&theme=' + currentTheme();
+      frame.src = appUrl(GUIDE_LOCAL + '?embed=1&theme=' + currentTheme());
       loaded.guide = true;
       return;
     }

@@ -102,7 +102,8 @@
     try {
       if (localStorage.getItem("paeTheme") === "dark") theme = "dark";
     } catch (e) {}
-    return "/host-analysis/?embed=1&theme=" + theme;
+    var path = "/host-analysis/?embed=1&theme=" + theme;
+    return (root.paeUrl ? root.paeUrl(path) : path);
   }
 
   function srcHasCacheId(src) {
@@ -217,7 +218,7 @@
     if (analyzerP) return analyzerP;
     analyzerP = new Promise(function (res, rej) {
       var s = document.createElement("script");
-      s.src = "/host-analysis/js/analyzer.js";
+      s.src = (root.paeUrl ? root.paeUrl("/host-analysis/js/analyzer.js") : "/host-analysis/js/analyzer.js");
       s.onload = function () {
         if (root.HA && root.HA.analyzer && typeof root.HA.analyzer.analyzeFile === "function") res(root.HA.analyzer);
         else {

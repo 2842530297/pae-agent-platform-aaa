@@ -11,8 +11,10 @@ from backend.deps import require_session
 
 router = APIRouter()
 
-_MAX_MESSAGES = 24
-_MAX_CONTENT_CHARS = 12000
+# 前端单条系统提示含快照、Skill 和抓取暂存，预算约 48KB，旧的 12000 会把正常提问拒掉。
+# 工具循环最多 16 步，再加历史，24 条也不够。
+_MAX_MESSAGES = 128
+_MAX_CONTENT_CHARS = 200_000
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 
@@ -20,20 +22,32 @@ def _configured() -> bool:
     return bool(settings.openai_base_url and settings.openai_api_key and settings.openai_model)
 
 
-def _validate(body: dict) -> None:
+def _openai_error(status: int, message: str) -> Response:
+    # 浏览器里的 OpenAI SDK 只认顶层 error.message。FastAPI 的 {"detail": "..."} 会被显示成
+    # “400 status code (no body)”。
+    payload = {"error": {"message": message, "type": "invalid_request_error"}}
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False),
+        status_code=status,
+        media_type="application/json",
+    )
+
+
+def _validate(body: dict) -> str | None:
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
-        raise HTTPException(status_code=400, detail="缺少 messages")
+        return "缺少 messages"
     if len(messages) > _MAX_MESSAGES:
-        raise HTTPException(status_code=400, detail=f"对话过长，请新开一轮（最多 {_MAX_MESSAGES} 条）。")
+        return f"对话过长，请新开一轮（最多 {_MAX_MESSAGES} 条）。"
     for msg in messages:
         content = msg.get("content") if isinstance(msg, dict) else None
         if isinstance(content, str) and len(content) > _MAX_CONTENT_CHARS:
-            raise HTTPException(status_code=400, detail="单条消息过长。")
+            return "单条消息过长。"
         if isinstance(content, list):
             raw = json.dumps(content, ensure_ascii=False)
             if len(raw) > _MAX_CONTENT_CHARS:
-                raise HTTPException(status_code=400, detail="单条消息过长。")
+                return "单条消息过长。"
+    return None
 
 
 @router.get("/profiling-openai/status")
@@ -45,14 +59,16 @@ def chat_status():
 @router.post("/profiling-openai/chat/completions")
 async def chat_completions(request: Request, _: str = Depends(require_session)):
     if not _configured():
-        raise HTTPException(status_code=503, detail="未配置 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL。")
+        return _openai_error(503, "未配置 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL。")
     try:
         body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="请求体不是 JSON") from exc
+    except Exception:
+        return _openai_error(400, "请求体不是 JSON")
     if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="请求体必须是对象")
-    _validate(body)
+        return _openai_error(400, "请求体必须是对象")
+    invalid = _validate(body)
+    if invalid:
+        return _openai_error(400, invalid)
     payload = dict(body)
     payload["model"] = settings.openai_model
     stream = bool(payload.get("stream"))

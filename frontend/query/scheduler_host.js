@@ -43,10 +43,11 @@
   }
 
   function loadScript(src) {
+    var url = (root.paeUrl ? root.paeUrl(src) : src);
     return new Promise(function (res, rej) {
       if (document.querySelector('script[data-pae-engine="' + src + '"]')) { res(); return; }
       var s = document.createElement('script');
-      s.src = src;
+      s.src = url;
       s.async = false;
       s.setAttribute('data-pae-engine', src);
       s.onload = function () { res(); };
@@ -347,7 +348,7 @@
     if (document.getElementById('homeMountSched') && document.getElementById('groupBar')) {
       return Promise.resolve(true);
     }
-    return fetch('/shell/index.html', { cache: 'no-store' }).then(function (r) {
+    return fetch((root.paeUrl ? root.paeUrl('/shell/index.html') : '/shell/index.html'), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('shell html');
       return r.text();
     }).then(function (text) {

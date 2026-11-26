@@ -18,12 +18,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gradio as gr
+from gradio import route_utils as gradio_route_utils
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
+from frontend.public_prefix import PREFIX_BOOTSTRAP, ForwardedPrefix
 from frontend.community_prs import FeatureCatalogError, loads_state, query_prs
 from frontend.host_analysis_api import router as host_analysis_router
 from frontend.static_cache import (
@@ -33,6 +35,21 @@ from frontend.static_cache import (
     apply_cache_headers,
     read_response_body,
 )
+
+def _install_root_url_patch() -> None:
+    """Gradio 5 只读启动时的 root_path。按请求改成 scope.root_path，config.root 才带门户前缀。"""
+    original = gradio_route_utils.get_root_url
+
+    def get_root_url(request, route_path, root_path):
+        discovered = str(request.scope.get("pae_public_prefix") or "").rstrip("/")
+        if discovered.startswith("/") and not discovered.startswith("//"):
+            root_path = discovered
+        return original(request, route_path, root_path)
+
+    gradio_route_utils.get_root_url = get_root_url
+
+
+_install_root_url_patch()
 
 FRONT = Path(__file__).resolve().parent
 SHELL = FRONT / "shell"
@@ -244,17 +261,77 @@ def _shell_inner() -> str:
     return re.sub(r"<script\b[\s\S]*?</script>", "", match.group(1), flags=re.I).strip()
 
 
+_HEAD_ASSETS = (
+    "agent/dist/agent.bundle.js",
+    "query/group_host.js",
+    "query/host_host.js",
+    "query/core.js",
+    "query/group.js",
+    "query/host.js",
+    "agent/md.js",
+    "shell/shell.css",
+    "shell/shell.js",
+)
+
+
+def _public_asset(cache: StaticCache, path: str) -> str:
+    """本地首页用相对地址。门户前缀已知时，响应里再改成带前缀的绝对路径。"""
+    return cache.url(path).lstrip("/")
+
+
+def _boot_markup() -> str:
+    js = (SHELL / "pae-base.js").read_text(encoding="utf-8")
+    return "<script>\n" + js + "\n</script>\n"
+
+
+def _absolutize_home(html: str, prefix: str) -> str:
+    html = html.replace('href="/manifest.json"', f'href="{prefix}/manifest.json"', 1)
+    html = html.replace('href="manifest.json"', f'href="{prefix}/manifest.json"', 1)
+    html = html.replace('src="./assets/', f'src="{prefix}/assets/')
+    html = html.replace('href="./assets/', f'href="{prefix}/assets/')
+    for rel in _HEAD_ASSETS:
+        html = html.replace(f"{rel}?", f"{prefix}/{rel}?")
+    return html
+
+
+def _patch_public_html(html: str, path: str, prefix: str = "") -> str:
+    """只改 Gradio 首页。无前缀时注入发现脚本；有前缀时把资源写成门户绝对路径。"""
+    if path not in ("/", "//"):
+        return html
+    html = html.replace('href="/manifest.json"', 'href="manifest.json"', 1)
+    head = re.search(r"<head[^>]*>", html, flags=re.IGNORECASE)
+    if head:
+        extra = _boot_markup() if prefix else PREFIX_BOOTSTRAP + _boot_markup()
+        html = html[:head.end()] + extra + html[head.end():]
+    if prefix:
+        html = _absolutize_home(html, prefix)
+    marker = "window.gradio_config = "
+    at = html.find(marker)
+    if at < 0:
+        return html
+    end = html.find("</script>", at)
+    if end < 0:
+        return html
+    end += len("</script>")
+    patch = (
+        "<script>(function(){if(!window.gradio_config||!window.paeAppRoot)return;"
+        "var root=window.paeAppRoot().replace(/\\/$/,'');"
+        "if(root&&root!==location.origin)window.gradio_config.root=root;})();</script>"
+    )
+    return html[:end] + patch + html[end:]
+
+
 def _render_head(cache: StaticCache) -> str:
     return (
-        HEAD_TEMPLATE.replace("__SHELL_CSS__", cache.url("/shell/shell.css"))
-        .replace("__QUERY_JS__", cache.url("/query/core.js"))
-        .replace("__GROUP_JS__", cache.url("/query/group.js"))
-        .replace("__QUERY_HOST__", cache.url("/query/host.js"))
-        .replace("__GROUP_HOST__", cache.url("/query/group_host.js"))
-        .replace("__HOST_TRACE_HOST__", cache.url("/query/host_host.js"))
-        .replace("__SHELL_JS__", cache.url("/shell/shell.js"))
-        .replace("__AGENT_MD__", cache.url("/agent/md.js"))
-        .replace("__AGENT_JS__", cache.url("/agent/dist/agent.bundle.js"))
+        HEAD_TEMPLATE.replace("__SHELL_CSS__", _public_asset(cache, "/shell/shell.css"))
+        .replace("__QUERY_JS__", _public_asset(cache, "/query/core.js"))
+        .replace("__GROUP_JS__", _public_asset(cache, "/query/group.js"))
+        .replace("__QUERY_HOST__", _public_asset(cache, "/query/host.js"))
+        .replace("__GROUP_HOST__", _public_asset(cache, "/query/group_host.js"))
+        .replace("__HOST_TRACE_HOST__", _public_asset(cache, "/query/host_host.js"))
+        .replace("__SHELL_JS__", _public_asset(cache, "/shell/shell.js"))
+        .replace("__AGENT_MD__", _public_asset(cache, "/agent/md.js"))
+        .replace("__AGENT_JS__", _public_asset(cache, "/agent/dist/agent.bundle.js"))
     )
 
 
@@ -357,6 +434,9 @@ def create_app() -> FastAPI:
                 dest = new + path[len(old):]
                 if dest == new:
                     dest += "/"
+                prefix = str(request.scope.get("pae_public_prefix") or "").rstrip("/")
+                if prefix:
+                    dest = prefix + dest
                 qs = request.scope.get("query_string") or b""
                 if qs:
                     dest = dest + "?" + qs.decode("latin-1")
@@ -395,6 +475,7 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def static_cache(request: Request, call_next):
+        public_prefix = str(request.scope.get("pae_public_prefix") or "").rstrip("/")
         response = await call_next(request)
         path = request.scope.get("path") or ""
         ctype = (response.headers.get("content-type") or "").lower()
@@ -419,13 +500,16 @@ def create_app() -> FastAPI:
                         headers.pop(key, None)
                 apply_cache_headers(headers, HTML_NO_STORE)
                 page = path if path.endswith("/") or path.endswith(".html") else path + "/"
-                return HTMLResponse(cache.rewrite_html(text, page), status_code=200, headers=headers)
+                body = _patch_public_html(cache.rewrite_html(text, page), path, public_prefix)
+                return HTMLResponse(body, status_code=200, headers=headers)
         cc = cache.cache_control(path, request.query_params.get(QUERY_KEY), html=is_html)
         if cc:
             apply_cache_headers(response.headers, cc)
         return response
 
-    return _mount_gradio(app, build_blocks(_render_head(cache)))
+    app = _mount_gradio(app, build_blocks(_render_head(cache)))
+    app.add_middleware(ForwardedPrefix)
+    return app
 
 
 app = create_app()

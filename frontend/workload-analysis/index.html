@@ -653,10 +653,10 @@
       <div class="nav-logo-sub">平台</div>
     </div>
   </div>
-  <a class="nav-btn" id="nav-home" href="/#home">工作台</a>
+  <a class="nav-btn" id="nav-home" href="../#home">工作台</a>
   <div class="nav-section" aria-hidden="true"></div>
-  <a class="nav-btn is-active" id="nav-workload-analysis" href="/#workload-analysis">AI负载分析</a>
-  <a class="nav-btn" id="nav-kv-calculator" href="/#kv-calculator">显存计算</a>
+  <a class="nav-btn is-active" id="nav-workload-analysis" href="../#workload-analysis">AI负载分析</a>
+  <a class="nav-btn" id="nav-kv-calculator" href="../#kv-calculator">显存计算</a>
 </aside>
 <div id="pae-shell-main">
 
@@ -920,8 +920,8 @@
   // 打开时静态引用会报 ERR_FILE_NOT_FOUND（功能不依赖它，控制台须零错误），
   // 故 file:// 下跳过挂载（ui 侧 PA.agent 判空防护不变）
   if (location.protocol === 'file:') return;
-  document.write('<script src="/agent/md.js?v=2"><\/script>');
-  document.write('<script src="/agent/dist/agent.bundle.js?v=2"><\/script>');
+  document.write('<script src="../agent/md.js?v=2"><\/script>');
+  document.write('<script src="../agent/dist/agent.bundle.js?v=2"><\/script>');
 })();
 </script>
 <script src="js/ui.js?v=3"></script>

@@ -67,9 +67,9 @@ def main() -> None:
         _ok(client.get("/query/scheduler_host.js"), "/query/scheduler_host.js", "loadGroup", "parseAisbenchHtml", "source: 'scheduler'", "register('servicelog'")
         _ok(client.get("/query/servicelog_map.js"), "/query/servicelog_map.js", "mapFoundToParams", "contextFromSnapshot")
         _ok(client.get("/query/pipeline.js"), "/query/pipeline.js", "targetsFromScan", "本地目录")
-        assert "/query/core.js" in home.text
-        assert "/query/host.js" in home.text
-        assert "/query/group.js" in home.text
+        assert "query/core.js" in home.text
+        assert "query/host.js" in home.text
+        assert "query/group.js" in home.text
         assert "挂载目录" in home.text
         assert "groupBar" in home.text
         assert "新建数据组" in home.text

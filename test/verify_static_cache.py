@@ -73,12 +73,41 @@ def main() -> None:
     with TestClient(app) as client:
         home = client.get("/")
         assert home.status_code == 200
-        assert f"/shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
-        assert f"/query/core.js?{QUERY_KEY}=" in home.text, home.text[:800]
-        assert f"/query/host.js?{QUERY_KEY}=" in home.text, home.text[:800]
-        assert f"/query/group.js?{QUERY_KEY}=" in home.text, home.text[:800]
-        assert f"/query/group_host.js?{QUERY_KEY}=" in home.text, home.text[:800]
-        assert f"/agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
+        assert f"shell/shell.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"query/core.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"query/host.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"query/group.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"query/group_host.js?{QUERY_KEY}=" in home.text, home.text[:800]
+        assert f"agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
+        assert 'href="/manifest.json"' not in home.text
+        assert 'href="manifest.json"' in home.text
+        assert "paeAppRoot" in home.text
+        assert "online-ascendvis" in home.text
+        assert "<base" not in home.text
+
+        prefixed = client.get("/", headers={"cookie": "pae_public_path=%2Fonline-ascendvis%2Fdemo"})
+        assert prefixed.status_code == 200
+        assert 'href="/online-ascendvis/demo/manifest.json"' in prefixed.text
+        assert "/online-ascendvis/demo/assets/" in prefixed.text
+        assert "/online-ascendvis/demo/shell/shell.css?" in prefixed.text
+        assert "http://testserver/online-ascendvis/demo" in prefixed.text
+        assert "window.stop()" not in prefixed.text
+
+        evil = client.get("/", headers={"cookie": "pae_public_path=https%3A%2F%2Fevil.example"})
+        assert 'href="manifest.json"' in evil.text
+        assert "evil.example" not in evil.text
+
+        bare = client.get("/online-ascendvis/demo", follow_redirects=False)
+        assert bare.status_code == 301
+        assert bare.headers["location"] == "/online-ascendvis/demo/"
+
+        passed = client.get("/online-ascendvis/demo/shell/shell.js")
+        assert passed.status_code == 200
+        assert "appUrl" in passed.text
+
+        legacy = client.get("/online-ascendvis/demo/profiling-ai", follow_redirects=False)
+        assert legacy.status_code == 307
+        assert legacy.headers["location"] == "/online-ascendvis/demo/workload-analysis/"
 
         page = client.get("/workload-analysis/")
         assert page.status_code == 200

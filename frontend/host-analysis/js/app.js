@@ -1334,7 +1334,7 @@
     paintConclude("正在调用分析助手识别性能瓶颈…\n\n" + scan, "is-busy");
     var configured = true;
     try {
-      var st = await fetch("/api/v1/profiling-openai/status", { headers: concludeHeaders() });
+      var st = await fetch(window.paeUrl ? window.paeUrl("/api/v1/profiling-openai/status") : "/api/v1/profiling-openai/status", { headers: concludeHeaders() });
       var sj = await st.json().catch(function () { return null; });
       configured = !!(sj && sj.configured);
     } catch (e) {
@@ -1367,7 +1367,7 @@
     var myCtl = typeof AbortController !== "undefined" ? new AbortController() : null;
     concludeCtl = myCtl;
     try {
-      var resp = await fetch("/api/v1/profiling-openai/chat/completions", {
+      var resp = await fetch(window.paeUrl ? window.paeUrl("/api/v1/profiling-openai/chat/completions") : "/api/v1/profiling-openai/chat/completions", {
         method: "POST",
         headers: concludeHeaders(),
         body: JSON.stringify({

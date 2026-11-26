@@ -2,8 +2,12 @@
 """Frontend public routes: Gradio 壳 + 静态挂载不得返回 FastAPI {"detail":"Not Found"}."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
+
+os.environ.setdefault("PAE_DATA_DIR", tempfile.mkdtemp(prefix="pae-data-"))
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

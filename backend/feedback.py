@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from backend.deps import require_session
+from backend.paths import data_dir
 from backend.stats import PAGE_META
 
 router = APIRouter()
@@ -25,7 +26,6 @@ _TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 _LOCK = threading.Lock()
 _LAST_HIT: dict[str, float] = {}
 _RATE_SEC = 30.0
-_ROOT = Path(__file__).resolve().parent.parent
 _MAX_BODY = 2000
 _MAX_CONTACT = 120
 _MAX_ITEMS = 5000
@@ -38,7 +38,9 @@ def _now() -> datetime:
 
 def feedback_path() -> Path:
     raw = (os.environ.get("PAE_FEEDBACK_PATH") or "").strip()
-    return Path(raw) if raw else _ROOT / "data" / "feedback.json"
+    if raw:
+        return Path(raw)
+    return data_dir() / "feedback.json"
 
 
 def _empty() -> dict:

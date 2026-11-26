@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
 from backend.deps import require_session
+from backend.paths import data_dir
 
 router = APIRouter()
 
@@ -29,7 +30,6 @@ _TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 _LOCK = threading.Lock()
 _LAST_HIT: dict[str, float] = {}
 _RATE_SEC = 1.0
-_ROOT = Path(__file__).resolve().parent.parent
 _SID_RE = re.compile(r"^[a-f0-9]{32}$")
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
@@ -69,7 +69,9 @@ def _valid_month(value: object) -> bool:
 
 def stats_path() -> Path:
     raw = (os.environ.get("PAE_STATS_PATH") or "").strip()
-    return Path(raw) if raw else _ROOT / "data" / "pageviews.json"
+    if raw:
+        return Path(raw)
+    return data_dir() / "pageviews.json"
 
 
 def _empty_page() -> dict:

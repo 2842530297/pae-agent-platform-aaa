@@ -7,7 +7,7 @@
 - **调度仿真**：同源 vllm-ascend 请求调度 what-if，不上传日志原文
 - **Host分析**：浏览器本地解析 Host CPU trace（ftrace / xlsx），不上传原文
 
-右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 本月 / 今日，按月留在 `data/pageviews.json`）。
+右侧助手只调用白名单 tool 复述页面已经算出的数。后端不解析 Profiling，也不跑显存公式；藏住 API Key 把对话转到 OpenAI 兼容网关，并落盘整站与各功能页访问量（累计 / 本月 / 今日，按月留在 `/opt/atomgit/pageviews.json`）。
 
 怎么加 Skill / 工具 / 页面见 [extending.md](extending.md)。
 

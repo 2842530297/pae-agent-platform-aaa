@@ -27,16 +27,23 @@ MAX_BYTES = 2 * 1024 * 1024 * 1024
 MAX_TABLE_BYTES = 80 * 1024 * 1024
 CHUNK = 8 * 1024 * 1024
 REJECT_SUFFIX = {".doc", ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
-CACHE_DIR = Path(tempfile.gettempdir()) / "pae-host-analysis-cache"
+
+
+def cache_dir() -> Path:
+    raw = (os.environ.get("PAE_HOST_CACHE_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    root = (os.environ.get("PAE_DATA_DIR") or "/opt/atomgit").strip()
+    return Path(root) / "host-analysis-cache"
 CACHE_TTL = 12 * 3600
 CACHE_MAX = 24
 
 
 def _gc_cache() -> None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_dir().mkdir(parents=True, exist_ok=True)
     now = time.time()
     items = []
-    for path in CACHE_DIR.glob("*.json"):
+    for path in cache_dir().glob("*.json"):
         try:
             age = now - path.stat().st_mtime
         except OSError:
@@ -53,7 +60,7 @@ def _gc_cache() -> None:
 def _unlink_cache(cid: str) -> None:
     for suffix in (".json", ".csv", ".xlsx"):
         try:
-            (CACHE_DIR / f"{cid}{suffix}").unlink()
+            (cache_dir() / f"{cid}{suffix}").unlink()
         except OSError:
             pass
 
@@ -62,11 +69,11 @@ def _put_result(result: dict) -> str:
     _gc_cache()
     cid = secrets.token_hex(16)
     compact = compact_result(result)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    (CACHE_DIR / f"{cid}.json").write_text(json.dumps(compact, ensure_ascii=False), encoding="utf-8")
+    cache_dir().mkdir(parents=True, exist_ok=True)
+    (cache_dir() / f"{cid}.json").write_text(json.dumps(compact, ensure_ascii=False), encoding="utf-8")
     try:
-        write_csv(str(CACHE_DIR / f"{cid}.csv"), compact)
-        write_xlsx(str(CACHE_DIR / f"{cid}.xlsx"), compact)
+        write_csv(str(cache_dir() / f"{cid}.csv"), compact)
+        write_xlsx(str(cache_dir() / f"{cid}.xlsx"), compact)
     except Exception:
         pass
     return cid
@@ -75,7 +82,7 @@ def _put_result(result: dict) -> str:
 def _get_result(cid: str) -> dict:
     if not cid or any(ch in cid for ch in "/\\.") or len(cid) > 64:
         raise HTTPException(status_code=404, detail="缓存不存在")
-    path = CACHE_DIR / f"{cid}.json"
+    path = cache_dir() / f"{cid}.json"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="解析表已过期，请重新导入")
     try:
@@ -167,8 +174,8 @@ async def parse_trace(
 
 @router.get("/api/v1/host-analysis/latest")
 def get_latest_result():
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    files = [p for p in CACHE_DIR.glob("*.json") if p.is_file()]
+    cache_dir().mkdir(parents=True, exist_ok=True)
+    files = [p for p in cache_dir().glob("*.json") if p.is_file()]
     if not files:
         raise HTTPException(status_code=404, detail="还没有解析表，请先在工作台导入")
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
@@ -198,11 +205,11 @@ def download_cached_table(cache_id: str, fmt: str = "csv"):
     _get_result(cache_id)
     kind = (fmt or "csv").lower()
     if kind == "xlsx":
-        path = CACHE_DIR / f"{cache_id}.xlsx"
+        path = cache_dir() / f"{cache_id}.xlsx"
         media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         filename = "host-analysis.xlsx"
     else:
-        path = CACHE_DIR / f"{cache_id}.csv"
+        path = cache_dir() / f"{cache_id}.csv"
         media = "text/csv"
         filename = "host-analysis.csv"
     if not path.is_file():

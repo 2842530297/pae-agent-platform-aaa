@@ -281,7 +281,18 @@ def _public_asset(cache: StaticCache, path: str) -> str:
 
 def _boot_markup() -> str:
     js = (SHELL / "pae-base.js").read_text(encoding="utf-8")
-    return "<script>\n" + js + "\n</script>\n"
+    # Gradio 加载后会 window.parent.postMessage(..., "https://huggingface.co")，
+    # 用来探测是不是嵌在 Hugging Face 里。本页不是子框架时 parent 就是自己，
+    # 浏览器会因来源不一致抛错。嵌入 Hugging Face 时 parent 不是自己，保持原样。
+    guard = (
+        "(function(){if(window.parent!==window)return;"
+        "var post=Window.prototype.postMessage;"
+        "window.postMessage=function(message,targetOrigin){"
+        "var origin=String(targetOrigin||'');"
+        "if(origin==='https://huggingface.co'||origin.indexOf('.huggingface.tech')!==-1)return;"
+        "return post.apply(this,arguments);};})();\n"
+    )
+    return "<script>\n" + guard + js + "\n</script>\n"
 
 
 def _absolutize_home(html: str, prefix: str) -> str:

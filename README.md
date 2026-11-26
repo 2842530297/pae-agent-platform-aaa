@@ -24,7 +24,7 @@ docker run -d --name pae --restart unless-stopped \
   -e API_BASE_URL=http://127.0.0.1:8000 \
   -e GRADIO_SERVER_NAME=0.0.0.0 \
   -e GRADIO_SERVER_PORT=3000 \
-  -v "$PWD/data:/app/data" \
+  -v /opt/atomgit:/opt/atomgit \
   -v "$PWD/frontend:/app/frontend" \
   -v "$PWD/skills:/app/skills" \
   swr.cn-south-1.myhuaweicloud.com/atomgit-ai/ascend-visualization:v1.0

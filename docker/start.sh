@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+mkdir -p /opt/atomgit
+
 if [ ! -s /app/frontend/agent/dist/agent.bundle.js ]; then
   mkdir -p /app/frontend/agent/dist
   cp /opt/pae/agent.bundle.js /app/frontend/agent/dist/agent.bundle.js

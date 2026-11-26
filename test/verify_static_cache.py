@@ -82,6 +82,7 @@ def main() -> None:
         assert 'href="/manifest.json"' not in home.text
         assert 'href="manifest.json"' in home.text
         assert "paeAppRoot" in home.text
+        assert "https://huggingface.co" in home.text
         assert "online-ascendvis" in home.text
         assert "<base" not in home.text
 

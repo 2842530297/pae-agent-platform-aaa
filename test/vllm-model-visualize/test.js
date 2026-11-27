@@ -902,3 +902,98 @@ sameNames(dsvNode(g41, 'c2', 'oa').profile, ['aclnnTransposeQuantBatchMatMul_Tra
 sameNames(dsvNode(g41, 'embed', 'ge').profile, ['aclnnGeScalar_GreaterEqual_GreaterEqual']);
 assert.strictEqual(dsvNode(g41, 'c1', 'proj').profile[0], 'aclnnMatmul_MatMulCommon_MatMulV2');
 console.log('通过 DSV41 ' + g41.layers.length + ' 层，模块 ' + Object.keys(g41.modules).join(','));
+
+/* —— Qwen3.8-Flash-Next —— 48 层，3 GDN + 1 QSA，四路 HyperConnection，L2 PLE。 */
+(function () {
+  assert.ok(html.indexOf('models/qwen3_8_flash_next.js') >= 0, 'index.html 挂载 qwen3_8_flash_next.js');
+  assert.ok(html.indexOf('models/qwen3_8_flash_next.js') < html.indexOf('visualize.js'));
+  var model = loadModel('models/qwen3_8_flash_next.js')[0];
+  assert.strictEqual(model.id, 'qwen3_8_flash_next');
+  assert.strictEqual(model.label, 'Qwen3.8-Flash-Next');
+  assert.strictEqual(model.versions[0].id, 'A2-20261124');
+  assert.strictEqual(model.versions[0].graph, 'main');
+  var g = model.graphs.main;
+  assert.strictEqual(g.layers.length, 48);
+  var gdn = 0;
+  var qsa = 0;
+  g.layers.forEach(function (layer, i) {
+    var expectQsa = i % 4 === 3;
+    assert.strictEqual(layer.attn, expectQsa ? 'qsa' : 'gdn', 'L' + (i + 1));
+    assert.strictEqual(layer.mlp, 'moe', 'L' + (i + 1));
+    assert.strictEqual(!!layer.ple, i === 1, 'L' + (i + 1) + ' PLE');
+    if (expectQsa) qsa += 1;
+    else gdn += 1;
+  });
+  assert.strictEqual(gdn, 36);
+  assert.strictEqual(qsa, 12);
+  assert.strictEqual(g.sections.length, 3);
+  assert.strictEqual(g.sections[0].attn, 'gdn');
+  assert.strictEqual(g.sections[0].ple, undefined);
+  assert.strictEqual(g.sections[1].ple, true);
+  assert.strictEqual(g.sections[1].from, 1);
+  assert.strictEqual(g.sections[2].attn, 'qsa');
+  ['gdn', 'qsa', 'hc', 'ple', 'moe', 'embed', 'fnorm', 'lmhead'].forEach(function (id) {
+    var mod = g.modules[id];
+    assert.ok(mod && mod.nodes.length > 0, model.id + ' ' + id);
+    var ids = {};
+    function take(n) {
+      assert.ok(n.file && n.symbol && n.shape, model.id + ' ' + id + ' ' + n.id);
+      if (n.kind === 'weight') {
+        assert.ok(n.shape.indexOf('→') >= 0, n.name + ' ' + n.shape);
+        assert.ok(shapeLines(n.shape, 150).length <= 2, n.name + ' ' + n.shape);
+      }
+      ids[n.id] = true;
+    }
+    mod.nodes.forEach(function (n) {
+      take(n);
+      if (n.inner) {
+        var innerIds = {};
+        n.inner.nodes.forEach(function (inner) {
+          take(inner);
+          innerIds[inner.id] = true;
+        });
+        n.inner.edges.forEach(function (e) {
+          assert.ok(innerIds[e[0]] && innerIds[e[1]], id + ' 内部边 ' + e.join('->'));
+        });
+      }
+    });
+    mod.edges.forEach(function (e) {
+      assert.ok(ids[e[0]] && ids[e[1]], model.id + ' ' + id + ' ' + e.join('->'));
+    });
+  });
+  assert.strictEqual(g.bookends.tail[0].id, 'fnorm');
+  assert.strictEqual(g.bookends.tail[0].label, 'Final Mixer');
+  assert.strictEqual(typeof g.layout, 'function');
+  exercise(g);
+  assert.ok(g.modules.qsa.nodes.some(function (n) {
+    return n.name === 'triton_split_qkv_rmsnorm_mrope' && n.kind === 'fusion';
+  }));
+  assert.ok(!g.modules.gdn.nodes.some(function (n) { return n.name === 'triton_split_qkv_rmsnorm_mrope'; }));
+  assert.ok(g.modules.qsa.nodes.some(function (n) { return n.name === 'lightning_indexer' || (n.inner && n.inner.nodes.some(function (i) { return i.name === 'lightning_indexer'; })); }));
+  assert.ok(g.modules.qsa.nodes.some(function (n) { return n.name === 'generic_block_sparse_attention'; }));
+  var caches = g.modules.gdn.nodes.filter(function (n) { return n.kind === 'cache'; });
+  assert.strictEqual(caches.length, 2);
+  sameNames(prof(g, 'gdn', 'qkv'), ['aclnnMatmul_MatMulCommon_MatMulV2']);
+  sameNames(prof(g, 'qsa', 'qkv'), ['aclnnQuantMatmulWeightNz_QuantBatchMatmulV3_QuantBatchMatmulV3']);
+  sameNames(prof(g, 'qsa', 'fuse'), ['split_qkv_rmsnorm_mrope_kernel']);
+  sameNames(prof(g, 'qsa', 'gbsa'), [
+    '_prepare_qsa_gbsa_rows_kernel',
+    'GenericBlockSparseAttentionMetadata',
+    'GenericBlockSparseAttention'
+  ]);
+  sameNames(prof(g, 'moe', 'gate'), ['aclnnMm_MatMulV3Common_MatMulV3']);
+  sameNames(prof(g, 'moe', 'topk'), ['MoeGatingTopK']);
+  sameNames(prof(g, 'moe', 'gmm1'), [
+    'aclnnGroupedMatmulSwigluQuantWeightNZ_GroupedMatmulSwigluQuant_GroupedMatmulSwigluQuant'
+  ]);
+  sameNames(prof(g, 'hc', 'cmix'), ['_hc_combine_norm_kernel']);
+  sameNames(prof(g, 'hc', 'comb'), ['_hc_combine_kernel']);
+  var core = g.modules.gdn.nodes.filter(function (n) { return n.id === 'core'; })[0];
+  assert.ok(hasProf(core.profile, 'aclnnRecurrentGatedDeltaRule_RecurrentGatedDeltaRule_RecurrentGatedDeltaRule'));
+  assert.ok(hasProf(core.profile, 'ChunkGatedDeltaRuleFwd'));
+  var idx = g.modules.qsa.nodes.filter(function (n) { return n.id === 'idx'; })[0];
+  assert.ok(hasProf(idx.inner.nodes.filter(function (n) { return n.id === 'li'; })[0].profile, 'LightningIndexerV2'));
+  assert.ok(g.shapeTerms.some(function (t) { return t.key === 'hidden' && t.text.indexOf('2560') >= 0; }));
+  assert.ok(g.remark.indexOf('reduceScatter') >= 0);
+  console.log('通过 Qwen3.8-Flash-Next ' + g.layers.length + ' 层，36 GDN + 12 QSA');
+})();

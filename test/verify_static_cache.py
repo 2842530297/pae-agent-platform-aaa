@@ -79,23 +79,35 @@ def main() -> None:
         assert f"query/group.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"query/group_host.js?{QUERY_KEY}=" in home.text, home.text[:800]
         assert f"agent/dist/agent.bundle.js?{QUERY_KEY}=" in home.text
-        assert 'href="/manifest.json"' not in home.text
-        assert 'href="manifest.json"' in home.text
+        assert 'rel="manifest"' not in home.text
+        for font in (
+            "ui-sans-serif/ui-sans-serif-Regular.woff2",
+            "ui-sans-serif/ui-sans-serif-Bold.woff2",
+            "system-ui/system-ui-Regular.woff2",
+            "system-ui/system-ui-Bold.woff2",
+        ):
+            got = client.get("/static/fonts/" + font)
+            assert got.status_code == 200, font
+            assert got.headers["content-type"].startswith("font/woff2")
+            assert got.content[:4] == b"wOF2"
+        assert "manifest.json" not in home.text
         assert "paeAppRoot" in home.text
         assert "https://huggingface.co" in home.text
+        assert "nativePost=window.postMessage.bind(window)" in home.text
+        assert "Window.prototype.postMessage" not in home.text
         assert "online-ascendvis" in home.text
         assert "<base" not in home.text
 
         prefixed = client.get("/", headers={"cookie": "pae_public_path=%2Fonline-ascendvis%2Fdemo"})
         assert prefixed.status_code == 200
-        assert 'href="/online-ascendvis/demo/manifest.json"' in prefixed.text
+        assert 'rel="manifest"' not in prefixed.text
         assert "/online-ascendvis/demo/assets/" in prefixed.text
         assert "/online-ascendvis/demo/shell/shell.css?" in prefixed.text
         assert "http://testserver/online-ascendvis/demo" in prefixed.text
         assert "window.stop()" not in prefixed.text
 
         evil = client.get("/", headers={"cookie": "pae_public_path=https%3A%2F%2Fevil.example"})
-        assert 'href="manifest.json"' in evil.text
+        assert 'rel="manifest"' not in evil.text
         assert "evil.example" not in evil.text
 
         bare = client.get("/online-ascendvis/demo", follow_redirects=False)

@@ -20,8 +20,8 @@ if str(ROOT) not in sys.path:
 import gradio as gr
 from gradio import route_utils as gradio_route_utils
 import httpx
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from frontend.chat_proxy import router as chat_router
@@ -284,20 +284,27 @@ def _boot_markup() -> str:
     # Gradio 加载后会 window.parent.postMessage(..., "https://huggingface.co")，
     # 用来探测是不是嵌在 Hugging Face 里。本页不是子框架时 parent 就是自己，
     # 浏览器会因来源不一致抛错。嵌入 Hugging Face 时 parent 不是自己，保持原样。
+    # 必须先 bind 当前窗口上的 postMessage。Window.prototype.postMessage 在这里是空的，
+    # 再对它调用 apply 会直接抛错，iframe 高度同步也会停。
     guard = (
         "(function(){if(window.parent!==window)return;"
-        "var post=Window.prototype.postMessage;"
-        "window.postMessage=function(message,targetOrigin){"
+        "var nativePost=window.postMessage.bind(window);"
+        "window.postMessage=function(message,targetOrigin,transfer){"
         "var origin=String(targetOrigin||'');"
         "if(origin==='https://huggingface.co'||origin.indexOf('.huggingface.tech')!==-1)return;"
-        "return post.apply(this,arguments);};})();\n"
+        "if(transfer===undefined)return nativePost(message,targetOrigin);"
+        "return nativePost(message,targetOrigin,transfer);};})();\n"
     )
     return "<script>\n" + guard + js + "\n</script>\n"
 
 
+_MANIFEST_LINK = re.compile(
+    r"""<link\b[^>]*\brel=["']manifest["'][^>]*>\s*""",
+    re.IGNORECASE,
+)
+
+
 def _absolutize_home(html: str, prefix: str) -> str:
-    html = html.replace('href="/manifest.json"', f'href="{prefix}/manifest.json"', 1)
-    html = html.replace('href="manifest.json"', f'href="{prefix}/manifest.json"', 1)
     html = html.replace('src="./assets/', f'src="{prefix}/assets/')
     html = html.replace('href="./assets/', f'href="{prefix}/assets/')
     for rel in _HEAD_ASSETS:
@@ -309,7 +316,8 @@ def _patch_public_html(html: str, path: str, prefix: str = "") -> str:
     """只改 Gradio 首页。无前缀时注入发现脚本；有前缀时把资源写成门户绝对路径。"""
     if path not in ("/", "//"):
         return html
-    html = html.replace('href="/manifest.json"', 'href="manifest.json"', 1)
+    # 未开启 PWA 时 Gradio 的 /manifest.json 固定返回 404，模板里的 link 只会让浏览器白请求一次。
+    html = _MANIFEST_LINK.sub("", html, count=1)
     head = re.search(r"<head[^>]*>", html, flags=re.IGNORECASE)
     if head:
         extra = _boot_markup() if prefix else PREFIX_BOOTSTRAP + _boot_markup()
@@ -517,6 +525,26 @@ def create_app() -> FastAPI:
         if cc:
             apply_cache_headers(response.headers, cc)
         return response
+
+    # theme.css 把 ui-sans-serif / system-ui 写成 woff2 路径，安装包里没有这两个目录。
+    # 这两个名字是系统字体，不能当成文件分发。用 Gradio 已带的 IBM Plex Sans 接到同一路径上。
+    gradio_fonts = Path(gr.__file__).resolve().parent / "templates" / "frontend" / "static" / "fonts"
+    font_alias = {
+        "ui-sans-serif/ui-sans-serif-Regular.woff2": "IBMPlexSans/IBMPlexSans-Regular.woff2",
+        "ui-sans-serif/ui-sans-serif-Bold.woff2": "IBMPlexSans/IBMPlexSans-Bold.woff2",
+        "system-ui/system-ui-Regular.woff2": "IBMPlexSans/IBMPlexSans-Regular.woff2",
+        "system-ui/system-ui-Bold.woff2": "IBMPlexSans/IBMPlexSans-Bold.woff2",
+    }
+
+    @app.get("/static/fonts/{font_path:path}")
+    def theme_font(font_path: str):
+        rel = font_alias.get(font_path)
+        if rel is None:
+            raise HTTPException(status_code=404)
+        file = gradio_fonts.joinpath(*rel.split("/"))
+        if not file.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(file, media_type="font/woff2")
 
     app = _mount_gradio(app, build_blocks(_render_head(cache)))
     app.add_middleware(ForwardedPrefix)

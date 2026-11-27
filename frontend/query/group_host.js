@@ -72,7 +72,13 @@
   function loadRecs() {
     var g = api();
     if (!g || !g.list) return Promise.resolve([]);
-    return g.list().then(function (ls) {
+    // list() 会立刻读 IndexedDB。首页绘制时 store.js 往往还没进来，
+    // 同步抛错会让 MutationObserver 停不下来，同一条错误反复出现。
+    var storeReady = root.PA && root.PA.store && typeof root.PA.store.kvGet === 'function';
+    var ready = storeReady ? Promise.resolve() : ensureStore();
+    return ready.then(function () {
+      return g.list();
+    }).then(function (ls) {
       return Promise.all((ls || []).map(function (meta) {
         return g.get(meta.id).then(function (rec) {
           rec = rec || { id: meta.id, name: meta.name, members: g.emptyMembers ? g.emptyMembers() : {} };

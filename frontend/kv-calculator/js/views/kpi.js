@@ -21,12 +21,17 @@
   }
 
   function render(kv) {
+    const activeTab = (KVC.hostMemory && typeof KVC.hostMemory.getActiveTab === "function")
+      ? KVC.hostMemory.getActiveTab() : "prefill";
+    const isP = activeTab !== "decode";
+    const concLabel = isP ? "Max Concurrency (P 节点)" : "Max Concurrency (D 节点)";
+
     // 权重清单加载中:所有结果显示为 0
     if (KVC.app && KVC.app.state && KVC.app.state.zeroMode) {
       document.getElementById("kpi-tiles").innerHTML = [
         tileHtml("KV Cache Size", [{ value: "0", mid: true }]),
         tileHtml("Per Token Size", [{ value: "0 B" }]),
-        tileHtml("Max Concurrency", [{ value: "0" }]),
+        tileHtml(concLabel, [{ value: "0" }]),
       ].join("");
       return;
     }
@@ -41,18 +46,29 @@
     const bpt = kv.kv_bytes_per_token;
     tiles.push(tileHtml("Per Token Size", [{ value: F.fmtBytes(bpt) }]));
 
-    // Max Concurrency:命中率 0%(无前缀共享)的最大并发,且不超过 max_num_seqs
-    const ec = dget(c, "effective_concurrency", null);
-    const dp = Math.max(1, Math.trunc(c.dp || 1));
-    const sw0 = (ec && ec.sweep && ec.sweep.length) ? ec.sweep[0] : null;
-    const noPrefixConc = sw0
-      ? sw0.effective_concurrency
-      : Math.floor(c.max_concurrency_vllm || 0) * dp;
-    // ec.max_num_seqs 在 evaluate 里已按 DP 扩成总槽位；DP=1 时与原值相同。
-    const mns = (ec && ec.max_num_seqs != null)
-      ? num(ec.max_num_seqs) : num(kv.max_num_seqs);
-    const conc = (mns !== null && noPrefixConc > mns) ? mns : noPrefixConc;
-    tiles.push(tileHtml("Max Concurrency", [{ value: String(conc) }]));
+    // Max Concurrency:跟随当前选中的 PD Sheet (P 节点 / D 节点)，副行展示另一节点并发
+    const pd = c.pd_concurrency || null;
+    if (pd && pd.prefill && pd.decode) {
+      const mainVal = isP ? pd.prefill.total_concurrency : pd.decode.total_concurrency;
+      const otherLabel = isP ? "D 节点" : "P 节点";
+      const otherVal = isP ? pd.decode.total_concurrency : pd.prefill.total_concurrency;
+      tiles.push(tileHtml(concLabel, [
+        { value: String(mainVal) },
+        { value: `${otherLabel}: ${otherVal}` },
+      ]));
+    } else {
+      const ec = dget(c, "effective_concurrency", null);
+      const rm = dget(c, "runtime_meta", null) || {};
+      const dp = Math.max(1, Math.trunc(c.dp || 1));
+      const sw0 = (ec && ec.sweep && ec.sweep.length) ? ec.sweep[0] : null;
+      const byBlocks = num(rm.blocks_fit_per_rank) !== null
+        ? Math.max(0, Math.trunc(num(rm.blocks_fit_per_rank)))
+        : (sw0
+          ? Math.max(0, Math.floor((Number(sw0.raw_concurrency) || 0) / dp + 1e-9))
+          : Math.max(0, Math.floor(c.max_concurrency_vllm || 0)));
+      const conc = byBlocks * dp;
+      tiles.push(tileHtml("Max Concurrency", [{ value: String(conc) }]));
+    }
 
     document.getElementById("kpi-tiles").innerHTML = tiles.join("");
   }

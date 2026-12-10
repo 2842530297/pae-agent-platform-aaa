@@ -11,6 +11,8 @@ const load = (rel) => require(path.join(root, rel));
 load("js/engine/util.js");
 load("js/engine/common.js");
 load("js/engine/device.js");
+load("js/format.js");
+load("js/latex.js");
 const { cdiv, roundN, dget, fmtPct } = globalThis.KVC.util;
 const KVC = globalThis.KVC;
 
@@ -270,6 +272,30 @@ eq(C.chatTemplateTokens(undefined, "deepseek_v4"), 0, "undefined 模式 → 0");
 eq(C.chatTemplateTokens("unknown-mode", "deepseek_v4"), null, "未知模式 → null");
 eq(C.CHAT_TEMPLATE_TOKENS.deepseek_v4["chat-thinking"], 83, "V4 常量 thinking=83");
 eq(C.CHAT_TEMPLATE_TOKENS.deepseek_v41["chat-thinking"], 30, "V4.1 常量 thinking=30");
+
+// ---------- latex: 离线 LaTeX 数学渲染器 ----------
+console.log("latex:");
+{
+  const L = KVC.latex;
+  const htmlFrac = L.render(String.raw`\left\lfloor \frac{N_{\text{可用}} - B_P}{B_R} \right\rfloor \times \text{DP}`);
+  const visFrac = htmlFrac.replace(/data-tex="[^"]*"/g, "");
+  ok(htmlFrac.includes('class="kvc-math"') && htmlFrac.includes("data-tex="), "latex.render 包含 kvc-math 与 data-tex");
+  ok(visFrac.includes('class="m-frac"') && visFrac.includes('class="m-num"') && visFrac.includes('class="m-den"'), "latex.render 渲染分数");
+  ok(visFrac.includes("m-delim m-tall") && visFrac.includes("⌊") && visFrac.includes("⌋"), "latex.render 渲染自适应 floor 定界符");
+  ok(visFrac.includes("×") && visFrac.includes("DP"), "latex.render 渲染乘法与中文/罗马文文本");
+  ok(!/\\[A-Za-z]+/.test(visFrac), "latex.render 可见 HTML 无未解析的反斜杠命令残留");
+
+  const htmlLim = L.render(String.raw`\sum_{g=1}^{6} x_g^2 + \max_{L \in [1, 100]} B(L)`, { display: true });
+  const visLim = htmlLim.replace(/data-tex="[^"]*"/g, "");
+  ok(htmlLim.includes("kvc-math-block") && visLim.includes("m-op-limits") && visLim.includes("∑") && visLim.includes("max"),
+    "latex.render display 模式渲染 sum/max 上下标限");
+  ok(visLim.includes("m-subsup"), "latex.render 同时带下标与上标时渲染 m-subsup");
+
+  const htmlEsc = L.render(String.raw`\text{<script> & "} \le a < b`);
+  const visEsc = htmlEsc.replace(/data-tex="[^"]*"/g, "");
+  ok(!visEsc.includes("<script>") && visEsc.includes("&lt;script&gt;") && visEsc.includes("&amp;"),
+    "latex.render 对特殊字符正确做 HTML 转义");
+}
 
 console.log(`\nunit: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

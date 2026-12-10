@@ -238,14 +238,17 @@ console.log("6. LinearHybrid block_size 对齐 (interface.py:895-929):");
   const [bsAll] = KVC.layout.resolveHybridBlockSize(q27, 2, defaults, 0, "auto", { mambaCacheMode: "all", mambaChunkSize: 256 });
   eq(bsAll, 1024, "mambaCacheMode='all' (chunk=256) → lcm(256,128)=256 对齐 = 1,024");
 
-  const b25 = {
+  const b25Bf16 = {
     linear_num_value_heads: 64, linear_value_head_dim: 128,
     linear_key_head_dim: 128, linear_num_key_heads: 64, linear_conv_kernel_dim: 0,
-    kv_lora_rank: 512, qk_rope_head_dim: 64, mamba_ssm_dtype: "float32",
+    kv_lora_rank: 512, qk_rope_head_dim: 64,
   };
-  const [bsB25, srcB25] = KVC.layout.resolveHybridBlockSize(b25, 8, defaults, 0, "auto");
-  ok(srcB25.includes("ssm_only"), `BailingV2_5 ck=0 走 ssm_only (${srcB25})`);
-  eq(bsB25, 512, "BailingV2_5 TP8 ssm_only block_size = 512");
+  const [bsB25Bf16, srcB25Bf16] = KVC.layout.resolveHybridBlockSize(b25Bf16, 8, defaults, 0, "auto");
+  ok(srcB25Bf16.includes("ssm_only"), `BailingV2_5 ck=0 走 ssm_only (${srcB25Bf16})`);
+  eq(bsB25Bf16, 256, "BailingV2_5 TP8 bf16(默认) ssm_only block_size = 256");
+  const [bsB25Fp32] = KVC.layout.resolveHybridBlockSize(
+    Object.assign({}, b25Bf16, { mamba_ssm_dtype: "float32" }), 8, defaults, 0, "auto");
+  eq(bsB25Fp32, 512, "BailingV2_5 TP8 显式 float32 ssm_only block_size = 512");
 }
 
 // 7. checkpoint.js: 4 个 MLA 模型分片 + useSequenceParallelMoe

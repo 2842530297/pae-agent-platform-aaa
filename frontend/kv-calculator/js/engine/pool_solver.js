@@ -475,11 +475,308 @@
     };
   }
 
+  /** P 节点（kv_producer）Prefill 完成后待传输常驻块数：
+   *  scheduler.py:2863-2874 (remove_skipped_blocks(L_p)) + pull_scheduler.py:672-722 (delay_free_blocks=True)。
+   *  P 侧无 output_len、无 decode +2*spec；SWA 组已回收滑窗外块，仅保留窗口内块。 */
+  function evalPrefillResidentBlocks(groups, promptLen, sharedPrefixLen) {
+    const pLen = Math.max(0, Math.trunc(promptLen || 0));
+    const shLen = Math.max(0, Math.trunc(sharedPrefixLen || 0));
+    let total = 0;
+    let shared = 0;
+    let fullBlocks = 0;
+    let swaBlocks = 0;
+    let stateBlocks = 0;
+    let overheadBlocks = 0;
+    for (const g of groups || []) {
+      const cnt = Math.max(1, Math.trunc(g.count || 1));
+      if (g.kind === "full") {
+        const bs = Math.max(1, Math.trunc(g.blockSize || 1));
+        const sh = shLen > 0 ? Math.floor(shLen / bs) : 0;
+        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const priv = cnt * Math.max(0, alloc - sh);
+        shared += cnt * sh;
+        fullBlocks += priv;
+        total += priv;
+      } else if (g.kind === "swa") {
+        const bs = Math.max(1, Math.trunc(g.blockSize || 1));
+        const win = Math.max(1, Math.trunc(g.window || 1));
+        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const skipped = Math.floor(Math.max(0, pLen - win + 1) / bs);
+        const held = cnt * Math.max(0, alloc - skipped);
+        swaBlocks += held;
+        total += held;
+      } else if (g.kind === "circular_state") {
+        const b = cnt * Math.max(0, Math.trunc(g.blocks || 0));
+        stateBlocks += b;
+        total += b;
+      } else if (g.kind === "fixed_overhead") {
+        const b = cnt * Math.max(0, Math.trunc(g.blocks || 0));
+        overheadBlocks += b;
+        total += b;
+      }
+    }
+    return {
+      total: total,
+      shared: shared,
+      full_blocks: fullBlocks,
+      swa_blocks: swaBlocks,
+      state_blocks: stateBlocks,
+      overhead_blocks: overheadBlocks,
+    };
+  }
+
+  /** D 节点（kv_consumer）WAITING_FOR_REMOTE_KVS 远端 KV 接收准入块数：
+   *  scheduler.py:1026-1029, 1134-1171 (load_kv_async=True, num_new_tokens=0, lookahead=0)
+   *  + single_type_kv_cache_manager.py:235-246, 324-363 (按 total_computed=L_ext 跳过越窗 SWA)。 */
+  function evalDecodeRemoteAdmBlocks(groups, promptLen, extComputedLen, sharedPrefixLen) {
+    const pLen = Math.max(0, Math.trunc(promptLen || 0));
+    const extLen = Math.max(0, Math.trunc(extComputedLen !== undefined ? extComputedLen : pLen));
+    const shLen = Math.max(0, Math.trunc(sharedPrefixLen || 0));
+    let total = 0;
+    let shared = 0;
+    let fullBlocks = 0;
+    let swaBlocks = 0;
+    let stateBlocks = 0;
+    let overheadBlocks = 0;
+    for (const g of groups || []) {
+      const cnt = Math.max(1, Math.trunc(g.count || 1));
+      if (g.kind === "full") {
+        const bs = Math.max(1, Math.trunc(g.blockSize || 1));
+        const sh = shLen > 0 ? Math.floor(shLen / bs) : 0;
+        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const priv = cnt * Math.max(0, alloc - sh);
+        shared += cnt * sh;
+        fullBlocks += priv;
+        total += priv;
+      } else if (g.kind === "swa") {
+        const bs = Math.max(1, Math.trunc(g.blockSize || 1));
+        const win = Math.max(1, Math.trunc(g.window || 1));
+        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const skipped = Math.floor(Math.max(0, extLen - win + 1) / bs);
+        const kept = cnt * Math.max(0, alloc - skipped);
+        swaBlocks += kept;
+        total += kept;
+      } else if (g.kind === "circular_state") {
+        const b = cnt * Math.max(0, Math.trunc(g.blocks || 0));
+        stateBlocks += b;
+        total += b;
+      } else if (g.kind === "fixed_overhead") {
+        const b = cnt * Math.max(0, Math.trunc(g.blocks || 0));
+        overheadBlocks += b;
+        total += b;
+      }
+    }
+    return {
+      total: total,
+      shared: shared,
+      full_blocks: fullBlocks,
+      swa_blocks: swaBlocks,
+      state_blocks: stateBlocks,
+      overhead_blocks: overheadBlocks,
+    };
+  }
+
+  function binarySearchMaxSeq(upperBound, fitsFn) {
+    if (upperBound < 1 || !fitsFn(1)) return 0;
+    if (fitsFn(upperBound)) return upperBound;
+    let lo = 1;
+    let hi = upperBound;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi + 1) / 2);
+      if (fitsFn(mid)) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /** 分别二分求解 PD 分离模式下 P 节点与 D 节点的单请求「可容纳最长 token」。 */
+  function solveMaxSingleSeqLenPD(groups, usableBlocks, opts) {
+    const U = Math.max(0, Math.trunc(usableBlocks || 0));
+    const o = opts || {};
+    const mml = Math.max(0, Math.trunc(o.maxModelLen || 0));
+    const mnbts = Math.max(0, Math.trunc(o.mnbts || 0));
+    const draftSlots = Math.max(0, Math.trunc(o.draftSlots || 0));
+    const spec = Math.max(0, Math.trunc(o.spec || 0));
+    const asyncOn = o.asyncOn === undefined ? true : Boolean(o.asyncOn);
+    const inFlightCap = Math.max(0, Math.trunc(o.inFlightCap || 0));
+    const admOverheadDelta = Math.max(0, Math.trunc(o.admOverheadDelta || 0));
+    const needTruncate = Boolean(o.needTruncate);
+
+    if (!groups || !groups.length || U <= 0) {
+      const empty = { max_tokens: 0, adm_blocks: 0, held_blocks: 0, capped_by_max_model_len: false };
+      return { prefill: empty, decode: Object.assign({}, empty) };
+    }
+
+    let maxBs = 1;
+    for (const g of groups) {
+      if (g.blockSize && g.blockSize > maxBs) maxBs = Math.trunc(g.blockSize);
+    }
+    const upperBound = mml > 0 ? mml : Math.min(16777216, U * maxBs);
+
+    // P 节点: 满足 P_adm(L_p) <= U 且 P_held(L_p) <= U
+    function pMetrics(L) {
+      const effL = (needTruncate && L > 1) ? (L - 1) : L;
+      const adm = evalAdmissionAndChunkPeak(groups, effL, 0, {
+        inFlightCap, maxModelLen: mml, mnbts, draftSlots, spec, asyncOn,
+        runningDecodes: 0, admOverheadDelta,
+      }).required;
+      const held = evalPrefillResidentBlocks(groups, effL, 0).total;
+      return { adm, held };
+    }
+    const pMax = binarySearchMaxSeq(upperBound, (L) => {
+      const m = pMetrics(L);
+      return m.adm <= U && m.held <= U;
+    });
+    const pAtMax = pMax > 0 ? pMetrics(pMax) : { adm: U + 1, held: U + 1 };
+
+    // D 节点: 满足 D_adm(L) <= U 且 decode held(L) <= U (无 SWA 准入峰挤压)
+    function dMetrics(L) {
+      const extL = (needTruncate && L > 1) ? (L - 1) : L;
+      const adm = evalDecodeRemoteAdmBlocks(groups, L, extL, 0).total;
+      const held = evalGroupsHeldAt(groups, L, spec, asyncOn, 0).total;
+      return { adm, held };
+    }
+    const dMax = binarySearchMaxSeq(upperBound, (L) => {
+      const m = dMetrics(L);
+      return m.adm <= U && m.held <= U;
+    });
+    const dAtMax = dMax > 0 ? dMetrics(dMax) : { adm: U + 1, held: U + 1 };
+
+    return {
+      prefill: {
+        max_tokens: pMax,
+        adm_blocks: pAtMax.adm,
+        held_blocks: pAtMax.held,
+        capped_by_max_model_len: Boolean(mml > 0 && pMax >= mml),
+      },
+      decode: {
+        max_tokens: dMax,
+        adm_blocks: dAtMax.adm,
+        held_blocks: dAtMax.held,
+        capped_by_max_model_len: Boolean(mml > 0 && dMax >= mml),
+      },
+    };
+  }
+
+  /** PD 分离模式下的 P 节点（kv_producer）与 D 节点（kv_consumer）最大并发统一求解。
+   *  D 节点 token 预算上限仅作为参考返回，不封顶 D 节点最大并发。 */
+  function solvePDConcurrency(groups, usableBlocks, opts) {
+    const U = Math.max(0, Math.trunc(usableBlocks || 0));
+    const o = opts || {};
+    const dpEff = Math.max(1, Math.trunc(o.dp || 1));
+    const prompt = Math.max(0, Math.trunc(o.inputLen || 0));
+    const output = Math.max(0, Math.trunc(o.outputLen || 0));
+    const mml = Math.max(0, Math.trunc(o.maxModelLen || 0));
+    const mnbts = Math.max(0, Math.trunc(o.mnbts || 0));
+    const draftSlots = Math.max(0, Math.trunc(o.draftSlots || 0));
+    const spec = Math.max(0, Math.trunc(o.spec || 0));
+    const asyncOn = o.asyncOn === undefined ? true : Boolean(o.asyncOn);
+    const inFlightCap = Math.max(0, Math.trunc(o.inFlightCap || 0));
+    const admOverheadDelta = Math.max(0, Math.trunc(o.admOverheadDelta || 0));
+    const needTruncate = Boolean(o.needTruncate);
+
+    const effPrompt = (needTruncate && prompt > 1) ? (prompt - 1) : prompt;
+    const pAdmInfo = evalAdmissionAndChunkPeak(groups || [], effPrompt, 0, {
+      inFlightCap, maxModelLen: mml, mnbts, draftSlots, spec, asyncOn,
+      runningDecodes: 0, admOverheadDelta,
+    });
+    const pRes = evalPrefillResidentBlocks(groups || [], effPrompt, 0);
+    const pAdm = pAdmInfo.required;
+    const pHeld = pRes.total;
+    let pFitRank = 0;
+    if (U > 0 && effPrompt > 0 && pHeld > 0 && U >= pAdm && U >= pHeld) {
+      pFitRank = Math.max(0, Math.min(1 + Math.floor((U - pAdm) / pHeld), Math.floor(U / pHeld)));
+    }
+    const stepBudget = mnbts > 0 ? Math.max(1, mnbts - draftSlots) : effPrompt;
+    const chunksPerReq = (effPrompt > 0 && stepBudget > 0) ? cdiv(effPrompt, stepBudget) : 0;
+    const singleStepBatchCap = (effPrompt > 0 && stepBudget >= effPrompt) ? Math.floor(stepBudget / effPrompt) : 0;
+
+    const extComputed = (needTruncate && prompt > 1) ? (prompt - 1) : prompt;
+    const dAdmInfo = evalDecodeRemoteAdmBlocks(groups || [], prompt, extComputed, 0);
+    const dAdm = dAdmInfo.total;
+    const fullCtx = prompt + output;
+    const life = (groups && groups.length && fullCtx > 0)
+      ? evalDecodeLifetimeStats(groups, prompt, output, spec, asyncOn, 0)
+      : { start_held: 0, end_held: 0, peak_held: 0, peak_context_len: fullCtx, sawtooth_delta: 0 };
+    const dPeak = life.peak_held;
+    const dEnd = life.end_held;
+    const dStart = life.start_held;
+    let dKvRank = 0;
+    if (U > 0 && fullCtx > 0 && dPeak > 0 && U >= dAdm && U >= dPeak) {
+      dKvRank = Math.max(0, Math.min(1 + Math.floor((U - dAdm) / dPeak), Math.floor(U / dPeak)));
+    }
+    const steadyEndRank = (U > 0 && fullCtx > 0 && dEnd > 0 && U >= dAdm && U >= dEnd)
+      ? Math.max(0, Math.min(1 + Math.floor((U - dAdm) / dEnd), Math.floor(U / dEnd)))
+      : 0;
+    const wave1Rank = (U > 0 && fullCtx > 0 && dStart > 0 && dPeak > 0 && U >= dAdm && U >= dStart)
+      ? Math.max(0, Math.min(1 + Math.floor((U - dAdm) / dStart), Math.floor(U / dPeak)))
+      : 0;
+    const decodeStepTokenCost = 1 + spec + draftSlots;
+    const tokenBudgetCapPerRank = mnbts > 0 ? Math.floor(mnbts / decodeStepTokenCost) : 0;
+
+    const singleMaxPD = solveMaxSingleSeqLenPD(groups || [], U, o);
+
+    return {
+      prefill: {
+        prompt_tokens: prompt,
+        effective_prompt_tokens: effPrompt,
+        truncated: Boolean(needTruncate && prompt > 1),
+        check1_blocks: pAdmInfo.check1,
+        check2_blocks: pAdmInfo.check2,
+        multi_chunk_peak_blocks: pAdmInfo.multi_chunk_peak,
+        admission_required_blocks: pAdm,
+        resident_held_blocks: pHeld,
+        resident_detail: {
+          full_blocks: pRes.full_blocks,
+          swa_blocks: pRes.swa_blocks,
+          state_blocks: pRes.state_blocks,
+          overhead_blocks: pRes.overhead_blocks,
+        },
+        chunks_per_request: chunksPerReq,
+        step_budget: stepBudget,
+        single_step_batch_cap: singleStepBatchCap,
+        blocks_fit_per_rank: pFitRank,
+        total_concurrency: pFitRank * dpEff,
+        single_max_tokens: singleMaxPD.prefill.max_tokens,
+        single_max_detail: singleMaxPD.prefill,
+      },
+      decode: {
+        prompt_tokens: prompt,
+        output_tokens: output,
+        final_context_tokens: Math.max(1, prompt) + output,
+        ext_computed_tokens: extComputed,
+        remote_adm_blocks: dAdm,
+        remote_adm_detail: {
+          full_blocks: dAdmInfo.full_blocks,
+          swa_blocks: dAdmInfo.swa_blocks,
+          state_blocks: dAdmInfo.state_blocks,
+          overhead_blocks: dAdmInfo.overhead_blocks,
+        },
+        start_held_blocks: dStart,
+        end_held_blocks: dEnd,
+        peak_held_blocks: dPeak,
+        peak_context_len: life.peak_context_len,
+        sawtooth_delta: life.sawtooth_delta,
+        decode_step_token_cost: decodeStepTokenCost,
+        kv_blocks_fit_per_rank: dKvRank,
+        token_budget_cap_per_rank: tokenBudgetCapPerRank,
+        blocks_fit_per_rank: dKvRank,
+        total_concurrency: dKvRank * dpEff,
+        steady_end_concurrency: steadyEndRank * dpEff,
+        admission_wave1_concurrency: wave1Rank * dpEff,
+        single_max_tokens: singleMaxPD.decode.max_tokens,
+        single_max_detail: singleMaxPD.decode,
+      },
+    };
+  }
+
   KVC.poolSolver = {
     gcd, lcm,
     needSlotTokens, processedTokens, swaGroupHeld, swaAdmissionBlocks,
     buildV4Groups, buildV41Groups, buildLinearOrSwaGroups,
     evalGroupsHeldAt, evalDecodeLifetimeStats, evalAdmissionAndChunkPeak,
     solveConcurrencyTiers, solveMaxSingleSeqLen,
+    evalPrefillResidentBlocks, evalDecodeRemoteAdmBlocks,
+    solveMaxSingleSeqLenPD, solvePDConcurrency,
   };
 })(globalThis);

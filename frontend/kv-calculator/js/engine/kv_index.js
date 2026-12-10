@@ -185,10 +185,10 @@
           textRow("② 压缩长上下文 KV 状态（每序列，仅 kv_source_layer_ids）",
             ratioParts.length ? ratioParts.join(" + ") : "0",
             fmtN(compressed)),
-          bytesRow("③ KV Cache 字节（SWA + 长上下文 MLA）",
+          bytesRow("③ KV Cache（SWA + 长上下文 MLA）",
             `sequences(${sequences}) × [SWA(${fmtN(sliding)}) × ${swaPerTok} B + MLA(${fmtN(compressed)}) × ${mlaPerState} B]`,
             kvBytes),
-          bytesRow("④ Index Cache 字节（仅 owns_k=kv_source 层" + (hasFolded ? " + folded candidate" : "") + "）",
+          bytesRow("④ Index Cache（仅 owns_k=kv_source 层" + (hasFolded ? " + folded candidate" : "") + "）",
             `sequences(${sequences}) × [index(${fmtN(compressed)}) × ${idxPerState} B`
             + (hasFolded ? ` + folded(${fmtN(tokens)}) × ${foldedPerTok} B` : "") + "]",
             indexBytes),
@@ -227,12 +227,12 @@
         textRow("③ KV 元素合计（每 token）",
           `sliding(${fmtN(sliding)}) + compressed(${fmtN(compressed)})`,
           fmtN(elems)),
-        bytesRow("④ KV Cache 字节",
+        bytesRow("④ KV Cache",
           `sequences(${sequences}) × KV元素(${fmtN(elems)}) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
           kvBytes),
       ];
       if (idxLayers > 0 && idxElems > 0) {
-        rows.push(bytesRow("⑤ Index Cache 字节",
+        rows.push(bytesRow("⑤ Index Cache",
           `sequences(${sequences}) × [${idxParts.join(" + ")}]`
           + ` × (${iheads} × ${ihd} × ${idxB} B${indexScaleB ? ` + ${indexScaleB} B scale` : ""})`,
           indexBytes));
@@ -259,12 +259,12 @@
         * (full * capacity + slidingLayers * retained);
       const indexBytes = sequences * full * Math.floor(capacity / 8) * idxDim * idxB;
       const rows = [
-        bytesRow("① KV Cache 字节",
+        bytesRow("① KV Cache",
           `sequences(${sequences}) × kv_copies(2) × max(min_kv_heads_per_rank(1), ⌈kv_heads(${groups}) ÷ TP(${tp})⌉) × head_dim(${shd}) × kv_cache_bytes_per_element(${kvB} B)`
           + ` × [full_layers(${full}) × ⌈tokens(${fmtN(tokens)}) ÷ capacity_align_tokens(16)⌉ × capacity_align_tokens(16)`
           + ` + sliding_layers(${slidingLayers}) × min(tokens(${fmtN(tokens)}), sliding_window(${win}))]`,
           kvBytes),
-        bytesRow("② Index Cache 字节",
+        bytesRow("② Index Cache",
           `sequences(${sequences}) × full_layers(${full}) × ⌊aligned_capacity_tokens(${fmtN(capacity)}) ÷ summary_tokens_per_entry(8)⌋`
           + ` × summary_dim(${idxDim}) × index_cache_bytes_per_element(${idxB} B)`,
           indexBytes),
@@ -281,7 +281,7 @@
       if (!full) return null;
       const kvBytes = sequences * tokens * full * 2 * localKvHeads * hd * kvB;
       const rows = [
-        bytesRow("① KV Cache 字节",
+        bytesRow("① KV Cache",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_attention_layers(${full}) × kv_copies(2)`
           + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
           kvBytes),
@@ -300,7 +300,7 @@
       const kvBytes = sequences * 2 * localKvHeads * hd * kvB
         * (tokens * full + retained * slidingLayers);
       const rows = [
-        bytesRow("① KV Cache 字节",
+        bytesRow("① KV Cache",
           `sequences(${sequences}) × kv_copies(2) × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`
           + ` × [full_layers(${full}) × tokens(${fmtN(tokens)}) + sliding_layers(${slidingLayers}) × min(tokens(${fmtN(tokens)}), sliding_window(${win}))]`,
           kvBytes),
@@ -325,11 +325,11 @@
       const kvBytes = sequences * tokens * layers * 2 * localKvHeads * hd * kvB;
       const indexBytes = sequences * tokens * sparseLayers * iheads * ihd * idxB;
       const rows = [
-        bytesRow("① KV Cache 字节",
+        bytesRow("① KV Cache",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × kv_copies(2)`
           + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
           kvBytes),
-        bytesRow("② Index Cache 字节",
+        bytesRow("② Index Cache",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × sparse_layers(${sparseLayers}) × index_k_heads(${iheads}) × index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)`,
           indexBytes),
         bytesRow("③ 合计", `① + ②`, kvBytes + indexBytes),
@@ -349,7 +349,7 @@
         textRow("① KV 每层每 token",
           `(kv_lora_rank(${kvRank}) + qk_rope_head_dim(${ropeDim})) × kv_cache_bytes_per_element(${kvB} B)`,
           `${fmtN(mainPerTok * kvB)} B`),
-        bytesRow("② KV Cache 字节",
+        bytesRow("② KV Cache",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × main_per_token_bytes(${fmtN(mainPerTok * kvB)} B)`,
           kvBytes),
       ];
@@ -365,7 +365,7 @@
         rows.push(textRow("③ Index 每层每 token",
           `index_num_key_heads(${iheads}) × (index_head_dim(${ihd}) × index_cache_bytes_per_element(${idxB} B)${idxScaleB ? ` + ${idxScaleB} B scale` : ""})`,
           `${fmtN(idxPerTok)} B`));
-        rows.push(bytesRow("④ Index Cache 字节",
+        rows.push(bytesRow("④ Index Cache",
           `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_indexer_layers(${plan.count}${plan.source === "all_full" ? ", 配置无 indexer_types → 全 full" : ""})`
           + ` × index_per_token_bytes(${fmtN(idxPerTok)} B)（shared ${shared} 层复用 full 层，不单独分配）`,
           indexBytes));
@@ -380,7 +380,7 @@
     if (!hd) return null;
     const kvBytes = sequences * tokens * layers * 2 * localKvHeads * hd * kvB;
     const rows = [
-      bytesRow("① KV Cache 字节",
+      bytesRow("① KV Cache",
         `sequences(${sequences}) × tokens(${fmtN(tokens)}) × num_hidden_layers(${layers}) × kv_copies(2)`
         + ` × max(min_kv_heads_per_rank(1), kv_heads(${kvh}) ÷ TP(${tp}))(local_kv_heads(${localKvHeads})) × head_dim(${hd}) × kv_cache_bytes_per_element(${kvB} B)`,
         kvBytes),

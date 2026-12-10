@@ -102,11 +102,35 @@
     }
   }
 
+  // 目录精简 config 缺省的结构/MoE/Mamba 字段兜底（仅当真实 repoConfig 未提供该键时生效）
+  const CATALOG_CONFIG_PATCHES = {
+    "MiniMax-M3": {
+      sparse_attention_config: {
+        use_sparse_attention: true,
+        sparse_index_dim: 128,
+        sparse_attention_freq: [0, 0, 0].concat(Array(57).fill(1)),
+      },
+    },
+    "Step-3.5-Flash": { moe_num_experts: 288, moe_top_k: 8 },
+    "Step-3.7-Flash": { moe_num_experts: 288, moe_top_k: 8 },
+    "Kimi-K3": { num_experts_per_token: 16 },
+    "Qwen3.8-27B": { mamba_ssm_dtype: "float32" },
+  };
+
+  /** 非破坏性合并目录补丁：保留 config 原有或远端 repoConfig 实读字段，仅补全缺失键。 */
+  function applyCatalogConfigPatch(name, cfg) {
+    const patch = name && Object.prototype.hasOwnProperty.call(CATALOG_CONFIG_PATCHES, name)
+      ? CATALOG_CONFIG_PATCHES[name] : null;
+    if (!patch) return cfg;
+    const base = (cfg && typeof cfg === "object") ? cfg : {};
+    return Object.assign({}, patch, base);
+  }
+
   /** 目录里没有内置条目的模型:用目录(ModelScope)config 生成合成条目。 */
   function synthCatalogEntry(name, brand, model) {
     const variants = model.variants || [];
     const v0 = variants[0] || null;
-    const cfg = (v0 && v0.config) || {};
+    const cfg = applyCatalogConfigPatch(name, (v0 && v0.config) || {});
     const inner = innerConfig(cfg);
     const q = (v0 && v0.quant) || "w8a8";
     const maxPos = Math.trunc(Number(inner.max_position_embeddings) || 131072);
@@ -151,7 +175,10 @@
           const e = lib ? Object.assign({}, lib) : synthCatalogEntry(mm.name, v.brand, mm);
           if (lib && mm.variants && mm.variants[0] && mm.variants[0].config) {
             // 非破坏性补齐：保留内置 models.js 全部字段，用目录 config 补充缺失结构字段（如 V4.1 engram / vision_config）
-            e.model_config = Object.assign({}, mm.variants[0].config, lib.model_config || {});
+            e.model_config = applyCatalogConfigPatch(
+              mm.name, Object.assign({}, mm.variants[0].config, lib.model_config || {}));
+          } else if (lib && lib.model_config) {
+            e.model_config = applyCatalogConfigPatch(mm.name, lib.model_config);
           }
           e.catalogVariants = mm.variants || [];
           e.vendorOwner = v.owner || null;
@@ -244,14 +271,16 @@
   function activeModelConfig(m, st) {
     if (!m && (!st || !st.currentVariant)) return null;
     if (m && m.synthetic) {
-      return (st && st.repoConfig)
+      const raw = (st && st.repoConfig)
         || (st && st.currentVariant && st.currentVariant.config)
         || m.model_config || null;
+      return raw ? applyCatalogConfigPatch(m.name, raw) : null;
     }
-    return (m && m.model_config)
+    const raw = (m && m.model_config)
       || (st && st.repoConfig)
       || (st && st.currentVariant && st.currentVariant.config)
       || null;
+    return (raw && m && m.name) ? applyCatalogConfigPatch(m.name, raw) : raw;
   }
 
   function activeInnerConfig(m, st) {
@@ -262,7 +291,8 @@
   function capsFromModel(m, st) {
     const inner = activeInnerConfig(m, st);
     const mtpLayers = Number(inner.num_nextn_predict_layers
-      || inner.mtp_num_hidden_layers || inner.num_mtp_layers || 0);
+      || inner.mtp_num_hidden_layers || inner.num_mtp_layers
+      || inner.num_mtp_modules || 0);
     const dspark = Boolean(
       (Array.isArray(inner.dspark_target_layer_ids) && inner.dspark_target_layer_ids.length)
       || inner.dspark_block_size || inner.dspark_markov_rank);

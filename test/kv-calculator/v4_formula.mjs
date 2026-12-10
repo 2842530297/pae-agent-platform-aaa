@@ -767,9 +767,11 @@ console.log("跨家族并发精度与混合架构校验:");
 
   // 5) Kimi-K3 / Ling-2.5-1T / Ling-3.0-flash: MLA+KDA 混合层切分、kv_bytes_per_token 与 block_size
   //    spec=0 时 MTP 不建 KV：Ling-3.0-flash 10 full + 32 linear → ceil(32/10) = 4 组
+  //    BailingMoeV2_5 (Ling-2.5/2.6, Ring-2.5) 用 bf16(2B) 线性状态 (block=256)，
+  //    BailingMoeV3 (Ling-3.0) 与 Kimi-K3 用 float32(4B) KDA 状态 (block=256 / 768)。
   for (const [mName, expKvL, expLinL, expBs, expOh] of [
     ["Kimi-K3", 24, 69, 768, 3],
-    ["Ling-2.5-1T", 16, 64, 512, 4],
+    ["Ling-2.5-1T", 16, 64, 256, 4],
     ["Ling-3.0-flash", 10, 32, 256, 4],
   ]) {
     const mod = findModel(mName);

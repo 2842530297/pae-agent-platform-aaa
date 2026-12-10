@@ -224,9 +224,11 @@
     const dims = opts.memModelDims || {};
     const hidden = Math.trunc(dims.hidden || dget(profile, "hidden_size", null) || 0);
     const topk = Math.trunc(dims.topk || dget(profile, "num_experts_per_tok", null)
-      || dget(profile, "moe_topk", null) || 0);
+      || dget(profile, "moe_topk", null) || dget(profile, "num_experts_per_token", null)
+      || dget(profile, "moe_top_k", null) || 0);
     const nExp = Math.trunc(dims.nExp || dget(profile, "n_routed_experts", null)
-      || dget(profile, "num_experts", null) || 0);
+      || dget(profile, "num_experts", null) || dget(profile, "num_local_experts", null)
+      || dget(profile, "moe_num_experts", null) || 0);
     const isMoeFlag = Boolean(KVC.util.isMoeConfig(profile) || nExp > 0 || topk > 0);
     const epResolved = isMoeFlag ? Math.max(1, Math.trunc(dget(combo, "ep", null) || tp)) : 1;
     const enableEp = opts.enableExpertParallel !== undefined ? Boolean(opts.enableExpertParallel) : isMoeFlag;
@@ -454,6 +456,20 @@
       max_concurrent_batches: asyncDepth,
       in_flight_tokens: v41Layout.in_flight_tokens,
       effective_concurrency: dpScaleEffectiveConcurrency(v41Ec, dp, mns),
+      pd_concurrency: (PS && v41Groups)
+        ? PS.solvePDConcurrency(v41Groups, usableBlocksV41, {
+          inputLen: inputLen,
+          outputLen: outputLen,
+          dp: dp,
+          maxModelLen: mml,
+          mnbts: v41Layout.max_num_batched_tokens || mem.memComponents.mnbts,
+          draftSlots: v41Layout.draft_slots || 0,
+          spec: v41Layout.spec_tokens || 0,
+          asyncOn: v41Layout.async_scheduling !== false,
+          inFlightCap: v41Layout.in_flight_tokens || 0,
+          needTruncate: true,
+        })
+        : null,
       v41_layout: v41Layout,
       mem_components: mem.memComponents,
       runtime_meta: {
@@ -713,6 +729,20 @@
       kv_cache_size: v4Kvsize,
       kv_cache_size_source: v4KvsizeSrc,
       effective_concurrency: dpScaleEffectiveConcurrency(v4Ec, dp, mns),
+      pd_concurrency: (PS && v4Groups)
+        ? PS.solvePDConcurrency(v4Groups, usableBlocksV4, {
+          inputLen: ilW,
+          outputLen: olW,
+          dp: dp,
+          maxModelLen: maxModelLenV4,
+          mnbts: mnbts,
+          draftSlots: draftSlotsV4,
+          spec: specTok,
+          asyncOn: asyncOn,
+          inFlightCap: inFlightCap,
+          needTruncate: true,
+        })
+        : null,
       v4_layout: {
         num_layers: v4Layout.num_layers,
         ratio_counts: v4Layout.ratio_counts,
@@ -876,6 +906,21 @@
         single_max_tokens: singleMaxGlm.max_tokens,
         single_max_detail: singleMaxGlm,
         effective_concurrency: dpScaleEffectiveConcurrency(dsaEc, dp, mns),
+        pd_concurrency: (PS && glmGroups)
+          ? PS.solvePDConcurrency(glmGroups, usableBlocksGlm, {
+            inputLen: inputLen,
+            outputLen: outputLen,
+            dp: dp,
+            maxModelLen: mml,
+            mnbts: mnbtsVal,
+            draftSlots: 0,
+            spec: runtimeSpecTokens,
+            asyncOn: opts.asyncScheduling === null || opts.asyncScheduling === undefined
+              ? true : Boolean(opts.asyncScheduling),
+            inFlightCap: asyncDepth * mnbtsVal,
+            needTruncate: false,
+          })
+          : null,
         glm_dsa_layout: {
           num_layers: glmDsa.num_layers,
           mtp_layers: glmDsa.mtp_layers,
@@ -1121,6 +1166,21 @@
       per_request_blocks_at_max_model_len: prbMl,
       max_concurrency_vllm: maxConcVllm,
       effective_concurrency: dpScaleEffectiveConcurrency(legEc, dp, mns),
+      pd_concurrency: (PS && legGroups)
+        ? PS.solvePDConcurrency(legGroups, usableBlocks, {
+          inputLen: inputLen,
+          outputLen: outputLen,
+          dp: dp,
+          maxModelLen: maxModelLen ? Math.trunc(maxModelLen) : 0,
+          mnbts: mnbtsVal,
+          draftSlots: 0,
+          spec: specTok,
+          asyncOn: asyncOn,
+          inFlightCap: inFlightCap,
+          admOverheadDelta: Math.max(0, overheadBlocks - overheadRt),
+          needTruncate: Boolean(dget(bl, "has_linear_attention", null)),
+        })
+        : null,
       max_concurrency_memory: Math.max(0, maxConc),
       mem_components: mem.memComponents,
       runtime_meta: {
@@ -1204,9 +1264,11 @@
     const memModelDims = {
       hidden: Math.trunc(_dimsIn.hidden || dget(profile, "hidden_size", null) || 0),
       topk: Math.trunc(_dimsIn.topk || dget(profile, "num_experts_per_tok", null)
-        || dget(profile, "moe_topk", null) || 0),
+        || dget(profile, "moe_topk", null) || dget(profile, "num_experts_per_token", null)
+        || dget(profile, "moe_top_k", null) || 0),
       nExp: Math.trunc(_dimsIn.nExp || dget(profile, "n_routed_experts", null)
-        || dget(profile, "num_experts", null) || 0),
+        || dget(profile, "num_experts", null) || dget(profile, "num_local_experts", null)
+        || dget(profile, "moe_num_experts", null) || 0),
       maxBS: Math.trunc(_dimsIn.maxBS || 0),
     };
     let runtimeSpec, specSource;
@@ -1493,6 +1555,20 @@
             agg.push(row);
           }
           final.effective_concurrency = Object.assign({}, binding.effective_concurrency, { sweep: agg });
+        }
+        const pdStages = stageResults.map((r) => dget(r, "pd_concurrency", null))
+          .filter((pd) => pd && pd.prefill && pd.decode);
+        if (pdStages.length) {
+          let minP = pdStages[0].prefill;
+          let minD = pdStages[0].decode;
+          for (let i = 1; i < pdStages.length; i++) {
+            if (pdStages[i].prefill.blocks_fit_per_rank < minP.blocks_fit_per_rank) minP = pdStages[i].prefill;
+            if (pdStages[i].decode.blocks_fit_per_rank < minD.blocks_fit_per_rank) minD = pdStages[i].decode;
+          }
+          final.pd_concurrency = {
+            prefill: Object.assign({}, minP),
+            decode: Object.assign({}, minD),
+          };
         }
         final.pipeline_parallel_size = pp;
         final.pp_layer_partition = partition;

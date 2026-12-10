@@ -19,15 +19,18 @@
    *  cdiv(num_hidden_layers, num_tuples) 个。
    *
    *  1017：num_hidden_layers(40) / num_tuples(4) = 10 组 + draft(3 层) 1 组 = 11 */
-  function swaGroupCount(profile) {
+  function swaGroupCount(profile, runtimeSpecTokens) {
     const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 0);
     const src = dget(profile, "kv_source_layer_ids", null);
     const tuples = Array.isArray(src) && src.length ? src.length : 4;
     const ratios = _ratios(profile);
     const ppDraft = dget(profile, "_pp_draft_layers", null);
-    const draft = (ppDraft !== null && ppDraft !== undefined)
-      ? Math.max(0, Math.trunc(ppDraft))
-      : Math.max(0, ratios.length - nL);
+    const specDisabled = runtimeSpecTokens !== undefined && Math.trunc(runtimeSpecTokens || 0) <= 0;
+    const draft = specDisabled
+      ? 0
+      : ((ppDraft !== null && ppDraft !== undefined)
+        ? Math.max(0, Math.trunc(ppDraft))
+        : Math.max(0, ratios.length - nL));
     if (!nL || !tuples) return 0;
     return Math.ceil(nL / tuples) + (draft > 0 ? 1 : 0);
   }
@@ -200,7 +203,7 @@
     const steady = cdiv(seqLen + 2 * spec, bs);
     const transient = cdiv(promptTokens + spec, bs);
     const inFlight = asyncDepth * mnbts;
-    const swaGroups = swaGroupCount(profile);
+    const swaGroups = swaGroupCount(profile, spec);
     // DSpark drafting additional slots = K - 1 (vllm/config/speculative.py:1865); MTP = 0
     const specMethod = String(opts.specMethod || "").toLowerCase();
     const hasDsparkCfg = Boolean(dget(profile, "dspark_markov_rank", null)

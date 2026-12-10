@@ -2,7 +2,7 @@
    Covers:
    1. Catalog "owner/repo" splitting, dedup, embedded fp8/quant detection, & syncDeviceForQuant (950DT)
    2. Kimi-K3 / Step-5-Preview isMoeConfig, layerSplit MTP slice, & host_memory <-> evaluate agreement
-   3. DP > 1 with empty #f-max_num_seqs (host_memory MC2/HCCL matches evaluate, no DP×mns inflation)
+   3. DP > 1 without #f-max_num_seqs input (host_memory MC2/HCCL matches evaluate, no DP×mns inflation)
    4. app.applyData fixes (ep: 0, num_speculative_tokens: 0, A3 + num_npus -> DP order, quantOverride + repoConfig)
    5. buildWeightLoadInput num_speculative_tokens, structure.js in-flight progress & model label
    6. V4 (output_len=0 OOM -> 0) & V4/V4.1 (output_len >> input_len steady cap, OOM 0 个)
@@ -160,6 +160,7 @@ globalThis.fetch = async (url, init) => {
   "js/checkpoint.js",
   "js/mem_model.js",
   "js/format.js",
+  "js/latex.js",
   "js/catalog.js",
   "js/views/kpi.js",
   "js/views/kv_memory.js",
@@ -272,9 +273,9 @@ for (const name of ["Kimi-K3", "Step-5-Preview"]) {
 }
 
 // =========================================================================
-// Test 3: DP > 1 with empty #f-max_num_seqs (host_memory MC2 matches evaluate)
+// Test 3: DP > 1 without #f-max_num_seqs input (host_memory MC2 matches evaluate)
 // =========================================================================
-console.log("3. DP > 1 with empty #f-max_num_seqs:");
+console.log("3. DP > 1 without #f-max_num_seqs input:");
 {
   const v41Model = findCatalogModel("DeepSeek-V4.1-Flash-1017");
   const v41Def = defaultVariant(v41Model);
@@ -296,12 +297,11 @@ console.log("3. DP > 1 with empty #f-max_num_seqs:");
   fakeEl("f-ep").value = "8";
   app.state.dpAuto = false;
   app.state.epAuto = false;
-  fakeEl("f-max_num_seqs").value = "";
   app.recompute();
 
   const r = app.state.result;
   const c = r && r.combinations && r.combinations[0];
-  ok(Boolean(c), "DP=2 with empty #f-max_num_seqs computes combo");
+  ok(Boolean(c), "DP=2 without #f-max_num_seqs computes combo");
   eq(app.state.weightStatus, "ready", "checkpoint cache hit leaves weightStatus=ready");
   eq(app.state.zeroMode, false, "zeroMode cleared once ready");
   eq(c.dp, 2, "combo.dp === 2");
@@ -608,18 +608,31 @@ console.log("13. DSpark spec_method & host_memory sync / SWA rendering:");
   app.selectByName("DeepSeek-V4.1-Flash-1017");
   fakeEl("f-spec_type").value = "mtp";
   fakeEl("f-num_speculative_tokens").value = "5";
-  fakeEl("f-async_scheduling").value = "2";
   app.recompute();
   const effIn = app.buildEffInput();
   eq(effIn.spec_method, "dspark", "buildEffInput preserves dspark spec_method on V4.1 when draft weights are DSpark");
+  eq(effIn.serving.async_scheduling, undefined, "buildEffInput does not send serving.async_scheduling from UI");
+  eq(effIn.serving.max_num_seqs, undefined, "buildEffInput does not send serving.max_num_seqs from UI");
   eq(app.state.result && app.state.result.combinations[0].v41_layout.draft_slots, 4,
     "V4.1 UI computes draft_slots = spec - 1 = 4");
-  eq(app.state.result && app.state.result.combinations[0].v41_layout.async_scheduling, false,
-    "UI async_scheduling=0 propagates false to v41_layout");
+  eq(app.state.result && app.state.result.combinations[0].v41_layout.async_scheduling, true,
+    "UI defaults V4.1 async_scheduling to true when input is removed");
+
+  // Engine API still supports async_scheduling=false and host_memory renders sync formula correctly
+  const syncInput = Object.assign({}, effIn, {
+    serving: Object.assign({}, effIn.serving, { async_scheduling: false }),
+  });
+  const syncRes = KVC.evaluate.evaluateFromConfig(syncInput, {});
+  eq(syncRes.combinations[0].v41_layout.async_scheduling, false,
+    "Engine serving.async_scheduling=false propagates false to v41_layout");
+  KVC.hostMemory.setActiveTab("decode");
+  KVC.hostMemory.render(syncRes);
   const concHtmlSync = fakeEl("concurrency").innerHTML;
-  ok(!concHtmlSync.includes("− 2 − spec_tokens"), "V4.1 sync mode host_memory does not display − 2 − spec_tokens");
-  ok(concHtmlSync.includes("final_context_tokens(") && concHtmlSync.includes("− 1"),
-    "V4.1 sync mode host_memory displays final_context_tokens − 1");
+  const concSyncText = concHtmlSync.replace(/data-tex="[^"]*"/g, "");
+  ok(!concHtmlSync.includes("L_{\\text{total}} - 2 - \\text{spec}"), "V4.1 sync mode host_memory does not display L_total - 2 - spec");
+  ok(concHtmlSync.includes("L_{\\text{proc}} = L_{\\text{total}} - 1") && !concSyncText.includes("− 2 −"),
+    "V4.1 sync mode host_memory displays L_total - 1 recycle boundary");
+  KVC.hostMemory.setActiveTab("prefill");
 }
 
 console.log(`\nregression: ${passed} passed, ${failed} failed`);

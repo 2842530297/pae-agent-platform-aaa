@@ -160,6 +160,21 @@
           start_held: sw0 && sw0.start_held_blocks != null ? sw0.start_held_blocks : (c.start_held_blocks_per_request || 0),
           sawtooth_delta: sw0 && sw0.sawtooth_delta != null ? sw0.sawtooth_delta : (c.sawtooth_delta || 0),
         },
+        prefill: (c.pd_concurrency && c.pd_concurrency.prefill) ? {
+          total: c.pd_concurrency.prefill.total_concurrency,
+          per_rank: c.pd_concurrency.prefill.blocks_fit_per_rank,
+          admission_blocks: c.pd_concurrency.prefill.admission_required_blocks,
+          resident_blocks: c.pd_concurrency.prefill.resident_held_blocks,
+          single_max_tokens: c.pd_concurrency.prefill.single_max_tokens,
+        } : null,
+        decode: (c.pd_concurrency && c.pd_concurrency.decode) ? {
+          total: c.pd_concurrency.decode.total_concurrency,
+          per_rank: c.pd_concurrency.decode.blocks_fit_per_rank,
+          remote_adm_blocks: c.pd_concurrency.decode.remote_adm_blocks,
+          peak_held_blocks: c.pd_concurrency.decode.peak_held_blocks,
+          token_budget_ref_per_rank: c.pd_concurrency.decode.token_budget_cap_per_rank,
+          single_max_tokens: c.pd_concurrency.decode.single_max_tokens,
+        } : null,
       },
     };
   }

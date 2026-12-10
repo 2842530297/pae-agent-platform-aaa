@@ -85,7 +85,7 @@
     let dense = layers * (4 * hidden * hidden + 3 * hidden * intermediate) + vocab * hidden;
     const n_experts = Math.trunc(
       dget(inner, "num_local_experts", null) || dget(inner, "n_routed_experts", null)
-      || dget(inner, "num_experts", null) || 0);
+      || dget(inner, "num_experts", null) || dget(inner, "moe_num_experts", null) || 0);
     if (n_experts > 0) {
       const moe_inter = Math.trunc(
         dget(inner, "moe_intermediate_size", null) || dget(inner, "ffn_hidden_size", null)
@@ -218,7 +218,7 @@
     const H = _iv(inner, "hidden_size");
     const moeInter = _iv(inner, "moe_intermediate_size") || _iv(inner, "intermediate_size");
     const nExperts = _iv(inner, "num_experts") || _iv(inner, "num_local_experts")
-      || _iv(inner, "n_routed_experts");
+      || _iv(inner, "n_routed_experts") || _iv(inner, "moe_num_experts");
     const sharedInter = _iv(inner, "shared_expert_intermediate_size");
     const experts = (nExperts && moeInter) ? nExperts * 3 * H * moeInter : 0;
     const shared = sharedInter ? 3 * H * sharedInter : 0;
@@ -246,7 +246,7 @@
     const H = _iv(inner, "hidden_size");
     const moeInter = _iv(inner, "moe_intermediate_size");
     const nExperts = _iv(inner, "num_experts") || _iv(inner, "num_local_experts")
-      || _iv(inner, "n_routed_experts");
+      || _iv(inner, "n_routed_experts") || _iv(inner, "moe_num_experts");
     const layers = _iv(inner, "num_hidden_layers");
     if (!(H && moeInter && nExperts && layers)) return [0.0, {}];
     const outChannels = nExperts * (2 * moeInter + H);
@@ -262,7 +262,7 @@
     const moeInter = _iv(inner, "moe_intermediate_size") || _iv(inner, "intermediate_size");
     const denseInter = _iv(inner, "intermediate_size") || moeInter || 0;
     const nExperts = _iv(inner, "num_local_experts") || _iv(inner, "n_routed_experts")
-      || _iv(inner, "num_experts") || 0;
+      || _iv(inner, "num_experts") || _iv(inner, "moe_num_experts") || 0;
     const nShared = _iv(inner, "n_shared_experts");
     const firstKDense = _iv(inner, "first_k_dense_replace");
     const nDense = firstKDense;
@@ -452,7 +452,7 @@
       + mtpFcB * UNQUANT + mtpDraftEmbedB * UNQUANT) * B_TO_GIB;
     const visionGb = visionB * UNQUANT * B_TO_GIB;
     const nExperts = _iv(inner, "num_experts") || _iv(inner, "num_local_experts")
-      || _iv(inner, "n_routed_experts");
+      || _iv(inner, "n_routed_experts") || _iv(inner, "moe_num_experts");
     const gateB = (nExperts && H && numLayers) ? (numLayers * nExperts * H / 1e9) : 0.0;
     const gateGb = gateB * UNQUANT * B_TO_GIB;
     let weightGb = (ffnGb + fullAttnGb + linearAttnGb + embLmGb + mtpGb + visionGb + gateGb);
@@ -525,7 +525,9 @@
     }
     const [numKvLayers, numKvLayersSource] = countKvLayers(inner, layers);
     const [_fullModel, numLinearAttn, _splitSrc] = layerSplit(inner, layers);
-    const mtpNumLayers = _iv(inner, "mtp_num_hidden_layers") || _iv(inner, "num_nextn_predict_layers");
+    const mtpNumLayers = _iv(inner, "mtp_num_hidden_layers")
+      || _iv(inner, "num_nextn_predict_layers")
+      || (_iv(inner, "num_mtp_modules") * (_iv(inner, "mtp_transformer_layers") || 1));
     // 仅在启用推测解码 (runtimeSpecTokens > 0) 时才把 MTP 层计入 fullCount / kv_group_size，
     // 避免 spec=0 时污染 Qwen3.5/3.6/3.8 等混合线性模型的 kv_group_size 与 kv_padding_waste。
     const fullCount = (numKvLayers || 0) + (runtimeSpecTokens > 0 ? mtpNumLayers : 0);
@@ -548,7 +550,7 @@
       && _architectures.some((a) => /v2[_.]?5/i.test(String(a)))
       && !dget(inner, "short_conv_kernel_size", null);
     const _isKdaHybrid = Boolean((_lac && typeof _lac === "object" && Array.isArray(_lac.kda_layers) && _lac.kda_layers.length > 0)
-      || _isBailingHybrid);
+      || (_isBailingHybrid && !_isBailingV25));
     const _kdaNumHeads = _lac ? _intOrNull(_lac.num_heads) : (_isBailingHybrid ? _intOrNull(dget(inner, "num_attention_heads", null)) : null);
     const _kdaHeadDim = _lac ? _intOrNull(_lac.head_dim) : (_isBailingHybrid ? headDim : null);
     const _kdaConvKernel = _lac
@@ -613,7 +615,12 @@
     }
     const mtpSpecTokens = Math.trunc(dget(inner, "num_speculative_tokens", null) || 0);
     const nRoutedExpertsCfg = dget(inner, "n_routed_experts", null)
-      || dget(inner, "num_local_experts", null) || dget(inner, "num_experts", null);
+      || dget(inner, "num_local_experts", null) || dget(inner, "num_experts", null)
+      || dget(inner, "moe_num_experts", null);
+    const numExpertsPerTokCfg = dget(inner, "num_experts_per_tok", null)
+      || dget(inner, "moe_topk", null)
+      || dget(inner, "num_experts_per_token", null)
+      || dget(inner, "moe_top_k", null);
 
     const _isV41Profile = String(_modelType || "").toLowerCase() === "deepseek_v41"
       || (Array.isArray(_architectures) && _architectures.some((a) => String(a).includes("V41")));
@@ -669,8 +676,8 @@
       ...(_msaMeta || {}),
       ...(_step5Meta || {}),
       ...(_attnSubtypes || {}),
-      ...(dget(inner, "num_experts_per_tok", null) !== null || dget(inner, "moe_topk", null) !== null
-        ? { num_experts_per_tok: _intOrNull(dget(inner, "num_experts_per_tok", null) || dget(inner, "moe_topk", null)) } : {}),
+      ...(numExpertsPerTokCfg !== null
+        ? { num_experts_per_tok: _intOrNull(numExpertsPerTokCfg) } : {}),
       ...(_modelType ? { model_type: _modelType } : {}),
       kv_lora_rank: _intOrNull(dget(inner, "kv_lora_rank", null)),
       qk_nope_head_dim: _intOrNull(dget(inner, "qk_nope_head_dim", null)),
@@ -708,6 +715,10 @@
           return Array.isArray(a) ? a.map((x) => Math.trunc(x)) : null;
         })(),
       } : {}),
+      ...(!_isV41Profile && dget(inner, "dspark_markov_rank", null) !== null
+        ? { dspark_markov_rank: _intOrNull(dget(inner, "dspark_markov_rank", null)) } : {}),
+      ...(!_isV41Profile && Array.isArray(dget(inner, "dspark_target_layer_ids", null))
+        ? { dspark_target_layer_ids: dget(inner, "dspark_target_layer_ids", null).map((x) => Math.trunc(x)) } : {}),
       num_attention_heads: _intOrNull(dget(inner, "num_attention_heads", null)),
       n_routed_experts: _intOrNull(nRoutedExpertsCfg),
       n_shared_experts: _intOrNull(dget(inner, "n_shared_experts", null)),

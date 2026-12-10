@@ -65,22 +65,20 @@
     { key: "ep", label: "EP", type: "number", min: 0, step: 1 },
     { key: "dp", label: "DP", type: "number", min: 1, step: 1 },
     { key: "max_model_len", label: "max_model_len", type: "number", step: 1 },
-    { key: "max_num_seqs", label: "max_num_seqs", type: "number", step: 1 },
     { key: "max_num_batched_tokens", label: "max_num_batched_tokens", type: "number", step: 1 },
     { key: "gpu_memory_utilization", label: "gpu_memory_utilization", type: "number", min: 0.1, max: 0.99, step: 0.01 },
+    { key: "block_size", label: "block_size", type: "number", step: 1 },
     { key: "spec_type", label: "spec 方式", type: "select", options: [
       { value: "none", label: "不开 spec" },
       { value: "mtp", label: "MTP" },
       { value: "dspark", label: "DSpark" },
     ] },
     { key: "num_speculative_tokens", label: "spec tokens", type: "number", min: 0, step: 1 },
-    { key: "block_size", label: "block_size", type: "number", step: 1 },
     // DSA CP:开(默认)= wq_b 复制;关 = wq_b 走 ColumnParallel,按 TP 切分
     { key: "enable_dsa_cp", label: "DSA CP", type: "select", options: [
       { value: "on", label: "开" },
       { value: "off", label: "关" },
     ], title: "开=wq_b 复制(DSV4 默认);关=wq_b 按 TP 切分" },
-    { key: "async_scheduling", label: "async scheduling", type: "tri", triLabels: ["默认", "强制开", "强制关"] },
   ];
 
   // 表单分组:模型配置 / 芯片设置 / 并行策略 / 服务参数 / 负载参数 / 运行时
@@ -92,12 +90,11 @@
   // 运行时:KV Cache Memory 手动值 / NPU graph 张数 / CANN+PTA+算子预估
   const KVRT_FIELDS = byKey(BASIC_FIELDS, ["kv_cache_memory_gb", "aclgraph_count", "cann_gb"]);
   const KV_DTYPE_FIELD = byKey(BASIC_FIELDS, ["kv_cache_dtype"]);
-  const RUNTIME_FIELDS = byKey(SERVING_FIELDS, ["max_model_len", "max_num_seqs",
+  const RUNTIME_FIELDS = byKey(SERVING_FIELDS, ["max_model_len",
     "max_num_batched_tokens", "gpu_memory_utilization"])
-    .concat(byKey(SERVING_FIELDS, ["spec_type", "num_speculative_tokens", "block_size"]))
+    .concat(byKey(SERVING_FIELDS, ["block_size", "spec_type", "num_speculative_tokens"]))
     .concat(KV_DTYPE_FIELD)
-    .concat(byKey(SERVING_FIELDS,
-      ["enable_dsa_cp", "async_scheduling"]));
+    .concat(byKey(SERVING_FIELDS, ["enable_dsa_cp"]));
 
   // ---------- DOM helpers ----------
   function el(id) { return document.getElementById(id); }
@@ -485,7 +482,9 @@
   }
 
   function numFromForm(key) {
-    const raw = el("f-" + key).value;
+    const node = el("f-" + key);
+    if (!node) return null;
+    const raw = node.value;
     if (raw === "" || raw === null) return null;
     const v = Number(raw);
     return Number.isFinite(v) ? v : null;
@@ -497,14 +496,16 @@
     const baseServing = base.serving || {};
     const serving = Object.assign({}, baseServing);
     // 数值字段:非空覆盖,空=删键(走引擎回退链);dp 空时引擎按 world÷TP 推导
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "dp"]) {
+    for (const k of ["max_model_len", "max_num_batched_tokens", "gpu_memory_utilization", "block_size", "dp"]) {
       const v = numFromForm(k);
       if (v !== null) serving[k] = v;
       else delete serving[k];
     }
-    // 表单不再提供 PP:清掉模型默认/导入数据里可能残留的 PP 键
+    // 表单不再提供 PP / max_num_seqs / async_scheduling:清掉模型默认/导入数据里可能残留的键
     delete serving.pipeline_parallel_size;
     delete serving.pp_layer_partition;
+    delete serving.max_num_seqs;
+    delete serving.async_scheduling;
     const tp = numFromForm("tp");
     if (tp !== null) serving.tp = Math.trunc(tp);
     // chat 模板:请求方式(chat / 非 chat)+ thinking 开关 → 模板 token 增量。
@@ -542,11 +543,8 @@
     } else if (epVal !== null && epVal > 0) {
       serving.ep = Math.trunc(epVal);
     }
-    const asyncSel = el("f-async_scheduling").value;
     // prefix caching 固定开启(表单不再提供开关)
     const enablePrefix = true;
-    if (asyncSel === "1") serving.async_scheduling = true;
-    else if (asyncSel === "2") serving.async_scheduling = false;
 
     // 量化格式/专家量化:外部显式覆盖 > 所选权重仓库(config.json 优先,仓库名兜底) > 模型条目默认
     const qi = state.quantInfo || null;
@@ -566,8 +564,10 @@
     const world = Math.trunc(serving.dp || 1) * Math.trunc(serving.tp || 1);
     // 激活 / 非 torch 用单一结构公式;这里也把图捕获数量和 CANN 传入 engineDefaults
     const inner = modelInnerConfig(m);
-    const nExpForm = inner.n_routed_experts || inner.num_experts || inner.num_local_experts || 0;
-    const topkForm = inner.num_experts_per_tok || inner.moe_topk || 0;
+    const nExpForm = inner.n_routed_experts || inner.num_experts || inner.num_local_experts
+      || inner.moe_num_experts || 0;
+    const topkForm = inner.num_experts_per_tok || inner.moe_topk
+      || inner.num_experts_per_token || inner.moe_top_k || 0;
     const isMoeForm = KVC.util.isMoeConfig(inner);
     const graphCountForm = numFromForm("aclgraph_count");
     const cannGbForm = numFromForm("cann_gb");
@@ -629,9 +629,10 @@
       // peak activation / non-torch 结构估算的模型三维(显存构成用同一组入参)
       mem_model_dims: inner ? {
         hidden: Math.trunc(inner.hidden_size || 0),
-        topk: Math.trunc(inner.num_experts_per_tok || inner.moe_topk || 0),
+        topk: Math.trunc(inner.num_experts_per_tok || inner.moe_topk
+          || inner.num_experts_per_token || inner.moe_top_k || 0),
         nExp: Math.trunc(inner.n_routed_experts || inner.num_experts
-          || inner.num_local_experts || 0),
+          || inner.num_local_experts || inner.moe_num_experts || 0),
         maxBS: Math.trunc(serving.max_num_seqs || 0),
       } : null,
     };
@@ -686,8 +687,8 @@
     }
     const cfg = modelInnerConfig(state.currentModel || {});
     const c = kv.combinations[0] || {};
-    const experts = Number(cfg.n_routed_experts || cfg.num_experts || cfg.num_local_experts || 0);
-    const topk = Number(cfg.num_experts_per_tok || cfg.moe_topk || 0);
+    const experts = Number(cfg.n_routed_experts || cfg.num_experts || cfg.num_local_experts || cfg.moe_num_experts || 0);
+    const topk = Number(cfg.num_experts_per_tok || cfg.moe_topk || cfg.num_experts_per_token || cfg.moe_top_k || 0);
     const isMoe = KVC.util.isMoeConfig(cfg);
     const epForm = Number(numFromForm("ep"));
     const epNo = epForm === 0;                       // EP=0:不开专家并行
@@ -1079,9 +1080,9 @@
    *  按 Profiling 摘要 + 服务化日志参数 + 显式参数填充表单并重算。返回模型是否命中内置库。
    *  并行字段原样回填、不做派生/纠错;不自洽值交引擎校验报错。
    *  支持:modelId/model、dp+tp(卡数=dp×tp)、num_npus、ep、quantization、device_type、
-   *  input_len、output_len、max_model_len、max_num_seqs、max_num_batched_tokens、
-   *  gpu_memory_utilization、num_speculative_tokens、block_size、
-   *  async_scheduling(布尔→三态);prefix caching 固定开启,不回填。
+   *  input_len、output_len、max_model_len、max_num_batched_tokens、
+   *  gpu_memory_utilization、num_speculative_tokens、block_size;
+   *  max_num_seqs、async_scheduling、prefix caching 已移除表单输入,不回填。
    *  预填来源记在 state.prefillSource(仅提示用)；Profiling 并行摘要存 state.profiling。 */
   function applyData(data) {
     if (!data || typeof data !== "object") return false;
@@ -1145,13 +1146,11 @@
     if (data.output_len !== undefined && data.output_len !== null && Number(data.output_len) >= 0) {
       el("f-output_len").value = String(Math.trunc(Number(data.output_len)));
     }
-    for (const k of ["max_model_len", "max_num_seqs", "max_num_batched_tokens"]) {
+    for (const k of ["max_model_len", "max_num_batched_tokens"]) {
       if (Number(data[k]) > 0) el("f-" + k).value = String(Math.trunc(Number(data[k])));
     }
-    // 服务化日志扩展参数:block_size + 异步调度三态(true=强制开,false=强制关);前缀缓存固定开启,不再回填
+    // 服务化日志扩展参数:block_size;max_num_seqs、async_scheduling、前缀缓存已移除表单输入,不再回填
     if (Number(data.block_size) > 0) el("f-block_size").value = String(Math.trunc(Number(data.block_size)));
-    if (data.async_scheduling === true) el("f-async_scheduling").value = "1";
-    else if (data.async_scheduling === false) el("f-async_scheduling").value = "2";
     if (Number(data.gpu_memory_utilization) > 0) {
       el("f-gpu_memory_utilization").value = String(Number(data.gpu_memory_utilization));
     }

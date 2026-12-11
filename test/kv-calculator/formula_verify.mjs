@@ -276,5 +276,62 @@ console.log("7. checkpoint.js MLA 分片 & useSequenceParallelMoe:");
   eq(spOn.rows[0].per_bytes, 8192, "useSequenceParallelMoe=true → shared_experts 复制 (全量)");
 }
 
+// 8. Phase 1 修复回归：V4.1 A2 非 packed、pool_solver 超长 chunk 峰值、D_adm k×bs+1 边界、PP 频率偏移、Dense/VL 激活
+console.log("8. V4.1 A2/A3 + pool_solver 边界 + PP 偏移 + Dense/VL 激活:");
+{
+  // 8.1 DeepSeek-V4.1-Flash 在 A2 + auto 与 950DT + bf16 均走非 packed BF16 (540,928 B), 仅 950DT + auto 走 packed (462,848 B)
+  const v41 = KVC.catalog.visibleFamilies().flatMap((f) => f.models).find((m) => m.name === "DeepSeek-V4.1-Flash");
+  const evalV41 = (dev, kvDt) => KVC.evaluate.evaluateFromConfig({
+    model: v41.name, quantization: "w8a8", device_type: dev, num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none", kv_cache_dtype: kvDt,
+    serving: { tp: 8, ep: 8, max_model_len: 131072, block_size: 128, num_speculative_tokens: 0 },
+    model_config: v41.model_config, checkpoint_weight_gb_per_npu: 25,
+  }, {}).combinations[0];
+  const rA2Auto = evalV41("A2", "auto");
+  const rA5Auto = evalV41("950DT", "auto");
+  const rA5Bf16 = evalV41("950DT", "bf16");
+  eq(rA2Auto.bytes_per_block, 540928, "V4.1 A2 w8a8 auto → 非 packed BF16 页 540,928 B");
+  eq(rA2Auto.v41_layout.uses_a5_packed_cache, false, "V4.1 A2 uses_a5_packed_cache = false");
+  eq(rA5Auto.bytes_per_block, 462848, "V4.1 950DT w8a8 auto → A5 packed 页 462,848 B");
+  eq(rA5Auto.v41_layout.uses_a5_packed_cache, true, "V4.1 950DT auto uses_a5_packed_cache = true");
+  eq(rA5Bf16.bytes_per_block, 540928, "V4.1 950DT bf16 → 非 packed BF16 页 540,928 B");
+  eq(rA5Bf16.v41_layout.uses_a5_packed_cache, false, "V4.1 950DT bf16 uses_a5_packed_cache = false");
+
+  // 8.2 pool_solver 超长 prompt (500k) + 小 mnbts (192) → chunks=2605, 不再在 1024 截断
+  const groupsSwa = PS.buildV41Groups(128, 128, 10, true);
+  const longAdm = PS.evalAdmissionAndChunkPeak(groupsSwa, 500000, 0, {
+    inFlightCap: 384, maxModelLen: 1048576, mnbts: 192, draftSlots: 0, spec: 0, asyncOn: true,
+  });
+  const longRes = PS.evalPrefillResidentBlocks(groupsSwa, 500000, 0);
+  eq(longAdm.chunks, 2605, "pool_solver 500k/192 chunks = 2,605 (不被 maxIters=1024 截断)");
+  ok(longAdm.multi_chunk_peak >= longRes.total,
+    `multi_chunk_peak(${longAdm.multi_chunk_peak}) >= resident(${longRes.total})`);
+
+  // 8.3 evalDecodeRemoteAdmBlocks 有状态模型 L_in = k*bs + 1 边界用 extLen = L_in - 1
+  const linG = PS.buildLinearOrSwaGroups(128, 1, 0, 0, 5);
+  const remEdge = PS.evalDecodeRemoteAdmBlocks(linG, 1281, 1280, 0);
+  eq(remEdge.full_blocks, 10, "needTruncate 时 L_in=1281 (ext=1280) 远端 full 准入为 10 块（非 11 块）");
+  eq(remEdge.total, 15, "remote_adm total = 10 + 5 = 15");
+
+  // 8.4 PP=2 下 index_topk_freq=4, offset=3 对 78 层两级之和精确等于 21
+  const profGlm = {
+    num_hidden_layers: 78, index_topk_freq: 4, index_skip_topk_offset: 3,
+    kv_lora_rank: 512, qk_rope_head_dim: 64, index_head_dim: 128,
+  };
+  const part2 = KVC.pp.resolvePartition(null, 78, 2);
+  const views2 = KVC.pp.stageViews(profGlm, part2);
+  const c0 = KVC.common.countDsaIndexerLayers(views2[0], views2[0].num_hidden_layers).full;
+  const c1 = KVC.common.countDsaIndexerLayers(views2[1], views2[1].num_hidden_layers).full;
+  eq(c0 + c1, 21, `PP=2 全局步长切片 full indexer 之和 (${c0}+${c1}) === 21`);
+
+  // 8.5 Dense FFN & VL 视觉激活建模，mnbts=0 仍归 0
+  const mDense = KVC.memModel.activationParts({ hidden: 5120, intermediateSize: 25600, tp: 4, mnbts: 8192, isMoe: false });
+  ok(mDense.ffnBytes === 2 * 2 * (25600 / 4) * 8192, "Dense FFN 中间激活字节精确等于 2×2×(inter/TP)×mnbts");
+  const mVl = KVC.memModel.activationParts({ hidden: 5120, intermediateSize: 25600, tp: 4, mnbts: 8192, isMoe: false, visionHidden: 1152, visionInter: 4304, visionHeads: 16, visionTokens: 1024 });
+  ok(mVl.visionBytes > 0 && mVl.total > mDense.total, "VL 视觉激活使 peak_activation 高于纯文本 Dense");
+  const mZero = KVC.memModel.activationParts({ hidden: 5120, intermediateSize: 25600, tp: 4, mnbts: 0, isMoe: false, visionHidden: 1152 });
+  eq(mZero.total, 0, "mnbts=0 时含 Dense/VL 参数的激活仍严格归 0");
+}
+
 console.log(`\nformula_verify: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

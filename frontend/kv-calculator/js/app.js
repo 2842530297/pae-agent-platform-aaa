@@ -571,6 +571,9 @@
     const isMoeForm = KVC.util.isMoeConfig(inner);
     const graphCountForm = numFromForm("aclgraph_count");
     const cannGbForm = numFromForm("cann_gb");
+    const activeRawCfg = C ? C.activeModelConfig(m, state) : ((m && m.model_config) || null);
+    const extraActDims = (KVC.memModel && KVC.memModel.extractActivationDims)
+      ? KVC.memModel.extractActivationDims(activeRawCfg || inner, null) : {};
     const memC = KVC.memModel ? KVC.memModel.compute({
       hidden: inner.hidden_size,
       topk: topkForm,
@@ -584,6 +587,11 @@
       maxBS: serving.max_num_seqs || 64,
       graphCount: graphCountForm,
       cannGB: cannGbForm,
+      intermediateSize: extraActDims.intermediateSize || 0,
+      visionHidden: extraActDims.visionHidden || 0,
+      visionInter: extraActDims.visionInter || 0,
+      visionHeads: extraActDims.visionHeads || 0,
+      visionTokens: extraActDims.visionTokens || 0,
     }) : null;
     state.memComponents = memC;
     const engineDefaults = Object.assign({}, (m && m.defaults && m.defaults.engine_defaults) || {});
@@ -634,6 +642,12 @@
         nExp: Math.trunc(inner.n_routed_experts || inner.num_experts
           || inner.num_local_experts || inner.moe_num_experts || 0),
         maxBS: Math.trunc(serving.max_num_seqs || 0),
+        intermediateSize: extraActDims.intermediateSize || 0,
+        isVL: Boolean(extraActDims.isVL),
+        visionHidden: extraActDims.visionHidden || 0,
+        visionInter: extraActDims.visionInter || 0,
+        visionHeads: extraActDims.visionHeads || 0,
+        visionTokens: extraActDims.visionTokens || 0,
       } : null,
     };
   }

@@ -51,7 +51,10 @@
   ]);
 
   function supports(name) {
-    return Boolean(name) && SUPPORTED.has(String(name));
+    if (name && typeof name === "object") {
+      return Boolean(compute(name, { tokens: 1, sequences: 1 }));
+    }
+    return Boolean(name && String(name).trim());
   }
 
   const num = KVC.util.numOrNull;
@@ -134,9 +137,11 @@
     const layers = Math.trunc(num(cfg.num_hidden_layers) || 0);
     if (!layers) return null;
     const hd = headDimOf(cfg);
-    const kvh = Math.trunc(num(cfg.num_key_value_heads)
+    const kvh = Math.trunc((KVC.common && KVC.common.resolveKvHeads ? KVC.common.resolveKvHeads(cfg) : 0)
+      || num(cfg.num_key_value_heads)
       || num(cfg.num_attention_groups) || 1);
     const localKvHeads = Math.max(1, Math.ceil(kvh / tp));
+    const devFam = String(o.deviceFamily || "").toUpperCase();
 
     // ---- 1. DeepSeek-V4 / V4.1:compress_ratios + sliding_window + indexer ----
     // MLA 与 Indexer KV Cache 在 TP 间复制(vllm-ascend 不按 TP 切分)
@@ -165,7 +170,7 @@
       //   packed (A5/fp8): SWA=544 B/tok, MLA=320 B/state, index=68 B/state, folded(candidate)=68 B/tok
       //   bf16 (非 packed): SWA=1024 B/tok, MLA=1024 B/state, index=130 B/state, folded=0
       if (isV41Cfg) {
-        const packed = kvB <= 1;
+        const packed = kvB <= 1 && (!devFam || devFam === "A5");
         const swaPerTok = packed ? (hd + Math.floor(hd / 32) * 2) : (hd * 2);
         const mlaPerState = packed ? (Math.floor(hd / 2) + Math.floor(hd / 16) * 2) : (hd * 2);
         const idxPerState = packed ? (Math.floor(ihd / 2) + Math.floor(ihd / 32)) : (ihd * 1 + 2);
@@ -274,11 +279,49 @@
         "Step-5:full_attention 层保留完整 K/V,每 8 token 存一份 FP8 index summary;sliding 层按窗口截断。");
     }
 
-    // ---- 3. Qwen3.5/3.6 等 linear + full hybrid:只有 full 层计 per-token KV ----
-    const hasLinear = hasLayerType(cfg, "linear_attention") || hasLayerType(cfg, "linear");
+    // ---- 3. Linear/Mamba/KDA + Full Hybrid（Qwen3.5/3.6/3.8 / Kimi-K3 / Ling / Ring）: 只有 full 层计 per-token KV ----
+    const arch = (KVC.common && KVC.common.classifyArchitecture)
+      ? KVC.common.classifyArchitecture(cfg) : null;
+    const hasLinear = arch
+      ? (arch.kv_family === "linear_hybrid")
+      : (hasLayerType(cfg, "linear_attention") || hasLayerType(cfg, "linear"));
     if (hasLinear) {
-      const full = countLayerType(cfg, "full_attention", cfg.full_attention_layers);
+      let full = 0;
+      if (KVC.profile && KVC.profile.layerSplit) {
+        full = Math.trunc(KVC.profile.layerSplit(cfg, layers)[0] || 0);
+      } else {
+        full = countLayerType(cfg, "full_attention", cfg.full_attention_layers);
+        const lac = cfg.linear_attn_config;
+        if (!full && lac && typeof lac === "object" && Array.isArray(lac.kda_layers) && lac.kda_layers.length) {
+          full = Array.isArray(lac.full_attn_layers)
+            ? lac.full_attn_layers.length : Math.max(0, layers - lac.kda_layers.length);
+        }
+        const mtLin = String(cfg.model_type || "").toLowerCase();
+        if (!full && mtLin === "bailing_hybrid") {
+          const gs = Math.max(2, Math.trunc(num(cfg.layer_group_size) || 5));
+          full = layers - Math.floor(layers / gs) * (gs - 1);
+        }
+        if (!full) {
+          const iv = Math.trunc(num(cfg.full_attention_interval)
+            || ((mtLin === "qwen3_next" || mtLin.startsWith("qwen3_5")) ? 4 : 0));
+          if (iv > 0) full = Math.ceil(layers / iv);
+        }
+      }
       if (!full) return null;
+      const kvRankLin = num(cfg.kv_lora_rank);
+      const ropeDimLin = num(cfg.qk_rope_head_dim);
+      if (kvRankLin && ropeDimLin) {
+        const mainPerTok = kvRankLin + ropeDimLin;
+        const kvBytes = sequences * tokens * full * mainPerTok * kvB;
+        const rows = [
+          bytesRow("① KV Cache",
+            `sequences(${sequences}) × tokens(${fmtN(tokens)}) × full_attention_layers(${full}) × (kv_lora_rank(${kvRankLin}) + qk_rope_head_dim(${ropeDimLin})) × kv_cache_bytes_per_element(${kvB} B)`,
+            kvBytes),
+        ];
+        return build("linear_mla_hybrid", kvBytes, 0, rows,
+          "linear(KDA/Mamba)层是固定大小的 per-request state，不随 token 线性增长；full 层为 MLA（TP 间复制）。");
+      }
+      if (!hd) return null;
       const kvBytes = sequences * tokens * full * 2 * localKvHeads * hd * kvB;
       const rows = [
         bytesRow("① KV Cache",

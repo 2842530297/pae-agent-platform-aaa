@@ -108,6 +108,7 @@
   }
 
   function _resolveKvHeads(inner) {
+    if (KVC.common && KVC.common.resolveKvHeads) return KVC.common.resolveKvHeads(inner);
     const explicit = dget(inner, "num_key_value_heads", null)
       || dget(inner, "num_attention_groups", null)
       || dget(inner, "num_attention_groups_full_attention", null);
@@ -742,6 +743,7 @@
     estimateParamsFromHfConfig, unwrapModelConfig, NON_KV_LAYER_TYPES, layerSplit,
     countKvLayers, computeHybridLayout, countAttentionSubtypes, attnParamsSplit, attnParams, ffnParams,
     linearAttnParams, w4a8PerChannelScaleGb, w4a8ScaleOffsetGb, visionParams,
+    resolveKvHeads: _resolveKvHeads,
     refineWeightGb, buildModelProfile,
   };
 })(globalThis);

@@ -113,6 +113,8 @@
     },
     "Step-3.5-Flash": { moe_num_experts: 288, moe_top_k: 8 },
     "Step-3.7-Flash": { moe_num_experts: 288, moe_top_k: 8 },
+    "Step-5-Preview": { moe_num_experts: 384 },
+    "GLM-5.3": { index_topk_freq: 4, index_skip_topk_offset: 3 },
     "Kimi-K3": { num_experts_per_token: 16 },
     "Qwen3.8-27B": { mamba_ssm_dtype: "float32" },
   };

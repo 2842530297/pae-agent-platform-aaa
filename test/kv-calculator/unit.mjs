@@ -129,13 +129,56 @@ console.log("kvIndex:");
 load("js/engine/kv_index.js");
 const KI = KVC.kvIndex;
 ok(KI, "kvIndex 模块已加载");
-// 支持集合:与 visualizer 对齐 + GLM-5.3 / Hy4-preview / DSV4.1
+// 支持集合:覆盖全部模型（不再限制 33 模型白名单）
 for (const n of ["GLM-5", "GLM-5.1", "GLM-5.2", "GLM-5.3", "Hy4-preview", "DeepSeek-V3.2",
   "Kimi-K2.5", "MiniMax-M3", "Qwen3-32B", "Qwen3.5-27B", "Step-5-Preview",
-  "DeepSeek-V4.1-Flash-1017"]) ok(KI.supports(n), `${n} 应支持 KV + Index`);
-for (const n of ["Ling-2.5-1T", "Ring-2.5-1T", "GLM-4.7",
+  "DeepSeek-V4.1-Flash-1017", "Ling-2.5-1T", "Ring-2.5-1T", "GLM-4.7",
   "Kimi-K3", "DeepSeek-Math-V2", "Qwen3.8-2B", "Step-3.5-Flash"]) {
-  ok(!KI.supports(n), `${n} 不应计算/展示 KV + Index`);
+  ok(KI.supports(n), `${n} 应支持 KV + Index`);
+}
+
+// 正交架构分类（5 大 KV 族 + 显存/分片特征）
+{
+  const cV41 = C.classifyArchitecture({ model_type: "deepseek_v41", kv_source_layer_ids: [2, 8], n_routed_experts: 384, vision_config: {} });
+  eq(cV41.kv_family, "v41_cross_layer", "classifyArchitecture V4.1");
+  eq(cV41.mem_traits.modality, "vl", "classifyArchitecture V4.1 VL");
+  const cV4 = C.classifyArchitecture({ compress_ratios: [0, 4], n_routed_experts: 256 });
+  eq(cV4.kv_family, "v4_compressed", "classifyArchitecture V4");
+  const cSwa = C.classifyArchitecture({ model_type: "step5", sliding_window: 512, layer_types: ["full_attention", "sliding_attention"], moe_num_experts: 384 });
+  eq(cSwa.kv_family, "swa_hybrid", "classifyArchitecture SWA hybrid");
+  eq(cSwa.kv_traits.indexer, "step5_summary", "classifyArchitecture Step5 summary");
+  const cLin = C.classifyArchitecture({ model_type: "bailing_hybrid", kv_lora_rank: 512, qk_rope_head_dim: 64, num_experts: 256 });
+  eq(cLin.kv_family, "linear_hybrid", "classifyArchitecture LinearHybrid MLA");
+  eq(cLin.kv_traits.attn_type, "mla", "classifyArchitecture LinearHybrid attn_type=mla");
+  const cFull = C.classifyArchitecture({ model_type: "qwen3", hidden_size: 5120, num_attention_heads: 64, num_key_value_heads: 8 });
+  eq(cFull.kv_family, "single_group_full", "classifyArchitecture Standard GQA");
+  eq(cFull.mem_traits.ffn_type, "dense", "classifyArchitecture Dense FFN");
+  eq(cFull.mem_traits.modality, "text", "classifyArchitecture Text");
+}
+
+// Kimi-K3 / Ling-2.5 (LinearHybrid-MLA) & Step-3.5-Flash (SWA) & V4.1 A2 非 packed
+{
+  const k3kvi = KI.compute({
+    model_type: "kimi_linear", num_hidden_layers: 93, kv_lora_rank: 512, qk_rope_head_dim: 64,
+    linear_attn_config: { kda_layers: Array.from({ length: 70 }, (_, i) => i), full_attn_layers: Array.from({ length: 23 }, (_, i) => 70 + i) },
+  }, { tokens: 1024, sequences: 2, tp: 8, kvBytesPerElem: 2 });
+  eq(k3kvi.family, "linear_mla_hybrid", "Kimi-K3 kvIndex 走 linear_mla_hybrid");
+  eq(k3kvi.kvBytes, 2 * 1024 * 23 * 576 * 2, "Kimi-K3 仅计 23 个 full MLA 层");
+
+  const s35kvi = KI.compute({
+    model_type: "step3p5", num_hidden_layers: 45, head_dim: 128, sliding_window: 512,
+    layer_types: Array.from({ length: 45 }, (_, i) => (i % 4 === 0 ? "full_attention" : "sliding_attention")),
+  }, { tokens: 1024, sequences: 1, tp: 4, kvBytesPerElem: 2 });
+  eq(s35kvi.family, "mixed_full_sliding_gqa", "Step-3.5-Flash kvIndex 走 mixed_full_sliding_gqa");
+  // kvh=8, TP=4 -> local_kv_heads=2; full=12, sw=33
+  eq(s35kvi.kvBytes, 1 * 2 * 2 * 128 * 2 * (12 * 1024 + 33 * 512), "Step-3.5-Flash resolveKvHeads=8");
+
+  const v41A2 = KI.compute({
+    model_type: "deepseek_v41", num_hidden_layers: 4, head_dim: 512, sliding_window: 128,
+    compress_ratios: [0, 2, 0, 1], kv_source_layer_ids: [1, 3], index_head_dim: 128, candidate_source_layer_id: 3,
+  }, { tokens: 1024, sequences: 2, tp: 8, kvBytesPerElem: 1, deviceFamily: "A2" });
+  eq(v41A2.kvBytes, 2 * (4 * 128 * 1024 + (512 + 1024) * 1024), "V4.1 A2 deviceFamily 强制走非 packed BF16 (1024B)");
+  eq(v41A2.indexBytes, 2 * (512 + 1024) * 130, "V4.1 A2 非 packed Index 130B/state（无 folded）");
 }
 const T = 131072, S = 8;
 // DSA/MLA:GLM-5.2 结构(78 层,21 个 full indexer)

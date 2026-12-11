@@ -91,7 +91,25 @@
         view.num_linear_attn_layers = 0;
       }
       if (Array.isArray(compress)) view.compress_ratios = compress.slice(start, end);
-      if (Array.isArray(indexer)) view.indexer_types = indexer.slice(start, end);
+      const topkPat = dget(profile, "index_topk_pattern", null);
+      const topkFreq = Math.trunc(dget(profile, "index_topk_freq", null) || 0);
+      const topkOffsetRaw = dget(profile, "index_skip_topk_offset", null);
+      const topkOffset = (topkOffsetRaw !== null && topkOffsetRaw !== undefined)
+        ? Math.trunc(topkOffsetRaw) : 2;
+      if (Array.isArray(indexer)) {
+        view.indexer_types = indexer.slice(start, end);
+      } else if (partition.length > 1) {
+        if ((typeof topkPat === "string" || Array.isArray(topkPat)) && topkPat.length >= end) {
+          view.index_topk_pattern = topkPat.slice(start, end);
+        } else if (topkFreq > 1) {
+          // 非首级 stage 不能直接套局部层号 0..count-1，须按全局层号展开后下发 indexer_types
+          const slIdx = [];
+          for (let g = start; g < end; g++) {
+            slIdx.push(((Math.max(g - topkOffset + 1, 0) % topkFreq) === 0) ? "full" : "shared");
+          }
+          view.indexer_types = slIdx;
+        }
+      }
       if (!last) view.mtp_num_layers = 0;
       // draft 层(compress_ratios 尾部条目)只挂在末级
       view._pp_draft_layers = last ? draftLayers : 0;

@@ -195,6 +195,122 @@
     return { bpt: 131072.0, source: "fallback_default_128KiB" };
   }
 
+  /** 解析每层 K/V 头数（兼容 GQA、Step-3.5 num_key_value_heads 缺省、Step-5 num_attention_groups）。 */
+  function resolveKvHeads(inner) {
+    if (!inner || typeof inner !== "object") return 0;
+    const explicit = dget(inner, "num_key_value_heads", null)
+      || dget(inner, "num_attention_groups", null)
+      || dget(inner, "num_attention_groups_full_attention", null);
+    if (explicit) return Math.trunc(explicit);
+    const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
+    if (mt === "step3p5") return 8;
+    if (mt === "step5") return 4;
+    return Math.trunc(dget(inner, "num_attention_heads", null) || 0);
+  }
+
+  /** 判断是否为多模态（VL）配置（兼容原始 config / inner / profile）。 */
+  function isVlConfig(rawCfg) {
+    if (!rawCfg || typeof rawCfg !== "object") return false;
+    const inner = KVC.util.innerConfig(rawCfg);
+    if (dget(rawCfg, "vision_config", null) || dget(inner, "vision_config", null)) return true;
+    if (dget(rawCfg, "image_token_id", null) !== null && dget(rawCfg, "image_token_id", null) !== undefined) return true;
+    if (dget(inner, "image_token_id", null) !== null && dget(inner, "image_token_id", null) !== undefined) return true;
+    const wb = dget(inner, "weight_breakdown", null);
+    if (wb && Number(wb.vision_params_b) > 0) return true;
+    const mt = String(dget(inner, "model_type", null) || "").toLowerCase();
+    if (/_vl\b|kimi_k25/i.test(mt)) return true;
+    const archs = dget(rawCfg, "architectures", null) || dget(inner, "architectures", null);
+    if (Array.isArray(archs) && archs.some((a) => /VL|ConditionalGeneration/i.test(String(a)))) return true;
+    return false;
+  }
+
+  const _LINEAR_LT = new Set(["linear_attention", "linear", "mamba", "recurrent", "rwkv"]);
+
+  /** 正交架构分类（单一事实源）：
+   *    1) kv_family  — 5 大 KV 块池与并发调度族：
+   *         v41_cross_layer   DeepSeek-V4.1 跨层共享压缩 + 环形状态 + SWA
+   *         v4_compressed     DeepSeek-V4 compress_ratios 多压缩率分层
+   *         swa_hybrid        SWA + Full Attention 混合组（Step-3.5 / Step-3.7 / Step-5）
+   *         linear_hybrid     Linear / Mamba / KDA + Full Attention 混合（Qwen3.5/3.6/3.8 / Kimi-K3 / Ling / Ring）
+   *         single_group_full 单组全量（Standard GQA / Pure MLA / DSA-MLA / MSA-GQA）
+   *    2) kv_traits  — 注意力机制（mla / gqa）与可插拔 Indexer 特征
+   *    3) mem_traits — 正交显存与分片特征（moe/dense、vl/text、attn_sharding） */
+  function classifyArchitecture(profileOrConfig) {
+    const raw = (profileOrConfig && typeof profileOrConfig === "object") ? profileOrConfig : {};
+    const cfg = KVC.util.innerConfig(raw);
+    const mt = String(dget(cfg, "model_type", null) || "").toLowerCase();
+    const ratios = dget(cfg, "compress_ratios", null);
+    const kvSources = dget(cfg, "kv_source_layer_ids", null);
+    const lt = dget(cfg, "layer_types", null);
+    const swWin = Math.trunc(num(dget(cfg, "sliding_window", null)) || 0);
+    const hasSwLt = Array.isArray(lt) && lt.some((t) => String(t).toLowerCase() === "sliding_attention");
+    const hasFullLt = Array.isArray(lt) && lt.some((t) => String(t).toLowerCase() === "full_attention");
+    const hasSwCounts = (num(dget(cfg, "sliding_attention_layers", null)) || 0) > 0
+      && (num(dget(cfg, "full_attention_layers", null)) || 0) > 0;
+    const isSwaHybrid = swWin > 0 && (hasSwCounts || (hasSwLt && hasFullLt)
+      || mt === "step3p5" || mt === "step3p7" || mt === "step5");
+
+    const hasLinFlag = Boolean(dget(cfg, "has_linear_attention", null)
+      || (num(dget(cfg, "num_linear_attn_layers", null)) || 0) > 0);
+    const hasLinLt = Array.isArray(lt) && lt.some((t) => _LINEAR_LT.has(String(t).toLowerCase()));
+    const lac = dget(cfg, "linear_attn_config", null);
+    const hasLac = Boolean(lac && typeof lac === "object"
+      && Array.isArray(lac.kda_layers) && lac.kda_layers.length > 0);
+    const isLinMt = mt === "bailing_hybrid" || mt === "kimi_linear" || mt === "qwen3_next"
+      || mt.startsWith("qwen3_5") || mt.startsWith("qwen3_6") || mt.startsWith("qwen3_8");
+    const isLinearHybrid = hasLinFlag || hasLinLt || hasLac || isLinMt;
+
+    let kvFamily = "single_group_full";
+    if (mt === "deepseek_v41" || (Array.isArray(kvSources) && kvSources.length > 0)) {
+      kvFamily = "v41_cross_layer";
+    } else if (Array.isArray(ratios) && ratios.length > 0) {
+      kvFamily = "v4_compressed";
+    } else if (isSwaHybrid) {
+      kvFamily = "swa_hybrid";
+    } else if (isLinearHybrid) {
+      kvFamily = "linear_hybrid";
+    }
+
+    const isMla = Boolean(
+      (num(dget(cfg, "kv_lora_rank", null)) && num(dget(cfg, "qk_rope_head_dim", null)))
+      || dget(cfg, "attention_type", null) === "mla"
+      || (Array.isArray(ratios) && ratios.length > 0)
+    );
+    const sac = dget(cfg, "sparse_attention_config", null);
+    const sparseCfg = dget(cfg, "sparse_config", null);
+    const hasMsa = Boolean((num(dget(cfg, "msa_sparse_layers", null)) || 0) > 0
+      || (sac && typeof sac === "object" && sac.use_sparse_attention));
+    const hasStep5Summary = Boolean((num(dget(cfg, "step5_summary_proxy_dim", null)) || 0) > 0
+      || (sparseCfg && typeof sparseCfg === "object" && sparseCfg.enabled && num(sparseCfg.proxy_dim))
+      || mt === "step5");
+
+    let indexer = "none";
+    if (kvFamily === "v41_cross_layer") indexer = "v41_shared";
+    else if (kvFamily === "v4_compressed") indexer = "v4_ratio";
+    else if (isMla && isDsaMlaProfile(cfg)) indexer = "dsa_mla";
+    else if (hasMsa) indexer = "msa_gqa";
+    else if (hasStep5Summary) indexer = "step5_summary";
+
+    let attnSharding = isMla ? "mla" : "gqa";
+    if (kvFamily === "v41_cross_layer" || kvFamily === "v4_compressed") attnSharding = "v4_mla";
+    else if (indexer === "dsa_mla") attnSharding = "dsa_mla";
+    else if (indexer === "msa_gqa") attnSharding = "msa_gqa";
+
+    return {
+      kv_family: kvFamily,
+      kv_traits: {
+        attn_type: isMla ? "mla" : "gqa",
+        indexer: indexer,
+      },
+      mem_traits: {
+        ffn_type: KVC.util.isMoeConfig(cfg) ? "moe" : "dense",
+        modality: isVlConfig(raw) ? "vl" : "text",
+        attn_sharding: attnSharding,
+      },
+    };
+  }
+
   KVC.common = { GIB, DEVICE_HBM_GB, loadMemoryDefaults, normalizeModelKey, kvBytesPerToken,
-    kvDtypeBytes, isDsaMlaProfile, countDsaIndexerLayers, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
+    kvDtypeBytes, isDsaMlaProfile, countDsaIndexerLayers, resolveKvHeads, isVlConfig,
+    classifyArchitecture, CHAT_TEMPLATE_TOKENS, chatTemplateTokens };
 })(globalThis);

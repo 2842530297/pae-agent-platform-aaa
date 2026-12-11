@@ -8,7 +8,7 @@
  *
  * 产出的行与引擎 weight_rows 同构:{ module, formula, full_bytes, shard, per_bytes },
  * 全模型 B 是 checkpoint 真实字节,每卡 B 按模块规则切分(专家 ÷EP、注意力/稠密/共享 ÷TP、
- * 稠密模型 embedding/lm_head ÷TP、MoE 复制、norm/router 复制)。 */
+ * embedding/lm_head ÷TP（VocabParallelEmbedding）,norm/router 复制)。 */
 ;(function (global) {
   "use strict";
   const KVC = (global.KVC = global.KVC || {});
@@ -392,6 +392,29 @@
       q_a_proj: "replicated",
       kv_a_proj_with_mqa: "replicated",
     },
+    minimax_m3_vl: {
+      indexer_proj: "tp",
+    },
+  };
+
+  // 正交注意力特征回退表（未在 ATTENTION_SUBMODULE 显式登记 model_type 且传入 c.attnSharding 时生效）
+  const ATTN_SHARDING_TRAITS = {
+    mla: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+      wq_a: "replicated",
+      wkv: "replicated",
+    },
+    dsa_mla: {
+      q_a_proj: "replicated",
+      kv_a_proj_with_mqa: "replicated",
+      wq_a: "replicated",
+      wkv: "replicated",
+      "indexer.wq_b": "replicated",
+      "indexer.weights_proj": "replicated",
+      "indexer.wk": "replicated",
+      "indexer.k_norm": "replicated",
+    },
   };
 
   /** 张量名 → attention 子模块键；支持 HF `.self_attn.` 与量化仓库 `.attn.`。 */
@@ -422,7 +445,9 @@
       case "attention": {
         const mt = String(c.modelType || "").toLowerCase();
         const table = Object.prototype.hasOwnProperty.call(ATTENTION_SUBMODULE, mt)
-          ? ATTENTION_SUBMODULE[mt] : null;
+          ? ATTENTION_SUBMODULE[mt]
+          : (c.attnSharding && Object.prototype.hasOwnProperty.call(ATTN_SHARDING_TRAITS, c.attnSharding)
+            ? ATTN_SHARDING_TRAITS[c.attnSharding] : null);
         const sub = attentionSubmodule(tName);
         const cls = (table && sub && Object.prototype.hasOwnProperty.call(table, sub))
           ? table[sub] : "tp";
@@ -508,6 +533,7 @@
     const modelType = String(opts.modelType || "");
     const dsaCp = Boolean(opts.dsaCp);
     const useSequenceParallelMoe = Boolean(opts.useSequenceParallelMoe);
+    const attnSharding = opts.attnSharding ? String(opts.attnSharding) : "";
     const groups = new Map();
     let totalFull = 0;
     for (const t of tensors) {
@@ -520,6 +546,7 @@
         {
           tensorName: t.name, modelType: modelType, dsaCp: dsaCp,
           useSequenceParallelMoe: useSequenceParallelMoe,
+          attnSharding: attnSharding,
         });
       const divisor = divisorForKind(shardKind, tp, ep);
       const display = shortName(t.name.replace(/\.\d+(?=\.|$)/g, ".*")).replace(PARAM_SUFFIX, "");

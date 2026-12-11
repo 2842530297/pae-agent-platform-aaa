@@ -96,6 +96,16 @@ for (const m of allModels) {
     const c = res.combinations[0];
     const tag = `${m.name}[${asyncOn ? "async" : "sync"}]`;
     ok(Number.isFinite(res.kv_bytes_per_token) && res.kv_bytes_per_token > 0, `${tag} kv_bytes_per_token > 0`);
+    ok(Boolean(c.runtime_meta && c.runtime_meta.classification
+      && ["v41_cross_layer", "v4_compressed", "swa_hybrid", "linear_hybrid", "single_group_full"].includes(c.runtime_meta.classification.kv_family)),
+      `${tag} runtime_meta.classification.kv_family 有效`);
+    if (!asyncOn) {
+      ok(KVC.kvIndex.supports(m.name), `${m.name} kvIndex.supports === true`);
+      const kvi = KVC.kvIndex.compute(cfg, {
+        modelName: m.name, tp, kvBytesPerElem: 2, deviceFamily: KVC.device.normalizeDeviceFamily(dev),
+      });
+      ok(Boolean(kvi && kvi.total > 0), `${m.name} kvIndex.compute total > 0`);
+    }
     ok(Number.isFinite(c.num_blocks) && c.num_blocks > 0, `${tag} num_blocks > 0`);
     ok(Number.isFinite(c.bytes_per_block) && c.bytes_per_block > 0, `${tag} bytes_per_block > 0`);
     ok(Number.isFinite(c.single_max_tokens) && c.single_max_tokens > 0 && c.single_max_tokens <= mml,
@@ -255,6 +265,44 @@ console.log("== 关键模型专项门禁 ==");
   eq(pQ38.mamba_ssm_dtype, "float32", "Qwen3.8-27B mamba_ssm_dtype = float32");
   const [bsQ38] = KVC.layout.resolveHybridBlockSize(pQ38, 8, KVC.DATA.memoryDefaults, 0, "auto", {});
   eq(bsQ38, 512, "Qwen3.8-27B TP8 float32 block_size = 512");
+
+  // Step-5-Preview 补齐 moe_num_experts=384 -> HCCL MC2 > 0.1 GiB；GLM-5.3 补齐 index_topk_freq -> 21 full indexer
+  const s5 = byName.get("Step-5-Preview");
+  const evS5 = KVC.evaluate.evaluateFromConfig({
+    model: s5.name, quantization: "w8a8", device_type: "950DT", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none",
+    serving: { tp: 8, ep: 8, max_model_len: 131072, max_num_batched_tokens: 8192, num_speculative_tokens: 0 },
+    model_config: s5.model_config, checkpoint_weight_gb_per_npu: 80,
+  }, {}).combinations[0];
+  eq(evS5.mem_components.nExp, 384, "Step-5-Preview mem_components.nExp = 384");
+  ok(evS5.mem_components.hcclMC2 > 0.1, `Step-5-Preview hcclMC2(${evS5.mem_components.hcclMC2.toFixed(3)} GiB) > 0.1`);
+
+  const glm53 = byName.get("GLM-5.3");
+  const evGlm53 = KVC.evaluate.evaluateFromConfig({
+    model: glm53.name, quantization: "w8a8", device_type: "950DT", num_npus: 8,
+    input_len: 16384, output_len: 1024, chat_template: "none", kv_cache_memory_gb: 30,
+    serving: { tp: 8, ep: 8, max_model_len: 131072, num_speculative_tokens: 0 },
+    model_config: glm53.model_config, checkpoint_weight_gb_per_npu: 80,
+  }, {});
+  eq(evGlm53.glm_dsa_structural.indexer_counts.full, 21, "GLM-5.3 补齐 index_topk_freq=4/offset=3 -> 21 full indexer 层");
+
+  // Dense FFN (Qwen3-32B) & VL 视觉 (Qwen3.5-27B) peak_activation 增强项
+  const evQ32 = KVC.evaluate.evaluateFromConfig({
+    model: q32.name, quantization: "bf16", device_type: "950DT", num_npus: 4,
+    input_len: 4096, output_len: 1024, chat_template: "none",
+    serving: { tp: 4, max_model_len: 32768, max_num_batched_tokens: 8192, num_speculative_tokens: 0 },
+    model_config: q32.model_config, checkpoint_weight_gb_per_npu: 16,
+  }, {}).combinations[0];
+  ok(evQ32.mem_components.activationFfnBytes > 0, "Qwen3-32B (Dense) 包含 FFN 中间激活项");
+
+  const q35v = byName.get("Qwen3.5-27B");
+  const evQ35v = KVC.evaluate.evaluateFromConfig({
+    model: q35v.name, quantization: "w8a8", device_type: "950DT", num_npus: 4,
+    input_len: 4096, output_len: 1024, chat_template: "none",
+    serving: { tp: 4, max_model_len: 32768, max_num_batched_tokens: 8192, num_speculative_tokens: 0 },
+    model_config: q35v.model_config, checkpoint_weight_gb_per_npu: 16,
+  }, {}).combinations[0];
+  ok(evQ35v.mem_components.activationVisionBytes > 0, "Qwen3.5-27B (VL) 包含视觉编码器激活项");
 }
 
 console.log(`\ncatalog_audit: ${passed} passed, ${failed} failed`);

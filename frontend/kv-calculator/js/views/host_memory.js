@@ -311,12 +311,13 @@
 
       const pureFullAdm = !zero && bs > 0
         && dd.swa_blocks === 0 && dd.state_blocks === 0 && dd.overhead_blocks === 0
-        && dAdm === Math.ceil(inputLen / bs);
+        && dAdm === (extComp > 0 ? Math.ceil(extComp / bs) : 0);
       let admLines;
       let admSubnote = "";
       if (pureFullAdm) {
+        const lenSym = extComp !== inputLen ? "L_{\\text{ext}}" : "L_{\\text{in}}";
         admLines = [
-          `B_{D,\\text{adm}} = \\left\\lceil \\frac{L_{\\text{in}}}{b} \\right\\rceil = \\left\\lceil \\frac{${numTxt(inputLen)}}{${numTxt(bs)}} \\right\\rceil = ${numTxt(dAdm)}`,
+          `B_{D,\\text{adm}} = \\left\\lceil \\frac{${lenSym}}{b} \\right\\rceil = \\left\\lceil \\frac{${numTxt(extComp)}}{${numTxt(bs)}} \\right\\rceil = ${numTxt(dAdm)}`,
         ];
       } else {
         const summedAdm = sumPartsLines("B_{D,\\text{adm}}", [
@@ -464,7 +465,7 @@
       `<col style="width:18%"></colgroup><thead><tr>` +
       `<th style="text-align:left">计算步骤</th><th style="text-align:left">公式与过程说明</th>` +
       `<th>结果</th></tr></thead><tbody>${rows.join("")}</tbody></table>` +
-      `<div class="conc-note">注：实际最大并发受 max_num_seqs 和 max_concurrency 等参数限制</div>` +
+      `<div class="conc-note">注：实际最大并发受 max_num_seqs 和 max_concurrency 等参数限制；P/D 节点在生产中若使用不同的 max_num_batched_tokens 或并行度，可分别调整上方参数查看各自预算。</div>` +
       `<div class="single-max">` +
       `<div class="sm-head">${F.escapeHtml(smLabel)}</div>` +
       `<div class="sm-value">${numTxt(smValue)}</div>` +
@@ -506,8 +507,9 @@
     const modelObj = (KVC.app && KVC.app.state && KVC.app.state.currentModel) || null;
     const modelName = (modelObj && modelObj.name) || kv.model || "";
     const computeName = (modelObj && modelObj.compute_name) || "";
-    const kvSupported = Boolean(KVC.kvIndex
-      && (KVC.kvIndex.supports(modelName) || KVC.kvIndex.supports(computeName)));
+    const kvSupported = Boolean(KVC.kvIndex && (
+      KVC.kvIndex.supports(modelName) || KVC.kvIndex.supports(computeName) || KVC.kvIndex.supports(cfg)
+    ));
     const kvDtVal = String(rm.kv_cache_dtype || "auto").toLowerCase();
     const devFam = KVC.device ? KVC.device.normalizeDeviceFamily(kv.device_type || "") : "";
     const isV4Family = Boolean(kv.v4_structural || c.v41_layout);
@@ -520,7 +522,8 @@
       ? KVC.kvIndex.compute(cfg, {
         tokens: kvTokens, sequences: zero ? 0 : kvSeqs, tp: Math.max(1, tp),
         kvBytesPerElem: kvB, indexBytesPerElem: idxB,
-        modelName: KVC.kvIndex.supports(modelName) ? modelName : computeName,
+        deviceFamily: devFam,
+        modelName: modelName || computeName,
       })
       : null;
     const kvIndex = kvIdx ? kvIdx.total / GIB : 0;
@@ -584,6 +587,8 @@
       const actBase = mem.activationBaseBytes !== undefined ? mem.activationBaseBytes : (2 * 2 * hidden * mnbts);
       const actMoe = mem.activationMoeBytes !== undefined ? mem.activationMoeBytes
         : (topk > 0 ? (enableEp ? 4 * 2 * dp * mnbts * topk / Math.max(1, ep) * hidden : 4 * 2 * mnbts * topk / Math.max(1, tp) * hidden) : 0);
+      const actFfn = zero ? 0 : (mem.activationFfnBytes || 0);
+      const actVision = zero ? 0 : (mem.activationVisionBytes || 0);
       const st = [["① 基础项",
         `hidden_residual_buffers(2) × activation_dtype_bytes(2 B)`
         + ` × hidden_size(${hidden}) × max_num_batched_tokens(${mnbts})`,
@@ -596,6 +601,22 @@
             : `moe_activation_buffers(4) × activation_dtype_bytes(2 B)`
               + ` × max_num_batched_tokens(${mnbts}) × top_k(${topk}) ÷ TP(${tp}) × hidden_size(${hidden}) (EP=0)`,
           gibv(actMoe / GIB)]);
+      } else if (actFfn > 0) {
+        const interSz = (mc && mc.intermediateSize) || num(cfg.intermediate_size) || 0;
+        st.push(["② Dense FFN 激活项",
+          `ffn_swiglu_buffers(2) × activation_dtype_bytes(2 B)`
+          + ` × (intermediate_size(${interSz}) ÷ TP(${tp})) × max_num_batched_tokens(${mnbts})`,
+          gibv(actFfn / GIB)]);
+      }
+      if (actVision > 0) {
+        const vh = (mc && mc.visionHidden) || 1152;
+        const vi = (mc && mc.visionInter) || 4304;
+        const vheads = (mc && mc.visionHeads) || 16;
+        const vtok = (mc && mc.visionTokens) || 1024;
+        const stepIdx = st.length === 1 ? "②" : "③";
+        st.push([`${stepIdx} 视觉编码器激活项`,
+          `vit_dummy(tokens=${vtok}, hidden=${vh}, inter=${vi}, heads=${vheads} ÷ TP(${tp}))`,
+          gibv(actVision / GIB)]);
       }
       steps.push({ label: "peak activation", value: activation, color: "var(--pie-act)", steps: st });
     }

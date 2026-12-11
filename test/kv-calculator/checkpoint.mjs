@@ -309,6 +309,26 @@ console.log("self_attn / DSpark / Engram 分片回归:");
     T("model.layers.0.mlp.shared_experts.gate_proj.weight", "BF16", [2048, 7168]),
   ], { tp: 8, ep: 8, isMoe: true, mainLayers: 61, modelType: "deepseek_v41", useSequenceParallelMoe: true }).rows;
   eq(rSp[0].shard, "全量", "use_sequence_parallel_moe=true 时 shared_expert 全量复制");
+
+  // MiniMax-M3 (minimax_m3_vl): indexer_proj 按 TP 切分，index_q_norm/index_k_norm 全量复制
+  const mm3R = CP.rowsFromTensors([
+    T("model.layers.3.self_attn.indexer_proj.weight", "BF16", [1024, 6144]),
+    T("model.layers.3.self_attn.index_q_norm.weight", "BF16", [128]),
+    T("model.layers.3.self_attn.index_k_norm.weight", "BF16", [128]),
+  ], { tp: 8, ep: 8, isMoe: true, mainLayers: 60, modelType: "minimax_m3_vl" }).rows;
+  eq(mm3R.find((r) => r.module.includes("indexer_proj")).shard, "÷TP8", "MiniMax-M3 indexer_proj 按 TP8 切分");
+  eq(mm3R.find((r) => r.module.includes("index_q_norm")).shard, "全量", "MiniMax-M3 index_q_norm 全量复制");
+  eq(mm3R.find((r) => r.module.includes("index_k_norm")).shard, "全量", "MiniMax-M3 index_k_norm 全量复制");
+
+  // 未显式登记 model_type 但传正交特征 attnSharding="dsa_mla" 时，按 DSA-MLA 规则分片
+  const traitR = CP.rowsFromTensors([
+    T("model.layers.0.self_attn.q_a_proj.weight", "BF16", [1536, 7168]),
+    T("model.layers.0.self_attn.indexer.wq_b.weight", "BF16", [64, 1536]),
+    T("model.layers.0.self_attn.o_proj.weight", "BF16", [7168, 4096]),
+  ], { tp: 8, ep: 8, isMoe: true, mainLayers: 61, modelType: "future_dsa_model", attnSharding: "dsa_mla" }).rows;
+  eq(traitR.find((r) => r.module.includes("q_a_proj")).shard, "全量", "attnSharding=dsa_mla q_a_proj 全量复制");
+  eq(traitR.find((r) => r.module.includes("indexer.wq_b")).shard, "全量", "attnSharding=dsa_mla indexer.wq_b 全量复制");
+  eq(traitR.find((r) => r.module.includes("o_proj")).shard, "÷TP8", "attnSharding=dsa_mla o_proj 按 TP 切分");
 }
 
 console.log(`\ncheckpoint: ${passed} passed, ${failed} failed`);

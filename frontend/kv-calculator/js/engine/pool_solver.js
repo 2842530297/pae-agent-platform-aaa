@@ -292,17 +292,13 @@
     const stepBudget = mnbts > 0
       ? Math.max(1, mnbts - draftSlots - runningDecodes * decodeSlotCost)
       : privPrompt;
-    let computed = cachedTokens;
-    let prevStep = 0;
-    let multiChunkPeak = 0;
-    let chunks = 0;
-    let lastChunkLen = 0;
-    const maxIters = 1024;
-    while (computed < fullPrompt && chunks < maxIters) {
-      chunks++;
-      const rem = fullPrompt - computed;
-      const step = Math.min(rem, stepBudget);
-      const isLast = (computed + step >= fullPrompt);
+    const totalChunks = fullPrompt > cachedTokens
+      ? cdiv(fullPrompt - cachedTokens, stepBudget) : 0;
+    function evalChunkAt(k) {
+      const computed = cachedTokens + (k - 1) * stepBudget;
+      const step = (k < totalChunks) ? stepBudget : (fullPrompt - computed);
+      const prevStep = (k === 1) ? 0 : stepBudget;
+      const isLast = (k === totalChunks);
       const needRaw = computed + step + (isLast ? spec : 0);
       const need = mml > 0 ? Math.min(mml, needRaw) : needRaw;
       const proc = asyncOn ? Math.max(0, computed - prevStep) : computed;
@@ -324,10 +320,40 @@
           stepBlocks += cnt * Math.max(0, Math.trunc(g.blocks || 0));
         }
       }
-      if (stepBlocks > multiChunkPeak) multiChunkPeak = stepBlocks;
-      computed += step;
-      prevStep = step;
-      lastChunkLen = step;
+      return stepBlocks;
+    }
+
+    let multiChunkPeak = 0;
+    const chunks = totalChunks;
+    const lastChunkLen = totalChunks > 0
+      ? (fullPrompt - (cachedTokens + (totalChunks - 1) * stepBudget)) : 0;
+    if (totalChunks <= 4096) {
+      for (let k = 1; k <= totalChunks; k++) {
+        const b = evalChunkAt(k);
+        if (b > multiChunkPeak) multiChunkPeak = b;
+      }
+    } else {
+      // 超长输入 + 小 stepBudget：首段（覆盖 SWA 进入稳态前）与末段（含最大 full + 末 chunk 周期波峰）必包络全局峰值
+      let maxBs = 1;
+      let maxWin = 1;
+      for (const g of groups) {
+        const bs = Math.max(1, Math.trunc(g.blockSize || 1));
+        if (bs > maxBs) maxBs = bs;
+        if (g.kind === "swa") {
+          const win = Math.max(1, Math.trunc(g.window || 1));
+          if (win > maxWin) maxWin = win;
+        }
+      }
+      const headEnd = Math.min(totalChunks, Math.min(512, cdiv(maxWin, stepBudget) + 3) + Math.min(maxBs, 256) + 2);
+      const tailStart = Math.max(headEnd + 1, totalChunks - Math.max(maxBs, 256) - 2);
+      for (let k = 1; k <= headEnd; k++) {
+        const b = evalChunkAt(k);
+        if (b > multiChunkPeak) multiChunkPeak = b;
+      }
+      for (let k = tailStart; k <= totalChunks; k++) {
+        const b = evalChunkAt(k);
+        if (b > multiChunkPeak) multiChunkPeak = b;
+      }
     }
 
     // Async Decode-1 瞬时峰值（最后一个 prefill chunk 仍在飞，尚未释放其窗口块）
@@ -543,7 +569,7 @@
       if (g.kind === "full") {
         const bs = Math.max(1, Math.trunc(g.blockSize || 1));
         const sh = shLen > 0 ? Math.floor(shLen / bs) : 0;
-        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const alloc = extLen > 0 ? cdiv(extLen, bs) : 0;
         const priv = cnt * Math.max(0, alloc - sh);
         shared += cnt * sh;
         fullBlocks += priv;
@@ -551,7 +577,7 @@
       } else if (g.kind === "swa") {
         const bs = Math.max(1, Math.trunc(g.blockSize || 1));
         const win = Math.max(1, Math.trunc(g.window || 1));
-        const alloc = pLen > 0 ? cdiv(pLen, bs) : 0;
+        const alloc = extLen > 0 ? cdiv(extLen, bs) : 0;
         const skipped = Math.floor(Math.max(0, extLen - win + 1) / bs);
         const kept = cnt * Math.max(0, alloc - skipped);
         swaBlocks += kept;

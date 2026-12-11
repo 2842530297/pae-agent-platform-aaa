@@ -49,9 +49,10 @@
 
 
   /** V4.1 页大小；block 32/64/128。state 页固定 32×1024×4。
-   *  kvCacheDtype: auto/fp8 → A5 packed(FP4/FP8 + scale 打包);bf16 → 非 packed 分支。
+   *  uses_a5_packed_cache(): 仅 A5 且非 bf16 走 packed (FP4/FP8 + scale 打包);
+   *  A2/A3 或显式 bf16 → 非 packed 分支 (vllm-ascend/models/deepseek_v41/cache_config.py:37-40)。
    *
-   *  非 packed(bf16)不是把 packed 尺寸翻倍,源码每个 make_* 有自己的 else 分支:
+   *  非 packed(A2/A3 或 bf16)不是把 packed 尺寸翻倍,源码每个 make_* 有自己的 else 分支:
    *    make_mla_cache_spec    else: dtype=bf16(2 B), head_size 保持 512, scale_dim=0
    *    make_index_cache_spec  else: dtype=int8(1 B), scale_dim=1, scale_dtype=fp16(2 B),
    *                                 head_size 保持 128
@@ -59,10 +60,14 @@
    *    make_swa_cache_spec    else: dtype=kv_cache_dtype(bf16 → 2 B), head_size 保持 512
    *  见 vllm-ascend/models/deepseek_v41/cache_config.py:42/62/85/110
    *  与 kv_cache_interface.py:162/312 的 real_page_size_bytes。 */
-  function v41Pages(blockSize, kvCacheDtype) {
+  function v41Pages(blockSize, kvCacheDtype, deviceFamily) {
     const bs = (blockSize === 32 || blockSize === 64 || blockSize === 128) ? blockSize : 128;
-    const bf16 = String(kvCacheDtype || "auto").toLowerCase() === "bf16";
-    if (bf16) {
+    const dtype = String(kvCacheDtype || "auto").toLowerCase();
+    const fam = String(deviceFamily || "").toUpperCase();
+    // 仅 A5 支持 DSV41_PACKED_CACHE；A2/A3 即使 kv_cache_dtype="auto"/"fp8" 也走非 packed BF16 分支。
+    // 未传 deviceFamily 时向后兼容旧单测（仅看 dtype === "bf16"）。
+    const nonPacked = dtype === "bf16" || (Boolean(fam) && fam !== "A5");
+    if (nonPacked) {
       return {
         block: bs,
         // head_size=512 × bf16(2 B), scale_dim=0 → 每 token 1,024 B
@@ -149,8 +154,8 @@
    *   - 只有 ratio=2 的 KV source 建 compressor state（compressor.py:27-36）
    *   - 只有 candidate_source_layer_id 建 folded index（indexer.py:91）
    * 本配置 kv_source=[2,8,14,20] → slot0/1/2(ratio2)=131,072；slot3(ratio1)=69,632。 */
-  function v41TupleCapacities(profile, blockSize, kvCacheDtype) {
-    const p = v41Pages(blockSize, kvCacheDtype);
+  function v41TupleCapacities(profile, blockSize, kvCacheDtype, deviceFamily) {
+    const p = v41Pages(blockSize, kvCacheDtype, deviceFamily);
     const ratios = _ratios(profile);
     const src = dget(profile, "kv_source_layer_ids", null);
     const ids = Array.isArray(src) && src.length
@@ -174,7 +179,8 @@
   function v41kvLayout(profile, defaults, blockSize, seqLen, opts) {
     if (opts === undefined) opts = {};
     const kvCacheDtype = "kvCacheDtype" in opts ? opts.kvCacheDtype : "auto";
-    const p = v41Pages(blockSize, kvCacheDtype);
+    const deviceFamily = "deviceFamily" in opts ? opts.deviceFamily : null;
+    const p = v41Pages(blockSize, kvCacheDtype, deviceFamily);
     const bs = p.block;
     const spec = Math.trunc(opts.runtimeSpecTokens || 0);
     const mnbts = Math.trunc(opts.maxNumBatchedTokens
@@ -185,7 +191,7 @@
     const nL = Math.trunc(dget(profile, "num_hidden_layers", null) || 40);
     const ratios = _ratios(profile);
     const draft = Math.max(0, ratios.length - nL);
-    const slots = v41TupleCapacities(profile, bs, kvCacheDtype);
+    const slots = v41TupleCapacities(profile, bs, kvCacheDtype, deviceFamily);
     const tuples = slots.length || 4;
     const tupleCap = slots.reduce((a, s) => Math.max(a, s.capacity), 0);
     const pool = slots.reduce((a, s) => a + s.capacity, 0);
@@ -308,6 +314,8 @@
       spec_tokens: spec,
       max_num_batched_tokens: mnbts,
       sliding_window: window,
+      uses_a5_packed_cache: !(String(kvCacheDtype || "auto").toLowerCase() === "bf16"
+        || (Boolean(deviceFamily) && String(deviceFamily).toUpperCase() !== "A5")),
       steady_dims: { mla_block: bs, swa_block: bs, window },
     };
   }

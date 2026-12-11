@@ -684,13 +684,45 @@
     };
   }
 
-  /** PD 分离模式下的 P 节点（kv_producer）与 D 节点（kv_consumer）最大并发统一求解。
-   *  D 节点 token 预算上限仅作为参考返回，不封顶 D 节点最大并发。 */
-  function solvePDConcurrency(groups, usableBlocks, opts) {
-    const U = Math.max(0, Math.trunc(usableBlocks || 0));
+  /** 采样 D 节点生成全过程（L_in → L_in + L_out）单请求 KV 块占用曲线（用于图表展示锯齿/阶梯趋势）。 */
+  function sampleDecodeLifetimeCurve(groups, prompt, output, spec, asyncOn, peakCtx) {
+    if (!groups || !groups.length) return [];
+    const p = Math.max(0, Math.trunc(prompt || 0));
+    const o = Math.max(0, Math.trunc(output || 0));
+    if (p + o <= 0) return [];
+    const startCtx = Math.max(1, p);
+    const endCtx = startCtx + o;
+    let minBs = 128;
+    for (const g of groups) {
+      if ((g.kind === "full" || g.kind === "swa") && g.blockSize > 0) {
+        minBs = Math.min(minBs, Math.trunc(g.blockSize));
+      }
+    }
+    const pts = new Set([startCtx, endCtx]);
+    const nGrid = o > 0 ? 24 : 0;
+    for (let i = 1; i < nGrid; i++) {
+      pts.add(startCtx + Math.round((o * i) / nGrid));
+    }
+    const pk = Math.trunc(peakCtx || 0);
+    if (pk >= startCtx && pk <= endCtx) {
+      pts.add(pk);
+      const half = Math.max(1, Math.floor(minBs / 2));
+      for (const delta of [-minBs, -half, -1, 1, half]) {
+        const c = pk + delta;
+        if (c >= startCtx && c <= endCtx) pts.add(c);
+      }
+    }
+    const sorted = Array.from(pts).sort((a, b) => a - b);
+    return sorted.map((ctx) => ({
+      ctx,
+      held: evalGroupsHeldAt(groups, ctx, spec, asyncOn, 0).total,
+      is_peak: ctx === pk,
+    }));
+  }
+
+  /** 按给定输入长度评估一次 P/D 并发（供 solvePDConcurrency 与 length_sweep 共用，不重复二分最长序列）。 */
+  function evalPDMetricsForPrompt(groups, U, prompt, opts) {
     const o = opts || {};
-    const dpEff = Math.max(1, Math.trunc(o.dp || 1));
-    const prompt = Math.max(0, Math.trunc(o.inputLen || 0));
     const output = Math.max(0, Math.trunc(o.outputLen || 0));
     const mml = Math.max(0, Math.trunc(o.maxModelLen || 0));
     const mnbts = Math.max(0, Math.trunc(o.mnbts || 0));
@@ -713,9 +745,6 @@
     if (U > 0 && effPrompt > 0 && pHeld > 0 && U >= pAdm && U >= pHeld) {
       pFitRank = Math.max(0, Math.min(1 + Math.floor((U - pAdm) / pHeld), Math.floor(U / pHeld)));
     }
-    const stepBudget = mnbts > 0 ? Math.max(1, mnbts - draftSlots) : effPrompt;
-    const chunksPerReq = (effPrompt > 0 && stepBudget > 0) ? cdiv(effPrompt, stepBudget) : 0;
-    const singleStepBatchCap = (effPrompt > 0 && stepBudget >= effPrompt) ? Math.floor(stepBudget / effPrompt) : 0;
 
     const extComputed = (needTruncate && prompt > 1) ? (prompt - 1) : prompt;
     const dAdmInfo = evalDecodeRemoteAdmBlocks(groups || [], prompt, extComputed, 0);
@@ -725,12 +754,79 @@
       ? evalDecodeLifetimeStats(groups, prompt, output, spec, asyncOn, 0)
       : { start_held: 0, end_held: 0, peak_held: 0, peak_context_len: fullCtx, sawtooth_delta: 0 };
     const dPeak = life.peak_held;
-    const dEnd = life.end_held;
-    const dStart = life.start_held;
     let dKvRank = 0;
     if (U > 0 && fullCtx > 0 && dPeak > 0 && U >= dAdm && U >= dPeak) {
       dKvRank = Math.max(0, Math.min(1 + Math.floor((U - dAdm) / dPeak), Math.floor(U / dPeak)));
     }
+    return {
+      effPrompt, pAdmInfo, pRes, pAdm, pHeld, pFitRank,
+      extComputed, dAdmInfo, dAdm, life, dKvRank,
+    };
+  }
+
+  /** 生成典型输入长度档位上的 P/D 并发衰减曲线（供长度-并发敏感度折线图展示）。 */
+  function samplePDLengthSweep(groups, U, opts) {
+    const o = opts || {};
+    const dpEff = Math.max(1, Math.trunc(o.dp || 1));
+    const prompt = Math.max(0, Math.trunc(o.inputLen || 0));
+    const mml = Math.max(0, Math.trunc(o.maxModelLen || 0));
+    const buckets = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+    const cap = mml > 0 ? mml : 1048576;
+    const cands = new Set();
+    for (const b of buckets) {
+      if (b <= cap) cands.add(b);
+    }
+    if (prompt > 0) cands.add(prompt);
+    if (!cands.size && cap > 0) cands.add(cap);
+    let sorted = Array.from(cands).sort((a, b) => a - b);
+    if (sorted.length > 9) {
+      const picked = new Set([sorted[0], sorted[sorted.length - 1]]);
+      if (prompt > 0) picked.add(prompt);
+      for (let i = 1; i < 8; i++) {
+        picked.add(sorted[Math.round(((sorted.length - 1) * i) / 8)]);
+      }
+      sorted = Array.from(picked).sort((a, b) => a - b);
+    }
+    return sorted.map((L) => {
+      const m = evalPDMetricsForPrompt(groups, U, L, o);
+      return {
+        input_len: L,
+        prefill_per_rank: m.pFitRank,
+        prefill_total: m.pFitRank * dpEff,
+        decode_per_rank: m.dKvRank,
+        decode_total: m.dKvRank * dpEff,
+        is_current: L === prompt,
+      };
+    });
+  }
+
+  /** PD 分离模式下的 P 节点（kv_producer）与 D 节点（kv_consumer）最大并发统一求解。
+   *  D 节点 token 预算上限仅作为参考返回，不封顶 D 节点最大并发。 */
+  function solvePDConcurrency(groups, usableBlocks, opts) {
+    const U = Math.max(0, Math.trunc(usableBlocks || 0));
+    const o = opts || {};
+    const dpEff = Math.max(1, Math.trunc(o.dp || 1));
+    const prompt = Math.max(0, Math.trunc(o.inputLen || 0));
+    const output = Math.max(0, Math.trunc(o.outputLen || 0));
+    const mnbts = Math.max(0, Math.trunc(o.mnbts || 0));
+    const draftSlots = Math.max(0, Math.trunc(o.draftSlots || 0));
+    const spec = Math.max(0, Math.trunc(o.spec || 0));
+    const asyncOn = o.asyncOn === undefined ? true : Boolean(o.asyncOn);
+    const needTruncate = Boolean(o.needTruncate);
+
+    const cur = evalPDMetricsForPrompt(groups || [], U, prompt, o);
+    const {
+      effPrompt, pAdmInfo, pRes, pAdm, pHeld, pFitRank,
+      extComputed, dAdmInfo, dAdm, life, dKvRank,
+    } = cur;
+    const stepBudget = mnbts > 0 ? Math.max(1, mnbts - draftSlots) : effPrompt;
+    const chunksPerReq = (effPrompt > 0 && stepBudget > 0) ? cdiv(effPrompt, stepBudget) : 0;
+    const singleStepBatchCap = (effPrompt > 0 && stepBudget >= effPrompt) ? Math.floor(stepBudget / effPrompt) : 0;
+
+    const fullCtx = prompt + output;
+    const dPeak = life.peak_held;
+    const dEnd = life.end_held;
+    const dStart = life.start_held;
     const steadyEndRank = (U > 0 && fullCtx > 0 && dEnd > 0 && U >= dAdm && U >= dEnd)
       ? Math.max(0, Math.min(1 + Math.floor((U - dAdm) / dEnd), Math.floor(U / dEnd)))
       : 0;
@@ -741,6 +837,8 @@
     const tokenBudgetCapPerRank = mnbts > 0 ? Math.floor(mnbts / decodeStepTokenCost) : 0;
 
     const singleMaxPD = solveMaxSingleSeqLenPD(groups || [], U, o);
+    const lifetimeCurve = sampleDecodeLifetimeCurve(groups || [], prompt, output, spec, asyncOn, life.peak_context_len);
+    const lengthSweep = samplePDLengthSweep(groups || [], U, o);
 
     return {
       prefill: {
@@ -792,7 +890,9 @@
         admission_wave1_concurrency: wave1Rank * dpEff,
         single_max_tokens: singleMaxPD.decode.max_tokens,
         single_max_detail: singleMaxPD.decode,
+        lifetime_curve: lifetimeCurve,
       },
+      length_sweep: lengthSweep,
     };
   }
 

@@ -18,6 +18,7 @@
 
   let activePdTab = "prefill";
   let lastRenderedKv = null;
+  let concDetailsOpen = false;
 
   function getActiveTab() { return activePdTab; }
 
@@ -35,6 +36,13 @@
     if (!cc || cc.__pdTabBound || typeof cc.addEventListener !== "function") return;
     cc.__pdTabBound = true;
     cc.addEventListener("click", (e) => {
+      const sum = e && e.target && typeof e.target.closest === "function"
+        ? e.target.closest("details.conc-details > summary") : null;
+      if (sum) {
+        const det = sum.parentElement;
+        if (det) concDetailsOpen = !Boolean(det.open);
+        return;
+      }
       const t = e && e.target && typeof e.target.closest === "function"
         ? e.target.closest("[data-pd-tab]") : null;
       if (!t) return;
@@ -151,7 +159,7 @@
       if (zero || heldVal <= 0 || usableNb <= 0 || usableNb < admVal || usableNb < heldVal) {
         let subnote = "";
         if (!zero && usableNb < admVal) {
-          subnote = `可用块数（${numTxt(usableNb)}）小于准入所需块数（${numTxt(admVal)}），无法入场，单卡并发为 0。`;
+          subnote = `可用块数（${numTxt(usableNb)}）小于准入所需块数（${numTxt(admVal)}），无法准入，单卡并发为 0。`;
         } else if (!zero && (heldVal <= 0 || usableNb < heldVal)) {
           subnote = `可用块数（${numTxt(usableNb)}）不足以容纳单请求峰值（${numTxt(heldVal)}），单卡并发为 0。`;
         }
@@ -198,14 +206,12 @@
       `<b>${numTxt(nb)} 块</b><div class="conc-subval">可用 ${numTxt(usableNb)} 块</div>`
     ));
 
-    let introText = "";
     let smValue = 0;
     let smLabel = "可容纳最长token";
     let smFormulaHtml = "";
     let smNoteHtml = "";
 
     if (activePdTab === "prefill") {
-      introText = "P 节点仅负责输入提示词的 Prefill 计算，不生成输出 token；计算完成后暂存输入 KV，待 D 节点拉取完毕后释放。";
       const p = pd && pd.prefill ? pd.prefill : null;
       const effPrompt = zero ? 0 : (p ? p.effective_prompt_tokens : inputLen);
       const truncated = Boolean(p && p.truncated);
@@ -233,7 +239,7 @@
 
       rows.push(step(
         "P 节点准入峰值占用",
-        "新请求进入 Prefill 时，取整句准入（B_full）、首块分配（B_chunk1）与分块推进峰值（B_peak）中的最大值作为入场门槛。",
+        "取全序列准入（B_full）、首块分配（B_chunk1）与分块推进峰值（B_peak）中的最大值作为准入峰值。",
         [
           `B_{P,\\text{adm}} = \\max(B_{\\text{full}},\\, B_{\\text{chunk1}},\\, B_{\\text{peak}})`,
           `= \\max(${numTxt(chk1)},\\, ${numTxt(chk2)},\\, ${numTxt(mChunk)}) = ${numTxt(pAdm)}`,
@@ -268,7 +274,7 @@
       const pFit = fitConcurrencyTex("P", pAdm, pHeld, pFitRank, pTotal);
       rows.push(step(
         "P 节点预估最大并发",
-        "单卡并发 C_{P,rank} 需同时满足：最后一个请求入场时不超准入峰值，且所有在途请求的常驻块总和不超过可用块数；再乘以 DP 副本数得到整机并发。",
+        "单卡并发 C_{P,rank} 需同时满足：末位请求准入时不超准入峰值，且全部在途请求常驻块总和不超过可用块数；再乘以 DP 副本数得到整机并发。",
         pFit.lines,
         `<b>${numTxt(pTotal)} 个</b>`,
         { strong: true, subnoteHtml: F.escapeHtml(pFit.subnote) }
@@ -294,7 +300,6 @@
         );
       }
     } else {
-      introText = "D 节点异步接收 P 节点传来的历史 KV 缓存并直接进入生成阶段，无需重算输入（无 Prefill 滑窗峰值）。";
       const d = pd && pd.decode ? pd.decode : null;
       const steady = zero ? 0 : (d ? d.end_held_blocks : (sw0 ? num(sw0.steady_blocks) || 0 : (num(c.per_request_blocks) || 0)));
       const dAdm = zero ? 0 : (d ? d.remote_adm_blocks : 0);
@@ -458,20 +463,35 @@
       }
     }
 
+    const tplTok = (!zero && KVC.app && KVC.app.state)
+      ? Math.max(0, Math.trunc(Number(KVC.app.state.chatTemplateTokens) || 0))
+      : 0;
+    const displayInputLen = (!zero && tplTok > 0 && inputLen > tplTok) ? (inputLen - tplTok) : inputLen;
+
+    const vizHtml = KVC.concurrencyCharts
+      ? KVC.concurrencyCharts.render({
+        kv, c, pd, activeTab: activePdTab, dp: dpEff,
+        nb, usableNb, bs, bpb, availGb, inputLen, displayInputLen, templateTokens: tplTok, outputLen, mml, zero,
+      })
+      : "";
+
     cc.innerHTML =
       tabBar +
-      `<div class="conc-intro">${F.escapeHtml(introText)}</div>` +
+      vizHtml +
+      `<div class="conc-note">注：实际最大并发受 max_num_seqs 和 max_concurrency 等参数限制</div>` +
+      `<details class="conc-details"${concDetailsOpen ? " open" : ""}>` +
+      `<summary>详细计算公式</summary>` +
       `<table class="data budget-table conc-table"><colgroup><col style="width:22%"><col style="width:60%">` +
       `<col style="width:18%"></colgroup><thead><tr>` +
       `<th style="text-align:left">计算步骤</th><th style="text-align:left">公式与过程说明</th>` +
       `<th>结果</th></tr></thead><tbody>${rows.join("")}</tbody></table>` +
-      `<div class="conc-note">注：实际最大并发受 max_num_seqs 和 max_concurrency 等参数限制；P/D 节点在生产中若使用不同的 max_num_batched_tokens 或并行度，可分别调整上方参数查看各自预算。</div>` +
       `<div class="single-max">` +
       `<div class="sm-head">${F.escapeHtml(smLabel)}</div>` +
       `<div class="sm-value">${numTxt(smValue)}</div>` +
       `<div class="sm-formula">${smFormulaHtml}</div>` +
       (smNoteHtml ? `<div class="conc-subnote">${F.escapeHtml(smNoteHtml)}</div>` : "") +
-      `</div>`;
+      `</div>` +
+      `</details>`;
     bindConcurrencyTabs(cc);
   }
 

@@ -1659,6 +1659,15 @@
               minSmD = pdStages[i].decode;
             }
           }
+          let aggLengthSweep = pdStages[0].length_sweep ? pdStages[0].length_sweep.map((pt) => Object.assign({}, pt)) : [];
+          if (aggLengthSweep.length && pdStages.length > 1) {
+            for (let j = 0; j < aggLengthSweep.length; j++) {
+              aggLengthSweep[j].prefill_per_rank = Math.min(...pdStages.map((s) => (s.length_sweep && s.length_sweep[j]) ? s.length_sweep[j].prefill_per_rank : aggLengthSweep[j].prefill_per_rank));
+              aggLengthSweep[j].prefill_total = Math.min(...pdStages.map((s) => (s.length_sweep && s.length_sweep[j]) ? s.length_sweep[j].prefill_total : aggLengthSweep[j].prefill_total));
+              aggLengthSweep[j].decode_per_rank = Math.min(...pdStages.map((s) => (s.length_sweep && s.length_sweep[j]) ? s.length_sweep[j].decode_per_rank : aggLengthSweep[j].decode_per_rank));
+              aggLengthSweep[j].decode_total = Math.min(...pdStages.map((s) => (s.length_sweep && s.length_sweep[j]) ? s.length_sweep[j].decode_total : aggLengthSweep[j].decode_total));
+            }
+          }
           final.pd_concurrency = {
             prefill: Object.assign({}, minP, {
               single_max_tokens: minSmP.single_max_tokens,
@@ -1668,6 +1677,7 @@
               single_max_tokens: minSmD.single_max_tokens,
               single_max_detail: minSmD.single_max_detail,
             }),
+            length_sweep: aggLengthSweep,
           };
         }
         final.pipeline_parallel_size = pp;

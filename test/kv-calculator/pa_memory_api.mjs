@@ -72,6 +72,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
   "js/views/kpi.js",
   "js/views/kv_memory.js",
   "js/views/structure.js",
+  "js/views/concurrency_charts.js",
   "js/views/host_memory.js",
 ].forEach(load);
 
@@ -250,6 +251,24 @@ console.log("2. host_memory KV + Index Cache 展示校验:");
   ok(pdHigh.prefill.total_concurrency > 64 * highC.dp && pdHigh.decode.total_concurrency > 64 * highC.dp,
     `高 KV 场景 P/D 并发均不受默认 max_num_seqs=64 封顶 (P=${pdHigh.prefill.total_concurrency}, D=${pdHigh.decode.total_concurrency})`);
 
+  // 校验图表序列字段：decode.lifetime_curve 与 length_sweep
+  ok(Array.isArray(pdHigh.decode.lifetime_curve) && pdHigh.decode.lifetime_curve.length >= 3,
+    "pd_concurrency.decode.lifetime_curve 包含采样点");
+  ok(pdHigh.decode.lifetime_curve.every((pt, i, arr) => i === 0 || pt.ctx > arr[i - 1].ctx),
+    "lifetime_curve 按 ctx 严格递增");
+  ok(pdHigh.decode.lifetime_curve.some((pt) => pt.held === pdHigh.decode.peak_held_blocks),
+    "lifetime_curve 含全程最高点 peak_held_blocks");
+  ok(Array.isArray(pdHigh.length_sweep) && pdHigh.length_sweep.length >= 2,
+    "pd_concurrency.length_sweep 包含输入长度梯度点");
+  eq(pdHigh.length_sweep.filter((pt) => pt.is_current).length, 1,
+    "length_sweep 精确标出 1 个当前输入长度点");
+
+  // 校验 fmtShortTok 严格按 1k=1024 计算 & 正式图表文案/图例
+  eq(KVC.concurrencyCharts.fmtShortTok(1024), "1k", "fmtShortTok(1024) === 1k");
+  eq(KVC.concurrencyCharts.fmtShortTok(16384), "16k", "fmtShortTok(16384) === 16k");
+  eq(KVC.concurrencyCharts.fmtShortTok(16414), "16k", "fmtShortTok(16414) === 16k (1k=1024)");
+  eq(KVC.concurrencyCharts.fmtShortTok(131072), "128k", "fmtShortTok(131072) === 128k");
+
   // 默认激活 P 节点 Sheet
   KVC.hostMemory.setActiveTab("prefill");
   KVC.kpi.render(highKvRes);
@@ -260,6 +279,16 @@ console.log("2. host_memory KV + Index Cache 展示校验:");
   ok(kpiP.includes(`D 节点: ${pdHigh.decode.total_concurrency}`), "KPI 副行同步显示 D 节点并发");
   const concP = fakeEl("concurrency").innerHTML;
   const concPVisible = concP.replace(/data-tex="[^"]*"/g, "");
+  ok(concP.includes('class="conc-viz"') && concP.includes('id="conc-packing-svg"')
+    && concP.includes('id="conc-prefill-svg"') && concP.includes('id="conc-sweep-svg"'),
+    "P 节点 Sheet 渲染 KV 池装填 / 四阶段柱状 / 长度趋势三张原生 SVG 图表");
+  ok(concP.includes("常驻block") && concP.includes("准入预留block") && concP.includes("剩余block") && concP.includes("系统保留block"),
+    "图例使用正式 block 术语，无说明性赘述");
+  ok(!concP.includes("conc-chart-sub") && !concP.includes("conc-intro") && !/(已常驻|悬停圆点|入场门槛|当前视角|虚线参照)/.test(concP),
+    "已删除各标签说明性文字及口语化/冗余文案");
+  ok(concP.includes('<details class="conc-details">') && !concP.includes('<details class="conc-details" open>'),
+    "详细数学推导表默认折叠在 .conc-details 内");
+  ok(!/\bNaN\b|\bInfinity\b/.test(concP), "P 节点图表不含 NaN/Infinity");
   ok(concP.includes("P 节点最大并发预估") && concP.includes("D 节点最大并发预估"), "渲染 PD 双 Sheet 切换标签");
   ok(concP.includes('class="kvc-math') && concP.includes('class="m-frac"') && concP.includes("data-tex="),
     "P 节点 Sheet 使用离线 LaTeX 渲染公式与分式");
@@ -288,6 +317,9 @@ console.log("2. host_memory KV + Index Cache 展示校验:");
   ok(kpiD.includes(`P 节点: ${pdHigh.prefill.total_concurrency}`), "切换后 KPI 副行同步显示 P 节点并发");
   const concD = fakeEl("concurrency").innerHTML;
   const concDVisible = concD.replace(/data-tex="[^"]*"/g, "");
+  ok(concD.includes('id="conc-packing-svg"') && concD.includes('id="conc-decode-svg"') && concD.includes('id="conc-sweep-svg"'),
+    "D 节点 Sheet 渲染 KV 池装填 / 生命周期曲线 / 长度趋势三张原生 SVG 图表");
+  ok(!/\bNaN\b|\bInfinity\b/.test(concD), "D 节点图表不含 NaN/Infinity");
   ok(concD.includes('class="kvc-math') && concD.includes('class="m-frac"') && concD.includes("data-tex="),
     "D 节点 Sheet 使用离线 LaTeX 渲染公式与分式");
   ok(concD.includes(`<b>${pdHigh.decode.total_concurrency.toLocaleString("en-US")} 个</b>`), "D 节点 Sheet 显示 D 节点并发");
@@ -322,7 +354,80 @@ console.log("2. host_memory KV + Index Cache 展示校验:");
     "V4.1 D 节点 mnbts=192, spec=5(DSpark draft_slots=4) → Token 预算参考 = ⌊192 / 10⌋ = 19");
   ok(v41PdC.pd_concurrency.decode.blocks_fit_per_rank > v41PdC.pd_concurrency.decode.token_budget_cap_per_rank,
     `Token 预算参考(${v41PdC.pd_concurrency.decode.token_budget_cap_per_rank})不封顶 D 节点 KV 并发(${v41PdC.pd_concurrency.decode.blocks_fit_per_rank})`);
+  // V4.1 锯齿曲线与 OOM / zeroMode 图表边界校验
+  KVC.app = { state: { currentModel: v41M, zeroMode: false } };
+  KVC.hostMemory.setActiveTab("decode");
+  KVC.hostMemory.render(v41PdRes);
+  const v41ConcHtml = fakeEl("concurrency").innerHTML;
+  ok(v41ConcHtml.includes('stroke-dasharray="4 3"') && v41ConcHtml.includes(`峰值 ${v41PdC.pd_concurrency.decode.peak_held_blocks}`),
+    "V4.1 D 节点曲线标注峰值虚线与数值");
+  ok(v41ConcHtml.includes(">16k<") && !v41ConcHtml.includes("16.4k"),
+    "V4.1 D 节点长度按 1k=1024 显示 16k（非 16.4k）");
+
+  // OOM (fitRank=0) & zeroMode 图表无 NaN/Infinity
+  const oomRes = KVC.evaluate.evaluateFromConfig({
+    model: v41M.name, quantization: "fp8", device_type: "950DT", num_npus: 8,
+    input_len: 16414, output_len: 1024, chat_template: "none", kv_cache_memory_gb: 0.001,
+    serving: { dp: 8, tp: 1, ep: 8, max_model_len: 150000, block_size: 128, num_speculative_tokens: 5 },
+    model_config: v41M.model_config, spec_method: "dspark", checkpoint_weight_gb_per_npu: 44.904,
+  }, {});
+  KVC.hostMemory.render(oomRes);
+  const oomHtml = fakeEl("concurrency").innerHTML;
+  ok(oomHtml.includes("单请求需求block") && oomHtml.includes("is-danger") && !/\bNaN\b|\bInfinity\b/.test(oomHtml), "OOM 边界图表正常提示且无 NaN");
+  KVC.app.state.zeroMode = true;
+  KVC.hostMemory.render(oomRes);
+  const zeroConcHtml = fakeEl("concurrency").innerHTML;
+  ok(zeroConcHtml.includes('class="conc-viz"') && !/\bNaN\b|\bInfinity\b/.test(zeroConcHtml), "zeroMode 下图表占位正常且无 NaN");
+  KVC.app.state.zeroMode = false;
   KVC.hostMemory.setActiveTab("prefill");
+
+  // 图表展示扣除 chat 模板增量：16384 + 83 = 16467 在图表上仍显示 16k（而非 16.1k），且与 16384 档位去重
+  const prevApp = KVC.app;
+  try {
+    KVC.app = { state: { currentModel: v41M, zeroMode: false, chatTemplateTokens: 83 } };
+    const tplRes = KVC.evaluate.evaluateFromConfig({
+      model: v41M.name, quantization: "fp8", device_type: "950DT", num_npus: 8,
+      input_len: 16467, output_len: 1024, chat_template: "none",
+      kv_cache_memory_gb: 30.8,
+      serving: { dp: 8, tp: 1, ep: 8, max_model_len: 131072, max_num_batched_tokens: 192, block_size: 128, num_speculative_tokens: 5 },
+      model_config: v41M.model_config, spec_method: "dspark", checkpoint_weight_gb_per_npu: 44.904,
+    }, {});
+    KVC.hostMemory.setActiveTab("prefill");
+    KVC.hostMemory.render(tplRes);
+    const tplPHtml = fakeEl("concurrency").innerHTML;
+    ok(tplPHtml.includes("16k /"), "P 节点标尺扣除模板增量后显示 16k /");
+    ok(tplPHtml.includes("16k：P") && !tplPHtml.includes("16.1k"), "P 节点图表扣除模板增量后显示 16k（不含 16.1k）");
+    const sweepPartP = tplPHtml.split('id="conc-sweep-svg"')[1] || "";
+    const count16kP = (sweepPartP.match(/<title>16k：P/g) || []).length;
+    eq(count16kP, 2, "P 节点趋势图将 16467 还原为 16384 后与原 16k 档位去重（仅 1 个数据点即 P/D 共 2 个 circle）");
+
+    KVC.hostMemory.setActiveTab("decode");
+    KVC.hostMemory.render(tplRes);
+    const tplDHtml = fakeEl("concurrency").innerHTML;
+    ok(tplDHtml.includes("17k /"), "D 节点标尺扣除模板增量后显示 17k /");
+    ok(tplDHtml.includes(">16k<") && tplDHtml.includes(">17k<"), "D 节点曲线 X 轴扣除模板增量后显示 16k 与 17k");
+    ok(!tplDHtml.includes("16.1k") && !tplDHtml.includes("17.1k"), "D 节点图表不含 16.1k 或 17.1k");
+
+    // 非标准桶输入长度（16332 + 83 = 16415 > 16384）还原为 16332（15.9k）后，应重排到 16k 之前保持升序
+    const offRes = KVC.evaluate.evaluateFromConfig({
+      model: v41M.name, quantization: "fp8", device_type: "950DT", num_npus: 8,
+      input_len: 16415, output_len: 1024, chat_template: "none",
+      kv_cache_memory_gb: 30.8,
+      serving: { dp: 8, tp: 1, ep: 8, max_model_len: 131072, max_num_batched_tokens: 192, block_size: 128, num_speculative_tokens: 5 },
+      model_config: v41M.model_config, spec_method: "dspark", checkpoint_weight_gb_per_npu: 44.904,
+    }, {});
+    KVC.hostMemory.setActiveTab("prefill");
+    KVC.hostMemory.render(offRes);
+    const offHtml = fakeEl("concurrency").innerHTML;
+    const offSweep = offHtml.split('id="conc-sweep-svg"')[1] || "";
+    const tipMatches = [...offSweep.matchAll(/<title>([^：]+)：P/g)].map((m) => m[1]);
+    const idx159 = tipMatches.indexOf("15.9k");
+    const idx16k = tipMatches.indexOf("16k");
+    ok(idx159 >= 0 && idx16k > idx159, `16332 (15.9k) 扣除模板增量后排在 16k (16384) 之前: ${tipMatches.join(" -> ")}`);
+  } finally {
+    KVC.app = prevApp;
+    KVC.hostMemory.setActiveTab("prefill");
+  }
 }
 
 console.log(`\npa_memory_api: ${passed} passed, ${failed} failed`);

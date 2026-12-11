@@ -165,6 +165,7 @@ globalThis.fetch = async (url, init) => {
   "js/views/kpi.js",
   "js/views/kv_memory.js",
   "js/views/structure.js",
+  "js/views/concurrency_charts.js",
   "js/views/host_memory.js",
   "js/app.js",
   "../query/kv_calculator.js",

@@ -72,6 +72,7 @@ load("js/app.js");
 load("js/views/kpi.js");
 load("js/views/kv_memory.js");
 load("js/views/structure.js");
+load("js/views/concurrency_charts.js");
 load("js/views/host_memory.js");
 
 const KVC = globalThis.KVC;

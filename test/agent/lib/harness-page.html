@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PAE agent harness</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; }
+  #chatMount { width: 360px; height: 640px; border: 1px solid #ccc; overflow: auto; margin: 12px; }
+  .pae-chat-msg { padding: 4px 8px; margin: 4px; border-radius: 4px; }
+  .pae-chat-msg.user { background: #e8f0fe; }
+  .pae-chat-msg.md, .pae-chat-msg.assistant { background: #f4f4f4; }
+  .pae-chat-msg.tool { color: #666; font-size: 12px; }
+  .pae-chat-msg.err { background: #fde8e8; color: #a00; }
+  .pae-chat-form { display: flex; gap: 4px; padding: 4px; }
+  .pae-chat-form textarea { flex: 1; height: 40px; }
+  #controls { display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 13px; flex-wrap: wrap; }
+  #controls select, #controls button { font-size: 13px; }
+  #ctl-calls { color: #666; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <label>页面 <select id="ctl-page"></select></label>
+  <label>数据组 <select id="ctl-group"></select></label>
+  <label>数据集 <select id="ctl-dataset"></select></label>
+  <button id="ctl-reset">清空本地历史并重载</button>
+  <span id="ctl-calls">Profiling 调用：0</span>
+</div>
+<div id="chatMount"></div>
+<script>
+/* ---------- 合成环境（bundle 加载前就绪） ---------- */
+(function () {
+  var params = new URLSearchParams(location.search);
+  var bundle = params.get('bundle') === 'old' ? 'old' : 'new';
+  if (params.get('semantic') === '1') {
+    window.paeAgentSemanticSummary = true;
+  } else if (params.get('semantic') === '0') {
+    window.paeAgentSemanticSummary = false;
+  }
+
+  // session id：同一标签页内 reload 保持不变（与真实 shell 的 sessionStorage 行为一致）
+  var sid = '';
+  try {
+    sid = sessionStorage.getItem('paeSid') || '';
+    if (!/^[a-f0-9]{32}$/.test(sid)) {
+      sid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      sessionStorage.setItem('paeSid', sid);
+    }
+  } catch (e) { sid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; }
+
+  var state = {
+    page: params.get('page') || 'workload-analysis',
+    groupId: 'gA',
+    groupName: '合成组 A',
+    dataset: params.get('dataset') || 'dsA',
+    seq: 0,
+  };
+  var apis = {};
+  var profilingCalls = [];
+
+  function buildApis() {
+    var synth = window.__synth;
+    apis.profiling = synth.makeQueryApi(state.dataset);
+    apis.memory = {
+      get_context: function () {
+        return { model: synth.DATASETS[state.dataset].model, quantization: 'w8a8', device_type: 'A2', num_npus: 8, tp: 8, input_len: 8192, output_len: 1024, hasResult: true };
+      },
+      estimate: function () {
+        return {
+          ok: true, caliber: 'estimate',
+          assumptions: { model: synth.DATASETS[state.dataset].model, num_npus: 8, tp: 8, input_len: 8192, output_len: 1024 },
+          gib: { available_kv: 12.5, weight_per_rank: 4.2 },
+          pool: { tokens: 40960, num_blocks: 320 },
+          concurrency: { effective: 8, max_num_seqs: 64 },
+        };
+      },
+    };
+    apis.scheduler = {
+      get_context: function () {
+        return { ready: true, dataset: '合成数据集', pdMode: 'colocated', precision: { tier: 'hybrid', pdMode: 'colocated' }, params: { mnbt: 8192, mns: 64 }, metrics: { ttftMean: '0.42s', tpotMean: '0.03s', e2eMean: '3.5s', throughput: 12.3 } };
+      },
+      simulate: function () {
+        return { ready: true, pdMode: 'colocated', params: { mnbt: 8192, mns: 64 }, metrics: { ttftMean: '0.35s', tpotMean: '0.028s', e2eMean: '3.1s', throughput: 14.6 } };
+      },
+    };
+    apis.servicelog = { get_context: function () { return { ready: false, group_id: state.groupId, group_name: state.groupName, pdMode: 'colocated', params: null }; } };
+    apis.hostcpu = { get_context: function () { return { ready: false, format: null, summary: null, threads: [] }; } };
+  }
+
+  window.__synth = null; // 由 synthetic-profiling module 注入（见下）
+  window.PA = window.PA || {};
+  window.PA.query = {
+    get: function (id) {
+      if (id === 'profiling') {
+        if (!apis.profiling) buildApis();
+        return apis.profiling;
+      }
+      return apis[id] || null;
+    },
+    has: function (id) { return !!apis[id]; },
+    register: function () {},
+    unregister: function () {},
+    list: function () { return Object.keys(apis); },
+  };
+  window.PA.group = {
+    activeId: function () { return state.groupId; },
+    activeName: function () { return state.groupName; },
+    requireError: function () { return state.groupId ? null : { error: '请先新建并选择数据组' }; },
+    snapshotMeta: function () {
+      var members = {};
+      members.profiling = state.dataset;
+      var missing = [];
+      return {
+        group_id: state.groupId,
+        group_name: state.groupName,
+        ready: true,
+        members: members,
+        missing: missing,
+        precision: { tier: 'none', pdMode: 'colocated', hasProfiling: true, hasPlot: false, deviceTable: false },
+      };
+    },
+    list: function () { return [{ id: 'gA', name: '合成组 A' }, { id: 'gB', name: '合成组 B' }]; },
+  };
+  window.PA.md = { render: function (t) { return String(t || ''); } };
+  window.PA.agent = window.PA.agent || {};
+  // 与真实 shell 的 pae-base.js 一致：返回绝对地址（OpenAI SDK 需要完整 baseURL）
+  window.paeUrl = function (p) {
+    return new URL(String(p || '').replace(/^\/+/, ''), location.origin + '/').href;
+  };
+  window.paeReadSid = function () { return sid; };
+  window.paeReadUid = function () { return 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; };
+  window.paePage = function () { return state.page; };
+  window.paeAgentRiskAcked = function () { return true; };
+  window.paeEnsureKv = function () {};
+  window.paeEnsureScheduler = function () {};
+  window.paeEnsureHost = function () {};
+  window.paeEnsureWorkload = function () {};
+
+  window.__harness = {
+    state: state,
+    sid: sid,
+    profilingCalls: profilingCalls,
+    setPage: function (p) { state.page = p; },
+    setGroup: function (g) {
+      state.groupId = g.id;
+      state.groupName = g.name;
+      if (g.dataset) state.dataset = g.dataset;
+      buildApis();
+      try {
+        window.dispatchEvent(new CustomEvent('pae-query', { detail: { type: 'pae-query', source: 'profiling', action: 'activated', group_id: state.groupId } }));
+      } catch (e) { /* ignore */ }
+    },
+    setDataset: function (id) {
+      state.dataset = id;
+      buildApis();
+      try {
+        window.dispatchEvent(new CustomEvent('pae-query', { detail: { type: 'pae-query', source: 'profiling', action: 'activated', group_id: state.groupId } }));
+      } catch (e) { /* ignore */ }
+    },
+    dispatchSelection: function () {
+      try { window.dispatchEvent(new CustomEvent('pae-profiling', { detail: { type: 'pae-profiling' } })); } catch (e) { /* ignore */ }
+    },
+    getCalls: function () {
+      return apis.profiling ? apis.profiling.calls.map(function (c) { return { name: c.name, args: c.args }; }) : [];
+    },
+    resetCalls: function () { if (apis.profiling) apis.profiling.calls.length = 0; },
+    ask: function (text) {
+      var box = document.querySelector('#chatMount .pae-chat-form textarea');
+      var btn = document.querySelector('#chatMount .pae-chat-form button');
+      if (!box || !btn) return { ok: false, error: 'chat ui not mounted' };
+      box.value = text;
+      btn.click();
+      return { ok: true };
+    },
+    askAsync: function (text) {
+      var box = document.querySelector('#chatMount .pae-chat-form textarea');
+      var btn = document.querySelector('#chatMount .pae-chat-form button');
+      if (!box || !btn) return { ok: false, error: 'chat ui not mounted' };
+      box.value = text;
+      btn.click();
+      return { ok: true };
+    },
+    uiState: function () {
+      var box = document.querySelector('#chatMount .pae-chat-form textarea');
+      var btn = document.querySelector('#chatMount .pae-chat-form button');
+      var msgs = [].slice.call(document.querySelectorAll('#chatMount .pae-chat-msg'));
+      return {
+        boxDisabled: box ? box.disabled : null,
+        btnDisabled: btn ? btn.disabled : null,
+        nUser: msgs.filter(function (m) { return m.className.indexOf('user') >= 0; }).length,
+        lastClass: msgs.length ? msgs[msgs.length - 1].className : '',
+        lastText: msgs.length ? msgs[msgs.length - 1].textContent : '',
+        busy: msgs.some(function (m) { return m.textContent === '正在分析…' || m.textContent === '思考中…'; }),
+        texts: msgs.map(function (m) { return { c: m.className, t: m.textContent }; }),
+      };
+    },
+  };
+
+  // 手动验收工具栏
+  function setupControls() {
+    var selPage = document.getElementById('ctl-page');
+    var selGroup = document.getElementById('ctl-group');
+    var selDataset = document.getElementById('ctl-dataset');
+    if (!selPage) return;
+    ['workload-analysis', 'kv-calculator', 'vllm-scheduler', 'host-analysis', 'home'].forEach(function (p) {
+      var o = document.createElement('option');
+      o.value = p; o.textContent = p; selPage.appendChild(o);
+    });
+    selPage.value = state.page;
+    [['gA', '合成组 A'], ['gB', '合成组 B']].forEach(function (g) {
+      var o = document.createElement('option');
+      o.value = g[0]; o.textContent = g[1]; selGroup.appendChild(o);
+    });
+    selGroup.value = state.groupId;
+    ['dsA', 'dsB', 'dsNew'].forEach(function (d) {
+      var o = document.createElement('option');
+      o.value = d; o.textContent = d; selDataset.appendChild(o);
+    });
+    selDataset.value = state.dataset;
+    selPage.onchange = function () { state.page = selPage.value; };
+    selGroup.onchange = function () {
+      var ds = selGroup.value === 'gB' ? 'dsB' : 'dsA';
+      selDataset.value = ds;
+      window.__harness.setGroup({ id: selGroup.value, name: selGroup.value === 'gB' ? '合成组 B' : '合成组 A', dataset: ds });
+    };
+    selDataset.onchange = function () { window.__harness.setDataset(selDataset.value); };
+    document.getElementById('ctl-reset').onclick = function () {
+      Object.keys(localStorage).filter(function (k) { return k.indexOf('pae:agent:v1:') === 0; })
+        .forEach(function (k) { localStorage.removeItem(k); });
+      location.reload();
+    };
+    setInterval(function () {
+      try {
+        var calls = window.__harness.getCalls();
+        var n = calls.length;
+        var names = {};
+        calls.forEach(function (c) { names[c.name] = (names[c.name] || 0) + 1; });
+        document.getElementById('ctl-calls').textContent =
+          'Profiling 调用：' + n + '（' + Object.keys(names).map(function (k) { return k + '×' + names[k]; }).join('，') + '）';
+      } catch (e) { /* ignore */ }
+    }, 800);
+  }
+  setupControls();
+
+  // 通过静态模块导入注入合成数据模块（同源）
+  var mod = document.createElement('script');
+  mod.type = 'module';
+  mod.textContent = "import * as synth from '/lib/synthetic-profiling.mjs'; window.__synthLoaded = synth; document.dispatchEvent(new Event('synth-ready'));";
+  document.addEventListener('synth-ready', function () {
+    window.__synth = window.__synthLoaded;
+    buildApis();
+    var tag = document.createElement('script');
+    tag.src = '/agent/bundle-' + bundle + '.js';
+    tag.onload = function () { window.__bundleLoaded = true; };
+    tag.onerror = function () { window.__bundleError = true; };
+    document.body.appendChild(tag);
+  });
+  document.body.appendChild(mod);
+})();
+</script>
+</body>
+</html>

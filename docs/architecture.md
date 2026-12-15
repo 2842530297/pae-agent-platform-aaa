@@ -93,9 +93,19 @@ Skill 按三级加载，启动**不**自动激活任何业务 Skill。
   → 最终 Markdown 写进右侧对话；成功后把本轮问答写入内存历史
 ```
 
-可变上下文由 **`CONTEXT_BUDGET`（默认 48k 字符）** 统一封顶，按比例切分：快照 30% / Skill 正文 15% / 对话历史 30% / fetch 暂存 25%（`BUDGET_RATIO`）。只改 `CONTEXT_BUDGET` 即可整体缩放；SYSTEM 另算。
+可变上下文由 **`CONTEXT_BUDGET`（默认 48k 字符）** 统一封顶，按比例切分：快照 30% / Skill 正文 15% / 对话历史 30% / fetch 暂存 25%（`BUDGET_RATIO`，见 `frontend/agent/src/context.js`）。只改 `CONTEXT_BUDGET` 即可整体缩放；SYSTEM 另算。
 
-跨轮会带上近期「用户问 + 助手答」（历史份额内）。`fetch_url` 成功后全文进 session **fetch 暂存**（最多 3 篇），每轮 instructions 注入「最近抓取」；未装下的部分用 `read_fetch(id, offset)` 分页。历史与暂存均按 `X-PAE-Session`（`paeReadSid`）隔离，只在本标签页内存，不落盘、不进 backend；sid 变化或刷新页面即清空。
+**按需快照**（`frontend/agent/src/snapshot.js`）：组元数据与概览按需取；重型明细按**提问意图组件**选择（hot/module/chunk/phase/file），具体算子名/第 i 次/单卡等窄查询不读热榜、其他 chunk 或模块；显存/调度/Host/网页/用法/社区问题即使已激活 `profiling-query` 也不重型。缓存键覆盖「组 id + 顶层成员槽（profiling/host/log/plot/stats/logP/logD/pdMode）+ 挂载版本 + 选择版本 + 页面 + 组件」，同名重挂载、交互选段变化都会换键，避免串快照。超限用合法结构裁剪（数组收缩 → 逐字段降级 → 最小元数据兜底），绝不产出坏 JSON。
+
+**对话历史与滚动摘要**（`frontend/agent/src/history.js` + `summary.js` + `semantic.js`）：历史按 `X-PAE-Session` + 数据组 + 数据集版本（含 Host/调度槽与挂载版本）隔离，持久化在浏览器 `localStorage`（`pae:agent:v1:*`），刷新/重开页面可恢复，不落 backend。历史超预算时，较早轮次压缩为「事实 + 轮次注记 + 关键约束/决定/待办」摘要（事实来自工具回包与快照的结构化字段，保留原始单位与卡/chunk 来源，晚近完整轮次按原文发送）；同名算子取最新测量，早期唯一事实在没有新值时保留。**restore / 切回旧组**时若持久化版本与当前不一致，旧事件同步失效（不只切组当次分支）。单轮超长输入/响应设硬上限（截断标记），总输入可验证受预算约束。同组换数据/换 Host/换调度源时旧数字从摘要与消息中移除并标注「数据已更换」。
+
+**语义摘要默认开启、阈值触发**（`semantic.js`）：无需控制台 flag。长会话（≥6 轮且较早轮次内容量达标）才调用同一 Chat Completions 网关生成滚动语义摘要，频率限制（每 3 轮至多一次）与失败退避（6 轮）保证**不每轮增加模型调用**；单独限额 3000 字符、20s 超时，失败自动降级为确定性摘要，结构化事实与真实单位始终共存。可关闭：`window.paeAgentSemanticSummary = false` 或 `localStorage['paeAgentSemanticSummary']='0'`（关闭后既不再生成也不再使用历史语义摘要）。存储损坏/配额异常时降级为内存历史并继续对话。
+
+**本轮绑定**（`main.js`）：每次提问绑定「会话 + 组 + 数据集版本」；流式/工具执行期间组或数据版本变化 → 工具越界拦截、结果丢弃（不写入新组），页面提示「数据组在分析期间已切换」。
+
+**工具回包守卫**（`frontend/agent/src/guard.js`）：单次回包 ≤ 6000 字符、单轮累计 ≤ 24000 字符（超出裁剪并标 `omitted`/`truncated`，保留量纲、卡、chunk 与续查提示）；同一工具同参在最近 2 次提问内直接回缓存（执行前判定，不重复跑本地聚合）；`search_ops` 等查询串做长度与保留词拒绝。`fetch_url` 成功后全文进 session **fetch 暂存**（最多 3 篇），每轮 instructions 注入「最近抓取」；未装下的部分用 `read_fetch(id, offset)` 分页（单页 ≤ 5000 字符）。
+
+助手模型层用 `@openai/agents` 0.23.2 + `OpenAIChatCompletionsModel`，继续走现有 Chat Completions 同源网关：SDK 自带的 Responses 压缩会话依赖 `/responses`，与本网关不兼容，所以滚动摘要与持久化由浏览器侧自研（可单测、不额外调用模型）。依赖版本以 `frontend/agent/package-lock.json` 为准。
 
 对话请求可以带 tool schema，**tool 的执行结果不经过 backend**。backend 看不到 CSV，也看不到 GiB 的中间计算。
 

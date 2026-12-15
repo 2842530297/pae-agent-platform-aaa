@@ -19,3 +19,6 @@ outputs/
 kv-cache-size-calculator.zip
 frontend/agent/node_modules/
 frontend/agent/dist/
+test/agent/out/
+# 旧版基线 bundle 可从 6b63694 重建（见 test/README.md）
+test/agent/fixtures/agent.bundle.0.3.9.js

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PAE agent harness (real PA.query)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; }
+  #chatMount { width: 360px; height: 640px; border: 1px solid #ccc; overflow: auto; margin: 12px; }
+  .pae-chat-msg { padding: 4px 8px; margin: 4px; border-radius: 4px; }
+  .pae-chat-msg.user { background: #e8f0fe; }
+  .pae-chat-msg.md, .pae-chat-msg.assistant { background: #f4f4f4; }
+  .pae-chat-msg.tool { color: #666; font-size: 12px; }
+  .pae-chat-msg.err { background: #fde8e8; color: #a00; }
+  .pae-chat-form { display: flex; gap: 4px; padding: 4px; }
+  .pae-chat-form textarea { flex: 1; height: 40px; }
+  #status { padding: 4px 12px; font-size: 12px; color: #666; }
+</style>
+</head>
+<body>
+<div id="status">真实 PA.query（profiling.js 生产实现）+ 合成最小数据集；bundle=new</div>
+<div id="chatMount"></div>
+<!-- 真实查询层与 workload 依赖（classic scripts，顺序与生产一致） -->
+<script src="/workload-analysis/js/util.js"></script>
+<script src="/workload-analysis/js/csv.js"></script>
+<script src="/workload-analysis/js/models.js"></script>
+<script src="/workload-analysis/js/structure-path.js"></script>
+<script src="/workload-analysis/js/layer-repeat.js"></script>
+<script src="/workload-analysis/js/seg.js"></script>
+<script src="/workload-analysis/js/stats.js"></script>
+<script src="/workload-analysis/js/parse.worker.js"></script>
+<script src="/workload-analysis/js/dataset.js"></script>
+<script src="/query/core.js"></script>
+<script src="/query/profiling.js"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var bundle = params.get('bundle') === 'old' ? 'old' : 'new';
+  var sid = 'cccccccccccccccccccccccccccccccc';
+  var state = { page: params.get('page') || 'workload-analysis', groupId: 'gP', groupName: '生产路径组', dataset: 'real-min', seq: 0 };
+  var profilingCalls = [];
+  var stubs = {
+    memory: {
+      get_context: function () { return { model: null, quantization: 'w8a8', device_type: 'A2', num_npus: 8, tp: 8, input_len: 8192, output_len: 1024, hasResult: true }; },
+      estimate: function () { return { ok: true, caliber: 'estimate', assumptions: { num_npus: 8, tp: 8, input_len: 8192, output_len: 1024 }, gib: { available_kv: 12.5, weight_per_rank: 4.2 }, pool: { tokens: 40960, num_blocks: 320 }, concurrency: { effective: 8, max_num_seqs: 64 } }; },
+    },
+    scheduler: {
+      get_context: function () { return { ready: true, dataset: '合成数据集', pdMode: 'colocated', params: { mnbt: 8192, mns: 64 }, metrics: { ttftMean: '0.42s', tpotMean: '0.03s' } }; },
+      simulate: function () { return { ready: true, pdMode: 'colocated', metrics: { ttftMean: '0.35s', tpotMean: '0.028s' } }; },
+    },
+    servicelog: { get_context: function () { return { ready: false, group_id: state.groupId, group_name: state.groupName, pdMode: 'colocated', params: null }; } },
+    hostcpu: { get_context: function () { return { ready: false, format: null, summary: null, threads: [] }; } },
+  };
+
+  window.PA = window.PA || {};
+  window.PA.group = {
+    activeId: function () { return state.groupId; },
+    activeName: function () { return state.groupName; },
+    requireError: function () { return null; },
+    snapshotMeta: function () {
+      return {
+        group_id: state.groupId,
+        group_name: state.groupName,
+        ready: true,
+        members: { profiling: state.dataset, log: null, plot: null, stats: null, host: null },
+        missing: [],
+        precision: { tier: 'none', pdMode: 'colocated', hasProfiling: true, hasPlot: false, deviceTable: false },
+      };
+    },
+  };
+  window.PA.md = { render: function (t) { return String(t || ''); } };
+  window.PA.query = window.PA.query || {};
+  if (!window.PA.query.get) window.PA.query.get = function (id) { return (id === 'profiling' && realProfiling) ? realProfiling : (stubs[id] || null); };
+  // 真实总线：显存/调度/Host 用桩注册（生产实现证据聚焦 profiling.js 本体）
+  try {
+    if (window.PA.query && typeof window.PA.query.register === 'function') {
+      ['memory', 'scheduler', 'servicelog', 'hostcpu'].forEach(function (id) {
+        try { window.PA.query.register(id, stubs[id]); } catch (e) { /* 已注册忽略 */ }
+      });
+    }
+  } catch (e) { /* ignore */ }
+  window.PA.agent = window.PA.agent || {};
+  window.paeUrl = function (p) { return new URL(String(p || '').replace(/^\/+/, ''), location.origin + '/').href; };
+  window.paeReadSid = function () { return sid; };
+  window.paeReadUid = function () { return 'dddddddddddddddddddddddddddddddd'; };
+  window.paePage = function () { return state.page; };
+  window.paeAgentRiskAcked = function () { return true; };
+  window.paeEnsureKv = function () {};
+  window.paeEnsureScheduler = function () {};
+  window.paeEnsureHost = function () {};
+  window.paeEnsureWorkload = function () {};
+
+  /* ---- 合成最小 CSV（真实解析/聚合/装配管线） ---- */
+  function buildCsv() {
+    var HEAD = ['Name','Start Time(us)','Duration(us)','Input Shapes','aic_mac_time(us)','aic_mac_ratio','aic_scalar_ratio','aic_mte1_ratio','aic_mte2_ratio','aic_fixpipe_ratio','aiv_vec_ratio','aiv_scalar_ratio','aiv_mte2_ratio','aiv_mte3_ratio'];
+    function row(vals) {
+      var r = new Array(HEAD.length).fill('');
+      for (var k in vals) { var i = HEAD.indexOf(k); if (i >= 0) r[i] = vals[k]; }
+      return r;
+    }
+    var rows = [];
+    rows.push(row({ 'Name': 'RooflineFillOp', 'Start Time(us)': 100, 'Duration(us)': 20 }));
+    rows.push(row({ 'Name': 'GeScalar_CastAiCore_Cast', 'Start Time(us)': 2000, 'Duration(us)': 50 }));
+    var s = 4000;
+    for (var i = 0; i < 12; i++) {
+      rows.push(row({ 'Name': 'npu_mla_prolog_v3', 'Start Time(us)': s, 'Duration(us)': 1234 }));
+      rows.push(row({ 'Name': 'MoeGatingTopKAiCore_MoeGatingTopK', 'Start Time(us)': s + 1400, 'Duration(us)': 800 }));
+      s += 2400;
+    }
+    rows.push(row({ 'Name': 'ArgMaxV2AiCore_ArgMaxV2', 'Start Time(us)': s + 200, 'Duration(us)': 100 }));
+    return HEAD.join(',') + '\n' + rows.map(function (r) { return r.join(','); }).join('\n');
+  }
+
+  var realProfiling = null;
+  var prof = window.PA.profiling;
+  if (prof) {
+    try {
+    var text = buildCsv();
+    var seg = window.PA.parse.parseText(text, 'real-min');
+    var full = window.PA.parse.parseFull(text, 'real-min');
+    var segs = new Map([['real-min', full]]);
+    var rec = window.PA.dataset.assemble({
+      form: 'whole', name: '合成最小', ranks: [{ key: 'real-min', dir: 'real-min', dp: 0, pp: 0, tp: 0, dcp: 0, ep: 0, rn: 0, seg: seg.seg }],
+      models: window.PA.models.MODELS, sem: window.PA.models.SEMANTICS,
+    });
+    var rk = rec && rec.ranks && rec.ranks[0] ? rec.ranks[0].key : 'real-min';
+    prof.bind(function () {
+      return { rec: rec, segs: segs, sel: { rk: rk, kind: 'file' }, label: rec && rec.name || '', profile: null };
+    });
+    prof.ensureRank = function (spec) {
+      var card = prof.resolveCard({ rec: rec, segs: segs }, spec);
+      if (!card || card.error) return Promise.resolve(card || { error: '请指定卡。' });
+      return Promise.resolve({ key: card.key, label: card.label, loaded: true });
+    };
+    // 计数包装：只统计真实 profiling.js 的实现被调用的次数
+    var METHODS = ['get_overview','get_phase_timings','get_module_breakdown','get_hot_ops','search_ops','compare_chunks','list_cards','get_comm','compare_cards','compare_card_chunks','get_op_instances','align_op','ensureRank'];
+    for (var i = 0; i < METHODS.length; i++) {
+      (function (m) {
+        var orig = prof[m];
+        if (typeof orig !== 'function') return;
+        prof[m] = function (args) {
+          profilingCalls.push({ t: Date.now(), name: m, args: args });
+          return orig.call(prof, args);
+        };
+      })(METHODS[i]);
+    }
+    realProfiling = prof;
+    } catch (err) {
+      window.__initError = String((err && err.stack) || err);
+      document.getElementById('status').textContent = 'INIT ERROR: ' + window.__initError.slice(0, 300);
+    }
+  } else {
+    document.getElementById('status').textContent = 'ERROR: PA.profiling 未加载';
+  }
+
+  window.__harness = {
+    state: state,
+    profilingCalls: profilingCalls,
+    getCalls: function () { return profilingCalls.map(function (c) { return { name: c.name, args: c.args }; }); },
+    resetCalls: function () { profilingCalls.length = 0; },
+    ask: function (text) {
+      var box = document.querySelector('#chatMount .pae-chat-form textarea');
+      var btn = document.querySelector('#chatMount .pae-chat-form button');
+      if (!box || !btn) return { ok: false, error: 'chat ui not mounted' };
+      box.value = text;
+      btn.click();
+      return { ok: true };
+    },
+    uiState: function () {
+      var box = document.querySelector('#chatMount .pae-chat-form textarea');
+      var btn = document.querySelector('#chatMount .pae-chat-form button');
+      var msgs = [].slice.call(document.querySelectorAll('#chatMount .pae-chat-msg'));
+      return {
+        boxDisabled: box ? box.disabled : null,
+        nUser: msgs.filter(function (m) { return m.className.indexOf('user') >= 0; }).length,
+        lastClass: msgs.length ? msgs[msgs.length - 1].className : '',
+        lastText: msgs.length ? msgs[msgs.length - 1].textContent : '',
+        busy: msgs.some(function (m) { return m.textContent === '正在分析…' || m.textContent === '思考中…'; }),
+      };
+    },
+  };
+
+  var tag = document.createElement('script');
+  tag.src = '/agent/bundle-' + bundle + '.js';
+  tag.onload = function () { window.__bundleLoaded = true; };
+  tag.onerror = function () { window.__bundleError = true; };
+  document.body.appendChild(tag);
+})();
+</script>
+</body>
+</html>

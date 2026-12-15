@@ -32,4 +32,16 @@ Skill 按 Agent Skills 三级加载（不换框架、不跑任意脚本、Profil
 
 解析只在浏览器本地完成（白名单 `tool()` → `PA.query.get('profiling'|'memory'|'scheduler')`）。无 `skill_run`。
 
+## 上下文治理（`src/` 下新模块）
+
+- `context.js`：预算与工具回包上限常量（单次 6000 字符、单轮累计 24000 字符、去重窗口 2 次提问）。
+- `snapshot.js`：按需快照——轻量元数据始终有；重型明细（模块/热算子/相位/chunk）只在负载分析页或提问命中 Profiling 关键词时构建，并按「组 + 数据集指纹」缓存（同组换数据自动失效）。
+- `history.js` + `summary.js`：对话历史按 `X-PAE-Session` + 数据组隔离，持久化在浏览器 `localStorage`（`pae:agent:v1:*`）；历史超预算时较早轮次压缩为滚动摘要（事实来自工具回包/快照结构化字段，近期完整轮次按原文保留）；同组换数据集清旧数字并标注；存储损坏/配额异常降级不崩溃。
+- `guard.js`：工具回包执行前检查（去重/累计预算/保留词拒绝）+ 执行后裁剪（保留量纲、卡、chunk 与续查标记）。
+- `metrics.js`：浏览器侧指标采集（`window.__paeAgentMetrics`），供 `test/agent` 对照测试读取。
+
+模型层用 `@openai/agents` 0.23.2 + `OpenAIChatCompletionsModel`，继续走 Chat Completions 同源网关（SDK 自带的 Responses 压缩依赖 `/responses`，与本网关不兼容，滚动摘要由浏览器侧自研）。
+
+测试：`test/agent/unit/*`（纯 Node 单测）与 `test/agent/browser-compare.test.mjs`（真实 Edge/Chrome + 本地 mock 网关，旧/新 bundle 同条件对照）；`node test/agent/accept.mjs` 提供独立端口人工验收入口。
+
 架构见 [docs/architecture.md](../../docs/architecture.md)。新增 Skill、工具或页面见 [docs/extending.md](../../docs/extending.md)。

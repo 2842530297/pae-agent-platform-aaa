@@ -26,7 +26,19 @@ function ok(cond, msg) {
   console.error('  ✗ ' + msg);
 }
 
-var text = execFileSync('unzip', ['-p', ZIP, INNER], { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' });
+function readZipText(zip, inner) {
+  try {
+    return execFileSync('unzip', ['-p', zip, inner], { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' });
+  } catch (e) {
+    // Windows 无 unzip 时回退到 venv/system python 的 zipfile（保持同一读取语义）
+    var py = [path.join(__dirname, '..', '..', '.venv', 'Scripts', 'python.exe'), 'python3', 'python']
+      .find(function (p) { return p === 'python3' || p === 'python' || fs.existsSync(p); });
+    var script = 'import sys,zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))';
+    return execFileSync(py, ['-c', script, zip, inner], { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' });
+  }
+}
+
+var text = readZipText(ZIP, INNER);
 ok(text.startsWith('Device_id,Model ID,'), '表头以 Device_id,Model ID 开头');
 
 var rows = csv.parseCsvText(text);

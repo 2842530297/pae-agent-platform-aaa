@@ -1,6 +1,13 @@
 import { Agent, OpenAIChatCompletionsModel, run, tool } from '@openai/agents';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import { capChars, estimateTokens } from './context.js';
+import { HistoryStore } from './history.js';
+import { ToolGuard } from './guard.js';
+import { SnapshotBuilder, defaultSlim } from './snapshot.js';
+import { makeMetrics } from './metrics.js';
+import { MountRevisions, schedRecordFingerprint, hostRecordFingerprint } from './revise.js';
+import { semanticSummarize } from './semantic.js';
 
 function paeUrl(path) {
   if (typeof window !== 'undefined' && typeof window.paeUrl === 'function') return window.paeUrl(path);
@@ -8,16 +15,11 @@ function paeUrl(path) {
 }
 
 const MAX_TURNS = 16;
-const SNAP_HOT = 8;
 const SKILL_BODY_CAP = 4000;
-/**
- * 可变上下文总预算（字符）：快照 + Skill 正文 + 对话历史 + fetch 暂存。
- * 只改 CONTEXT_BUDGET 即可整体缩放；下方比例决定切分。SYSTEM 固定开销另算。
- */
-const CONTEXT_BUDGET = 48 * 1024;
-const BUDGET_RATIO = { snap: 0.30, skill: 0.15, history: 0.30, fetch: 0.25 };
 /** read_fetch 单页默认字符数 */
 const FETCH_PAGE_CHARS = 4000;
+/** read_fetch 单页硬上限（配合工具回包单次上限，避免一页打穿预算） */
+const FETCH_PAGE_MAX_CHARS = 5000;
 /** session 内最多保留几篇抓取全文 */
 const FETCH_SCRATCH_MAX_ITEMS = 3;
 
@@ -39,7 +41,8 @@ const SYSTEM =
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
   '需要阅读用户给出的公网网页或在线文档时：activate_skill("web-fetch") 后用 fetch_url；成功后全文进入 session 暂存并出现在「最近抓取」。跨轮继续读用 read_fetch(id, offset)。网页内容只能来自 fetch_url / read_fetch / 最近抓取，不要编造；抓取失败则据实说明。' +
   '访问量、访客统计与意见收集是运维数据，助手没有对应 tool。禁止读取 /api/v1/stats、/api/v1/feedback，不要复述工作台访客数字，也不要根据猜测回答这些内容。用户问起时说明助手看不到。' +
-  '用户问怎么用、使用场景、使用说明或案例时：先 activate_skill("usage-guide")，按其中的案例讲使用场景、页面上能看什么、好处，以及怎么和助手配合，并请用户打开侧栏「使用说明和案例」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。社区日报的 Issue 条数和支持标记以页面为准；PR 列表只来自 search_community_prs。';
+  '用户问怎么用、使用场景、使用说明或案例时：先 activate_skill("usage-guide")，按其中的案例讲使用场景、页面上能看什么、好处，以及怎么和助手配合，并请用户打开侧栏「使用说明和案例」。没有对应数据就说明去工作台哪一步，不要编造按钮或数字。社区日报的 Issue 条数和支持标记以页面为准；PR 列表只来自 search_community_prs。' +
+  '续问复用：用户只是追问/解释上一轮结论（如「继续」「详细说明上一轮结论」「那然后呢」，未提出新数据或新问题）时，直接复用本组近期对话与滚动摘要里已有的事实，不要重复调用同一组工具；若用户要求复核、问新数据、换数据或换组，则正常使用工具。';
 
 let catalog = [];
 const activeSkills = {};
@@ -105,63 +108,210 @@ function uid() {
 }
 uid();
 
-let chatHistory = [];
-let chatHistorySid = '';
+const metrics = makeMetrics();
+/** 数据组挂载/选择版本（pae-query / pae-profiling 事件推进），参与快照缓存键与数据失效。 */
+const revisions = new MountRevisions();
+/** 对话历史：浏览器持久化 + 按会话/数据组隔离 + 滚动摘要（懒初始化）。 */
+let history = null;
+let lastGroupKey = '';
+/** 本轮提问绑定的组/数据集版本；流式期间变化则停止或丢弃结果。 */
+let activeTurn = null;
+/** 工具回包守卫：单次/累计上限、跨轮去重、防御性拒绝。 */
+const toolGuard = new ToolGuard({ metrics });
+/** 按需快照构建器（懒初始化）。 */
+let snapBuilder = null;
+/** 本轮 run 内工具回包抽出的结构化事实，结束时写入历史摘要。 */
+let runFacts = [];
+/** 可选语义摘要器（Chat Completions 兼容；失败自动回退确定性摘要）。 */
+let semanticSummarizer = null;
+let fetchScratchSid = '';
 /** @type {{ id: number, url: string, final_url: string, text: string }[]} */
 let fetchScratch = [];
 let fetchScratchSeq = 0;
 
 function contextCaps() {
-  return {
-    snap: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.snap),
-    skill: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.skill),
-    history: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.history),
-    fetch: Math.floor(CONTEXT_BUDGET * BUDGET_RATIO.fetch),
-  };
+  return capChars();
 }
 
 function syncSessionSid() {
   const s = sid();
-  if (s !== chatHistorySid) {
-    chatHistory = [];
+  if (s !== fetchScratchSid) {
     fetchScratch = [];
     fetchScratchSeq = 0;
-    chatHistorySid = s;
+    fetchScratchSid = s;
   }
 }
 
-function chatHistoryChars(msgs) {
-  let n = 0;
-  for (let i = 0; i < msgs.length; i++) n += String(msgs[i].content || '').length;
-  return n;
+function groupKey() {
+  const meta = groupSnap();
+  return (meta && meta.group_id) || '';
 }
 
-/** Drop oldest messages until sum(content) + reserve ≤ history budget. */
-function trimChatHistory(msgs, reserve) {
-  const out = msgs.slice();
-  let budget = contextCaps().history - (reserve > 0 ? reserve : 0);
-  if (budget < 0) budget = 0;
-  while (out.length && chatHistoryChars(out) > budget) out.shift();
-  return out;
+function datasetTagOf() {
+  const meta = groupSnap();
+  const m = (meta && meta.members) || {};
+  const gid = (meta && meta.group_id) || '';
+  const slots = ['profiling', 'host', 'log', 'plot', 'stats', 'logP', 'logD', 'pdMode']
+    .map((k) => String(m[k] == null ? '' : m[k]));
+  return slots.join('|') + '|rev:' + revisions.get(gid) + '|sel:' + revisions.getSelection(gid) + '|' + storedDataFingerprint();
 }
 
-function chatHistoryToInput(msgs) {
-  return msgs.map((m) => {
-    if (m.role === 'assistant') {
-      return {
-        role: 'assistant',
-        status: 'completed',
-        content: [{ type: 'output_text', text: String(m.content || '') }],
-      };
+/** 底层存储记录指纹（同步可读的壳侧当前状态）：区分「真实换数据」与「页面刷新/同源激活」。
+ *  同组成员只记录展示名；换同名文件时靠调度记录/ Host 记录的底层内容差异识别。 */
+function storedDataFingerprint() {
+  const parts = [];
+  try {
+    const sch = (typeof window !== 'undefined' && window.PA && window.PA.host && typeof window.PA.host.currentScheduler === 'function')
+      ? window.PA.host.currentScheduler() : null;
+    parts.push('sched:' + schedRecordFingerprint(sch));
+  } catch (e) { parts.push('sched:'); }
+  try {
+    const h = (typeof window !== 'undefined' && window.PA && window.PA.hostTrace && typeof window.PA.hostTrace.current === 'function')
+      ? window.PA.hostTrace.current() : null;
+    parts.push('host:' + hostRecordFingerprint(h));
+  } catch (e) { parts.push('host:'); }
+  return parts.join('|');
+}
+
+/** 轮次身份：组 + 成员身份（不含挂载/选择版本）。页面加载产生的 pae-query 版本变化
+ *  不应把进行中的一轮判成「切组」；真实换数据由成员槽变化体现。 */
+function turnIdentity() {
+  const meta = groupSnap();
+  const m = (meta && meta.members) || {};
+  const slots = ['profiling', 'host', 'log', 'plot', 'stats', 'logP', 'logD', 'pdMode']
+    .map((k) => String(m[k] == null ? '' : m[k]));
+  return ((meta && meta.group_id) || '') + '|' + slots.join('|') + '|' + storedDataFingerprint();
+}
+
+function ensureSemantic() {
+  if (semanticSummarizer) return semanticSummarizer;
+  // 默认开启；显式关闭：window.paeAgentSemanticSummary === false 或 localStorage 'paeAgentSemanticSummary' === '0'
+  const disabled = (typeof window !== 'undefined') && (
+    window.paeAgentSemanticSummary === false
+    || (() => { try { return localStorage.getItem('paeAgentSemanticSummary') === '0'; } catch (e) { return false; } })()
+  );
+  const enabled = !disabled;
+  if (!enabled) { semanticSummarizer = null; return null; }
+  semanticSummarizer = (historyText) => semanticSummarize({
+    fetchFn: (url, init) => fetch(url, init),
+    url: apiBase() + '/chat/completions',
+    headers: { 'X-PAE-Session': sid() },
+    historyText,
+    // 真模型非流摘要可能超过 20s；用覆盖实测的有界默认值（90s），避免误杀。
+    timeoutMs: 90000,
+  }).then((r) => (r.ok ? r.text : null));
+  return semanticSummarizer;
+}
+
+/** 会话/数据组切换检测：换组换存储；同组换数据集版本清旧数字。 */
+function ensureHistory() {
+  const gid = groupKey();
+  const tag = datasetTagOf();
+  const key = sid() + '|' + gid + '|' + tag;
+  if (!history) {
+    history = new HistoryStore({
+      sid: sid(), groupId: gid, datasetTag: tag,
+      semantic: ensureSemantic() || undefined,
+      onSemanticCommit: (info) => metrics.record('semantic_committed', info),
+    }).restore();
+    lastGroupKey = key;
+    metrics.record('history', { restored: true, groupId: gid, datasetTag: tag });
+  } else if (key !== lastGroupKey) {
+    const groupChanged = (sid() + '|' + gid) !== lastGroupKey.split('|').slice(0, 2).join('|');
+    history.switchTo({ sid: sid(), groupId: gid, datasetTag: tag });
+    toolGuard.resetSessionCache();
+    lastGroupKey = key;
+    metrics.record('history', { switched: true, groupChanged, groupId: gid, datasetTag: tag });
+  }
+  if (history.summaryFailed) {
+    metrics.record('history', { summaryFailed: true });
+  }
+  // 开关变化（启用/关闭）即时生效：关闭时丢弃历史语义摘要与 in-flight 结果。
+  history.setSemantic(ensureSemantic() || null);
+  return history;
+}
+
+/** 本轮提问开始：绑定组与数据集版本，供工具越界判断与结果落库。 */
+function beginTurn(userText) {
+  syncSessionSid();
+  const h = ensureHistory();
+  const key = sid() + '|' + turnIdentity();
+  activeTurn = {
+    key,
+    store: h,
+    groupId: groupKey(),
+    datasetTag: datasetTagOf(),
+    aborted: false,
+    started: Date.now(),
+  };
+  return activeTurn;
+}
+
+function currentTurnKey() {
+  return sid() + '|' + turnIdentity();
+}
+
+/** 组/数据版本在流式期间变化：工具越界拦截 + 结果丢弃。 */
+function turnMismatch() {
+  return !activeTurn || activeTurn.key !== currentTurnKey();
+}
+
+async function askInput(userText) {
+  const h = activeTurn && activeTurn.store ? activeTurn.store : ensureHistory();
+  const built = await h.inputForAsk(userText);
+  metrics.record('ask', {
+    userText: String(userText || '').slice(0, 200),
+    summaryChars: built.summary.length,
+    recentTurns: built.recentTurns,
+    inputChars: built.chars,
+    tokensEstimate: estimateTokens(built.summary + built.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')),
+  });
+  return built.messages;
+}
+
+/** 工具回包守卫包装：限制单次/累计、去重、拒绝无关查询，并抽取事实进摘要。 */
+function gt(name, spec) {
+  const orig = spec.execute;
+  const queryCheck = /^(search_ops|search_host_apis)$/.test(name);
+  return tool({
+    ...spec,
+    execute: async (args) => {
+      if (turnMismatch()) {
+        if (activeTurn) activeTurn.aborted = true;
+        const out = JSON.stringify({ error: '数据组在分析期间已切换，本轮已停止；请在新数据组重新提问', dropped: true });
+        return out;
+      }
+      const pre = toolGuard.precheck(name, args, { queryCheck });
+      if (pre) {
+        if (pre.facts && pre.facts.length) runFacts.push(...pre.facts);
+        return pre.out;
+      }
+      const raw = String((await orig(args)) || '');
+      if (turnMismatch()) {
+        if (activeTurn) activeTurn.aborted = true;
+        return JSON.stringify({ error: '数据组在分析期间已切换，本轮已停止；请在新数据组重新提问', dropped: true });
+      }
+      const r = toolGuard.complete(name, args, raw, { queryCheck });
+      if (r.facts && r.facts.length && Array.isArray(runFacts)) runFacts.push(...r.facts);
+      return r.out;
     }
-    return { role: 'user', content: String(m.content || '') };
   });
 }
 
 function appendChatTurn(userText, assistantText) {
-  chatHistory.push({ role: 'user', content: String(userText || '') });
-  chatHistory.push({ role: 'assistant', content: String(assistantText || '') });
-  chatHistory = trimChatHistory(chatHistory, 0);
+  const t = activeTurn;
+  if (!t || turnMismatch()) {
+    metrics.record('turn_dropped', { userText: String(userText || '').slice(0, 80) });
+    return null;
+  }
+  const turnNo = t.store.appendTurn({
+    userText: String(userText || ''),
+    assistantText: String(assistantText || ''),
+    facts: runFacts,
+    datasetTag: t.datasetTag,
+  });
+  metrics.record('turn', { turn: turnNo, facts: runFacts.length, groupId: t.groupId });
+  return turnNo;
 }
 
 function storeFetchScratch(data) {
@@ -221,7 +371,7 @@ function readFetchPage(id, offset, maxChars) {
     });
   }
   const off = Math.max(0, Number(offset) || 0);
-  const n = Math.min(16000, Math.max(500, Number(maxChars) || FETCH_PAGE_CHARS));
+  const n = Math.min(FETCH_PAGE_MAX_CHARS, Math.max(500, Number(maxChars) || FETCH_PAGE_CHARS));
   const chunk = item.text.slice(off, off + n);
   const next = off + chunk.length;
   return JSON.stringify({
@@ -398,104 +548,24 @@ function j(fn, args) {
   }
 }
 
-function slimMod(m) {
-  if (!m || m.error) return m;
-  return {
-    scope: m.scope, card: m.card || null, cardKey: m.cardKey || null, chunkK: m.chunkK, total: m.total,
-    items: (m.items || []).slice(0, 8).map((x) => ({
-      key: x.key, label: x.label, dur: x.dur, pct: x.pct, n: x.n,
-    })),
-  };
-}
-
-function slimHot(h) {
-  if (!h || h.error) return h;
-  return {
-    scope: h.scope, card: h.card || null, cardKey: h.cardKey || null,
-    nGroups: h.nGroups, totalDur: h.totalDur,
-    ops: (h.ops || []).map((o) => ({
-      name: o.name, shapes: o.shapes, count: o.count, dur: o.durTotal,
-    })),
-  };
-}
-
-function slimOv(ov) {
-  if (!ov || ov.error) return ov;
-  const ranges = ov.ranges;
-  return {
-    name: ov.name, form: ov.form, confidence: ov.confidence, model: ov.model,
-    layers: ov.layers, stages: ov.stages, chunks: ov.chunks,
-    defaultCard: ov.defaultCard || null,
-    cardN: Array.isArray(ov.cards) ? ov.cards.length : 0,
-    cards: (ov.cards || []).slice(0, 12).map((c) => ({
-      key: c.key, label: c.label, pp: c.pp, tp: c.tp, ep: c.ep,
-      representative: !!c.representative, commOnly: !!c.commOnly, loaded: !!c.loaded,
-    })),
-    currentScope: ov.currentScope, selection: ov.selection,
-    warnings: (ov.warnings || []).slice(0, 4),
-    rangeN: Array.isArray(ranges) ? ranges.length : 0,
-    phases: ov.phases || null,
-  };
-}
-
-function buildSnapshot() {
-  const meta = groupSnap();
-  if (!meta.group_id) {
-    return {
-      ready: false,
-      error: '请先新建并选择数据组',
-      group_id: null,
-      group_name: null,
-      members: {},
-      missing: meta.missing || ['profiling', 'log', 'plot', 'stats'],
-    };
+/** 按需快照：轻量元数据始终有；重型明细只在相关页/意图/已激活时构建，按数据集指纹缓存。 */
+function ensureSnapBuilder() {
+  if (!snapBuilder) {
+    snapBuilder = new SnapshotBuilder({
+      groupSnap: () => groupSnap(),
+      queryApi: () => queryApi(),
+      pageFn: () => currentPage(),
+      activatedFn: () => !!activeSkills['profiling-query'] || skillDeclares('get_hot_ops'),
+      revs: () => revisions.snapshot(groupKey()),
+      metrics,
+      slim: defaultSlim,
+    });
   }
-  const snap = {
-    ready: true,
-    group_id: meta.group_id,
-    group_name: meta.group_name,
-    members: meta.members || {},
-    missing: meta.missing || [],
-    precision: meta.precision || null,
-  };
-  const api = queryApi();
-  if (api && meta.members && meta.members.profiling) {
-    const ov = slimOv(api.get_overview({}));
-    snap.overview = ov;
-    if (typeof api.get_phase_timings === 'function') {
-      const ph = api.get_phase_timings({});
-      if (ph && !ph.error) {
-        snap.devicePhases = {
-          nPrefill: ph.nPrefill, nDecode: ph.nDecode,
-          prefillMean: ph.prefill && ph.prefill.mean,
-          decodeMean: ph.decode && ph.decode.mean,
-          mixedPrefillMayIncludeDecode: !!ph.mixedPrefillMayIncludeDecode,
-          note: ph.note
-        };
-      }
-    }
-    snap.modules = slimMod(api.get_module_breakdown({}));
-    snap.hotOps = slimHot(api.get_hot_ops({ topN: SNAP_HOT }));
-    snap.hotOpsFile = slimHot(api.get_hot_ops({ topN: SNAP_HOT, scope: 'file' }));
-    const nChunk = ov && ov.chunks ? +ov.chunks : 0;
-    if (nChunk > 1) {
-      const lim = Math.min(nChunk, 6);
-      snap.chunkModules = [];
-      for (let k = 1; k <= lim; k++) snap.chunkModules.push(slimMod(api.get_module_breakdown({ chunkK: k })));
-      if (nChunk > lim) snap.chunkModulesOmitted = nChunk - lim;
-    }
-    let s = JSON.stringify(snap);
-    const snapCap = contextCaps().snap;
-    while (s.length > snapCap && snap.hotOps && snap.hotOps.ops && snap.hotOps.ops.length > 3) {
-      snap.hotOps.ops.pop();
-      snap.hotOps.truncated = true;
-      s = JSON.stringify(snap);
-    }
-    if (s.length > snapCap) {
-      snap.snapshotTruncated = true;
-    }
-  }
-  return snap;
+  return snapBuilder;
+}
+
+function buildSnapshot(userText) {
+  return ensureSnapBuilder().build({ userText });
 }
 
 function findSkill(id) {
@@ -627,15 +697,13 @@ function makeTools() {
   const enabled = (name) => () => skillDeclares(name);
   const cardArg = z.string().optional().nullable().describe('卡：label、rank 号或 key。不传则用默认卡');
   const local = [
-    tool({
-      name: 'get_overview',
+    gt('get_overview', {      name: 'get_overview',
       description: '当前数据集概览。提问时已附快照，一般不必再调。',
       parameters: z.object({}),
       execute: async () => j(q().get_overview, {}),
       isEnabled: enabled('get_overview'),
     }),
-    tool({
-      name: 'get_module_breakdown',
+    gt('get_module_breakdown', {      name: 'get_module_breakdown',
       description: '模块耗时拆分。当前范围已在快照中；传入 chunkK 可看快照未覆盖的 chunk。传 card 查看指定卡。',
       parameters: z.object({
         chunkK: z.number().int().positive().optional().nullable(),
@@ -648,8 +716,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_module_breakdown'),
     }),
-    tool({
-      name: 'get_hot_ops',
+    gt('get_hot_ops', {      name: 'get_hot_ops',
       description: '耗时最高的算子。默认卡的 Top 已在快照中。整体看这张卡传 scope=file。其他卡传 card。',
       parameters: z.object({
         topN: z.number().int().min(1).max(50).optional().nullable(),
@@ -663,8 +730,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_hot_ops'),
     }),
-    tool({
-      name: 'search_ops',
+    gt('search_ops', {      name: 'search_ops',
       description: '按算子 Name 或 Input Shapes 子串搜索。传 card 搜索指定卡，通信核可搜 hcom 或 Hccl。',
       parameters: z.object({
         q: z.string(),
@@ -679,8 +745,7 @@ function makeTools() {
       },
       isEnabled: enabled('search_ops'),
     }),
-    tool({
-      name: 'compare_chunks',
+    gt('compare_chunks', {      name: 'compare_chunks',
       description: '比较两个 chunk 的模块耗时差。默认比较默认卡的 chunk 1 与 2。传 card 比较指定卡。',
       parameters: z.object({
         a: z.number().int().positive().optional().nullable(),
@@ -694,15 +759,13 @@ function makeTools() {
       },
       isEnabled: enabled('compare_chunks'),
     }),
-    tool({
-      name: 'list_cards',
+    gt('list_cards', {      name: 'list_cards',
       description: '列出本次 Profiling 的卡：label、pp/tp/ep、是否代表卡、算子明细是否已解析。',
       parameters: z.object({}),
       execute: async () => j(q().list_cards, {}),
       isEnabled: enabled('list_cards'),
     }),
-    tool({
-      name: 'get_comm',
+    gt('get_comm', {      name: 'get_comm',
       description: '某张卡上的集合通信核（hcom / Hccl / allReduce / allGather / alltoall / reduceScatter）。传 card 指定卡，不传则用默认卡。MoE dispatch/combine 不在这里，用 get_hot_ops。',
       parameters: z.object({
         card: cardArg,
@@ -715,8 +778,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_comm'),
     }),
-    tool({
-      name: 'compare_cards',
+    gt('compare_cards', {      name: 'compare_cards',
       description: '对比多张卡的总耗时、通信耗时和热算子。每张卡带 pp、totalUs、commUs。传 a/b 或 cards。都不传时对比最多 8 张已导入的卡。',
       parameters: z.object({
         a: z.string().optional().nullable().describe('第一张卡'),
@@ -753,8 +815,7 @@ function makeTools() {
       },
       isEnabled: enabled('compare_cards'),
     }),
-    tool({
-      name: 'compare_card_chunks',
+    gt('compare_card_chunks', {      name: 'compare_card_chunks',
       description: '按模型 chunk 跨卡比快慢：每段谁慢、slowN/dragUs、以及 kind（hostGap=Host/PyTorch 空隙、compute=设备核、wait=快卡在通信里等）。问快慢卡优先用这个。cause=hostGap 时不要用整段 api_statistic launch 合计来否定 HostBound。',
       parameters: z.object({
         cards: z.array(z.string()).max(32).optional().nullable(),
@@ -785,8 +846,7 @@ function makeTools() {
       },
       isEnabled: enabled('compare_card_chunks'),
     }),
-    tool({
-      name: 'get_op_instances',
+    gt('get_op_instances', {      name: 'get_op_instances',
       description: '某算子在各卡上的每一次调用：完整名字、shape、绝对 startUs 和 durUs。时间是 CSV 的 Start Time，不按各卡 minStart 归零。传 q，可选 cards、t0、t1。每卡最多 30 条。',
       parameters: z.object({
         q: z.string().describe('算子名子串'),
@@ -819,8 +879,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_op_instances'),
     }),
-    tool({
-      name: 'align_op',
+    gt('align_op', {      name: 'align_op',
       description: '按调用位置对比同名算子：各卡按开始时间排序后的第 i 次是同一位置，即使开始时间不同。传 q，可选 cards、index（从 1 开始，只看这一次）、offset。多出来的次数在 unmatchedN。',
       parameters: z.object({
         q: z.string().describe('算子名子串'),
@@ -852,8 +911,7 @@ function makeTools() {
       },
       isEnabled: enabled('align_op'),
     }),
-    tool({
-      name: 'get_host_apis',
+    gt('get_host_apis', {      name: 'get_host_apis',
       description: '某张卡 Host 侧 api_statistic.csv 里耗时最高的接口。传 card 指定卡，可选 level（acl / node / communication）和 topN。文件在挂载 Profiling 时留存，查询时解析。已经挂过的目录需要重新挂载一次。数字不是设备算子耗时。',
       parameters: z.object({
         card: cardArg,
@@ -877,8 +935,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_host_apis'),
     }),
-    tool({
-      name: 'search_host_apis',
+    gt('search_host_apis', {      name: 'search_host_apis',
       description: '在某张卡的 api_statistic.csv 里按 API 名搜索。传 q，可选 card、level、topN。',
       parameters: z.object({
         q: z.string().describe('API 名子串'),
@@ -903,8 +960,7 @@ function makeTools() {
       },
       isEnabled: enabled('search_host_apis'),
     }),
-    tool({
-      name: 'compare_host_apis',
+    gt('compare_host_apis', {      name: 'compare_host_apis',
       description: '对比多张卡的 Host 接口。传 q 时比较这个 API；不传 q 时比较各卡 Host 接口总耗时和前 5 个。传 cards，或不传则最多 8 张卡。',
       parameters: z.object({
         q: z.string().optional().nullable().describe('API 名子串'),
@@ -943,8 +999,7 @@ function makeTools() {
     }),
   ];
   const meta = [
-    tool({
-      name: 'list_skills',
+    gt('list_skills', {      name: 'list_skills',
       description: 'Discovery：列出 Skill 的 id、名称与描述。需要全文时用 activate_skill。',
       parameters: z.object({}),
       execute: async () => JSON.stringify({
@@ -954,14 +1009,12 @@ function makeTools() {
         active: Object.keys(activeSkills),
       }),
     }),
-    tool({
-      name: 'activate_skill',
+    gt('activate_skill', {      name: 'activate_skill',
       description: 'Activation：按 id 读取 SKILL.md，并启用该 Skill 声明的 tools。',
       parameters: z.object({ id: z.string().describe('Skill 目录名，如 kv-calculator 或 profiling-query') }),
       execute: async ({ id }) => activateSkill(id),
     }),
-    tool({
-      name: 'read_skill_file',
+    gt('read_skill_file', {      name: 'read_skill_file',
       description: 'Execution：读取已激活 Skill 的 references/ 补充材料。',
       parameters: z.object({
         id: z.string().describe('已激活的 Skill id'),
@@ -972,8 +1025,7 @@ function makeTools() {
     }),
   ];
   const mem = [
-    tool({
-      name: 'get_servicelog_context',
+    gt('get_servicelog_context', {      name: 'get_servicelog_context',
       description: '读取当前数据组服务化日志映射后的 KV 预填参数（模型/DP/TP/PP/EP、mml/mns、KV 锚点）。不打开显存页。无日志时 ready=false。',
       parameters: z.object({}),
       execute: async () => {
@@ -990,8 +1042,7 @@ function makeTools() {
       },
       isEnabled: () => servicelogMounted(),
     }),
-    tool({
-      name: 'get_memory_context',
+    gt('get_memory_context', {      name: 'get_memory_context',
       description: '读取显存页当前状态：已选模型、设备、卡数、TP、长度，以及 profiling / servicelog 预填。不算 GiB。',
       parameters: z.object({}),
       execute: async () => {
@@ -1001,8 +1052,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_memory_context'),
     }),
-    tool({
-      name: 'estimate_memory',
+    gt('estimate_memory', {      name: 'estimate_memory',
       description: '用页面同一套本地公式估算每 rank 可用 KV 与预算链（GiB）。可覆盖 tp / 卡数 / 长度 / 量化。失败则返回 error，不要编造数字。',
       parameters: z.object({
         tp: z.number().int().positive().optional().nullable(),
@@ -1034,8 +1084,7 @@ function makeTools() {
     }),
   ];
   const sched = [
-    tool({
-      name: 'get_scheduler_context',
+    gt('get_scheduler_context', {      name: 'get_scheduler_context',
       description: '读取调度仿真页当前状态：数据集、pdMode、precision、服务化参数、最近一次仿真指标。不算新的 what-if。',
       parameters: z.object({}),
       execute: async () => {
@@ -1047,8 +1096,7 @@ function makeTools() {
       },
       isEnabled: enabled('get_scheduler_context'),
     }),
-    tool({
-      name: 'simulate_scheduler',
+    gt('simulate_scheduler', {      name: 'simulate_scheduler',
       description: '用页面同一套本地引擎做调度 what-if。可覆盖 mnbt / mns / KV / 到达模式。返回含 precision。失败则返回 error，不要编造 TTFT/TPOT。',
       parameters: z.object({
         mnbt: z.number().int().positive().optional().nullable(),
@@ -1079,8 +1127,7 @@ function makeTools() {
     }),
   ];
   const host = [
-    tool({
-      name: 'get_host_context',
+    gt('get_host_context', {      name: 'get_host_context',
       description: '读取 Host 分析页当前解析结果：文件、format、summary、已选线程与 Top 列表。时长单位微秒。尚未在本地打开 trace 时 ready=false。',
       parameters: z.object({}),
       execute: async () => {
@@ -1092,8 +1139,7 @@ function makeTools() {
     }),
   ];
   const link = [
-    tool({
-      name: 'skill_detect',
+    gt('skill_detect', {      name: 'skill_detect',
       description: '读取 Skill 入口。显存计算 / 调度仿真 / Host分析返回平台页 hash。',
       parameters: z.object({ skill_id: z.string().describe('如 kv-calculator') }),
       execute: async ({ skill_id }) => detectSkill({ skill_id }),
@@ -1101,8 +1147,7 @@ function makeTools() {
     }),
   ];
   const web = [
-    tool({
-      name: 'fetch_url',
+    gt('fetch_url', {      name: 'fetch_url',
       description: '通过平台后端拉取公网 HTTPS 页面/文档。全文写入 session 暂存并出现在提示「最近抓取」；返回含 id 与短 preview。需已 activate_skill("web-fetch")。',
       parameters: z.object({
         url: z.string().describe('https URL'),
@@ -1160,8 +1205,7 @@ function makeTools() {
       },
       isEnabled: enabled('fetch_url'),
     }),
-    tool({
-      name: 'read_fetch',
+    gt('read_fetch', {      name: 'read_fetch',
       description: '分页读取 session 暂存的抓取正文。省略 id 则读最近一篇；用 offset / next_offset 翻页。',
       parameters: z.object({
         id: z.number().int().positive().optional().nullable(),
@@ -1173,8 +1217,7 @@ function makeTools() {
     }),
   ];
   const community = [
-    tool({
-      name: 'search_community_prs',
+    gt('search_community_prs', {      name: 'search_community_prs',
       description: '按模型或特性读取社区日报最近的 PR。没指定时间时不要传 days，接口默认近 30 天；用户说了天数再传 days，最长 30。model 用 Profiling 的 overview.model。feature 只用特性目录里的名称，如 MTP、量化。功能、性能、修复、其他是模型页分类，用 category（performance / feature / bugfix / other）。category=performance 时，items 是性能栏，relatedFeatures 是同期命中特性、页面未标成性能的 PR。每条结果的 categoryName 与页面词条一致，features 是命中的特性。编号、标题和链接只引用返回结果。',
       parameters: z.object({
         model: z.string().optional().nullable(),
@@ -1235,7 +1278,8 @@ async function* eventsOf(stream) {
   }
 }
 
-function makeAgent() {
+function makeAgent(snapEntry) {
+  const snap = snapEntry && snapEntry.snap ? snapEntry.snap : snapEntry;
   const client = new OpenAI({
     apiKey: 'browser',
     baseURL: apiBase(),
@@ -1244,7 +1288,7 @@ function makeAgent() {
   });
   return new Agent({
     name: 'ProfilingAnalyst',
-    instructions: systemWithSnap(buildSnapshot()),
+    instructions: systemWithSnap(snap),
     model: new OpenAIChatCompletionsModel(client, 'profiling'),
     tools: makeTools(),
   });
@@ -1294,7 +1338,7 @@ function mount() {
   host.setAttribute('data-pae-chat', '1');
 
   const wrap = el('div', 'pae-chat');
-  const hint = el('div', 'pae-chat-hint', '可问负载分析、显存或调度。聚合结果会发给外网模型分析。');
+  const hint = el('div', 'pae-chat-hint', '可问负载分析、显存或调度。聚合结果会发给外网模型分析；对话记录只存在本机浏览器。');
   const log = el('div', 'pae-chat-log');
   const form = el('div', 'pae-chat-form');
   const box = document.createElement('textarea');
@@ -1340,7 +1384,7 @@ function mount() {
     } else if (!ready) {
       hint.textContent = '可问显存计算，或先在工作台创建数据组并挂载 Profiling 再问热算子。聚合结果会发给外网模型。';
     } else {
-      hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成；回答由外网模型生成。';
+      hint.textContent = '可询问热算子、模块耗时、chunk 对比，或显存计算。查询在浏览器完成；回答由外网模型生成；对话记录只存在本机浏览器。';
     }
   }
 
@@ -1383,10 +1427,15 @@ function mount() {
       paintId = 0;
     };
     try {
-      syncSessionSid();
-      const prior = trimChatHistory(chatHistory, text.length);
-      const input = chatHistoryToInput(prior).concat([{ role: 'user', content: text }]);
-      const agent = makeAgent();
+      beginTurn(text);
+      const input = await askInput(text);
+      const snapEntry = buildSnapshot(text);
+      metrics.record('snapshot', {
+        heavy: snapEntry.heavy, fromCache: snapEntry.fromCache, calls: snapEntry.calls,
+      });
+      const agent = makeAgent(snapEntry);
+      toolGuard.beginRun();
+      runFacts = [];
       const stream = await run(agent, input, { maxTurns: MAX_TURNS, stream: true });
       const rs = eventStream(stream);
       const iterable = rs && typeof rs[Symbol.asyncIterator] === 'function' ? rs : eventsOf(stream);
@@ -1402,19 +1451,20 @@ function mount() {
         });
       };
       for await (const ev of iterable) {
+        const aborted = activeTurn && activeTurn.aborted;
         if (ev.type === 'raw_model_stream_event') {
           const data = ev.data;
-          if (data && data.type === 'output_text_delta' && data.delta) {
+          if (!aborted && data && data.type === 'output_text_delta' && data.delta) {
             acc += data.delta;
             schedulePaint();
-          } else if (!acc && data && data.type === 'model') {
+          } else if (!aborted && !acc && data && data.type === 'model') {
             const delta = data.event && data.event.choices && data.event.choices[0] && data.event.choices[0].delta;
             if (delta && (delta.reasoning_content || delta.reasoning)) {
               pending.className = 'pae-chat-msg tool';
               pending.textContent = '思考中…';
             }
           }
-        } else if (ev.type === 'run_item_stream_event' && ev.name === 'tool_called') {
+        } else if (!aborted && ev.type === 'run_item_stream_event' && ev.name === 'tool_called') {
           cancelPaint();
           const raw = ev.item && ev.item.rawItem;
           const name = (raw && raw.name) || (ev.item && ev.item.name) || '数据';
@@ -1429,16 +1479,25 @@ function mount() {
       await stream.completed;
       if (stream.error) throw stream.error;
       const out = String(stream.finalOutput || acc || '').trim() || '（没有生成回答）';
-      appendChatTurn(text, out);
+      const dropped = activeTurn && (activeTurn.aborted || turnMismatch());
+      const shown = dropped
+        ? '数据组在分析期间已切换，本轮结果已丢弃，请在新数据组重新提问。'
+        : out;
+      if (dropped) {
+        metrics.record('turn_dropped', { groupId: activeTurn && activeTurn.groupId });
+      }
+      if (!dropped) appendChatTurn(text, out);
       pending.className = 'pae-chat-msg md';
       const md = window.PA && window.PA.md;
-      if (md && md.render) pending.innerHTML = md.render(out);
-      else pending.textContent = out;
+      if (md && md.render) pending.innerHTML = md.render(shown);
+      else pending.textContent = shown;
     } catch (err) {
       cancelPaint();
       pending.className = 'pae-chat-msg err';
       pending.textContent = String(err && err.message ? err.message : err);
     } finally {
+      activeTurn = null;
+      toolGuard.endRun();
       busy = false;
       syncInput();
       log.scrollTop = log.scrollHeight;
@@ -1454,6 +1513,23 @@ function mount() {
   });
 
   window.addEventListener('pae-agent-risk', () => { syncInput(); });
+
+  // 数据组挂载/清除/切组与交互范围版本：同名重挂载、换源、选段变化都会推进版本，
+  // 从而让快照缓存键与历史数据失效判定感知到变化。
+  window.addEventListener('pae-query', (e) => {
+    const d = e && e.detail ? e.detail : {};
+    revisions.bump(d.group_id || groupKey());
+  });
+  window.addEventListener('message', (e) => {
+    try {
+      if (e.origin && e.origin !== window.location.origin) return;
+      const d = e.data;
+      if (d && d.type === 'pae-profiling') revisions.bumpSelection(groupKey());
+    } catch (e2) { /* ignore */ }
+  });
+  window.addEventListener('pae-profiling', () => {
+    revisions.bumpSelection(groupKey());
+  });
 
   window.PA = window.PA || {};
   window.PA.agent = {

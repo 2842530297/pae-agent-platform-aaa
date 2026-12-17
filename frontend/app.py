@@ -28,6 +28,7 @@ from frontend.chat_proxy import router as chat_router
 from frontend.public_prefix import PREFIX_BOOTSTRAP, ForwardedPrefix
 from frontend.community_prs import FeatureCatalogError, loads_state, query_prs
 from frontend.host_analysis_api import router as host_analysis_router
+from frontend.web_link import create_router as create_web_link_router
 from frontend.static_cache import (
     HTML_NO_STORE,
     QUERY_KEY,
@@ -160,6 +161,8 @@ html, body {
 <script src="__GROUP_HOST__"></script>
 <script src="__HOST_TRACE_HOST__"></script>
 <script src="__SHELL_JS__" defer></script>
+<script src="__LOCAL_ROOT_JS__"></script>
+<script src="__WEB_LINK_JS__" defer></script>
 <script src="__AGENT_MD__" defer></script>
 <script src="__AGENT_JS__" defer></script>
 """
@@ -268,6 +271,8 @@ _HEAD_ASSETS = (
     "query/core.js",
     "query/group.js",
     "query/host.js",
+    "query/local_root.js",
+    "query/web_link.js",
     "agent/md.js",
     "shell/shell.css",
     "shell/shell.js",
@@ -349,6 +354,8 @@ def _render_head(cache: StaticCache) -> str:
         .replace("__GROUP_HOST__", _public_asset(cache, "/query/group_host.js"))
         .replace("__HOST_TRACE_HOST__", _public_asset(cache, "/query/host_host.js"))
         .replace("__SHELL_JS__", _public_asset(cache, "/shell/shell.js"))
+        .replace("__LOCAL_ROOT_JS__", _public_asset(cache, "/query/local_root.js"))
+        .replace("__WEB_LINK_JS__", _public_asset(cache, "/query/web_link.js"))
         .replace("__AGENT_MD__", _public_asset(cache, "/agent/md.js"))
         .replace("__AGENT_JS__", _public_asset(cache, "/agent/dist/agent.bundle.js"))
     )
@@ -413,6 +420,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(chat_router)
     app.include_router(host_analysis_router)
+    app.include_router(create_web_link_router())
 
     @app.get("/health")
     def health():

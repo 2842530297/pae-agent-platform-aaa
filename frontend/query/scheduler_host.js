@@ -34,6 +34,19 @@
     return 'pa:g:' + gid + ':sched:' + slot;
   }
 
+  function rawKey(slot, gid) {
+    if (slot === 'pdMode') return null;
+    return 'pa:g:' + gid + ':raw:sched:' + slot;
+  }
+
+  function localRootApi() { return root.PA && root.PA.localRoot; }
+
+  function syncLocalRoot(gid) {
+    var lr = localRootApi();
+    if (!lr || typeof lr.syncGroup !== 'function') return Promise.resolve();
+    return Promise.resolve(lr.syncGroup(gid)).catch(function () { return null; });
+  }
+
   function setWork(on) {
     busy = !!on;
     var g = groupApi();
@@ -156,9 +169,9 @@
     renderPdMode();
   }
 
-  function rememberSlot(slot, val) {
+  function rememberSlot(slot, val, gid) {
     var g = groupApi();
-    var gid = activeGroupId();
+    gid = gid || activeGroupId();
     if (!g || !gid || !g.patchMembers) return Promise.resolve();
     var patch = { scheduler: {} };
     if (slot === 'pdMode') patch.scheduler.pdMode = val || 'colocated';
@@ -179,22 +192,36 @@
     }
   }
 
-  function persist(slot, val, action) {
-    var k = keyOf(slot);
+  function persist(slot, val, action, options) {
+    var opts = options || {};
+    var gid = opts.gid || activeGroupId();
+    var raw = opts.raw !== undefined ? opts.raw : null;
+    var k = keyOf(slot, gid);
     if (!k) {
       setStatus('请先新建数据组', 'bad');
       return Promise.resolve();
     }
+    var rk = rawKey(slot, gid);
     return loadStore().then(function () {
-      if (val) return store().kvSet(k, val);
-      return store().kvDel(k);
+      var s = store();
+      var parsedWrite = val ? s.kvSet(k, val) : s.kvDel(k);
+      var rawWrite = (rk && val && raw) ? s.kvSet(rk, raw) : (rk ? s.kvDel(rk) : Promise.resolve());
+      return Promise.all([parsedWrite, rawWrite]);
     }).then(function () {
-      bundle[slot] = slot === 'pdMode' ? (val || 'colocated') : (val || null);
-      return rememberSlot(slot, val);
+      if (gid === activeGroupId()) {
+        bundle[slot] = slot === 'pdMode' ? (val || 'colocated') : (val || null);
+      }
+      return rememberSlot(slot, val, gid);
     }).then(function () {
-      notify(action || (val ? 'activated' : 'cleared'));
-      renderUi();
-      persistStatus(slot, val);
+      if (gid === activeGroupId()) {
+        notify(action || (val ? 'activated' : 'cleared'));
+        renderUi();
+        persistStatus(slot, val);
+      } else {
+        var g = groupApi();
+        if (g && g.renderBoard) g.renderBoard();
+      }
+      return syncLocalRoot(gid);
     });
   }
 
@@ -216,11 +243,13 @@
     });
   }
 
-  function ingestLog(file, slot) {
+  function ingestLog(file, slot, gid) {
     if (!file) return Promise.resolve();
-    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    gid = gid || activeGroupId();
+    if (!gid) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
-    slot = slot || (bundle.pdMode === 'disagg' ? 'logP' : 'log');
+    var active = gid === activeGroupId();
+    slot = slot || (active && bundle.pdMode === 'disagg' ? 'logP' : 'log');
     if (!confirmOverwrite(slot)) return Promise.resolve();
     setWork(true);
     var label = SLOT_LABELS[slot] || '服务化日志';
@@ -229,21 +258,23 @@
       var r = root.VPP.parseServiceLog(text);
       var keys = Object.keys((r && r.found) || {});
       if (!keys.length) throw new Error('未识别到服务化参数（需要包含 max_num_batched_tokens 等行的启动日志）');
-      return persist(slot, { name: file.name, found: r.found, stats: r.stats, role: slot === 'logP' ? 'P' : (slot === 'logD' ? 'D' : 'mixed') }, 'activated');
+      return persist(slot, { name: file.name, found: r.found, stats: r.stats, role: slot === 'logP' ? 'P' : (slot === 'logD' ? 'D' : 'mixed') }, 'activated', { gid: gid, raw: file });
     }).catch(function (err) {
       setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 
   function setPdMode(mode) {
+    var gid = activeGroupId();
     var next = mode === 'disagg' ? 'disagg' : 'colocated';
-    bundle.pdMode = next;
-    return persist('pdMode', next, 'activated');
+    if (gid) bundle.pdMode = next;
+    return persist('pdMode', next, 'activated', { gid: gid });
   }
 
-  function ingestPlot(file) {
+  function ingestPlot(file, gid) {
     if (!file) return Promise.resolve();
-    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    gid = gid || activeGroupId();
+    if (!gid) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
       setStatus('本地文件「' + file.name + '」：请求分布图需要 aisbench 导出的 Plotly HTML（图片无法解析）', 'bad');
@@ -260,15 +291,16 @@
         requests: r.requests,
         conc: r.conc || [],
         nParsed: r.nParsed != null ? r.nParsed : r.requests.length
-      }, 'activated');
+      }, 'activated', { gid: gid, raw: file });
     }).catch(function (err) {
       setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 
-  function ingestStats(file) {
+  function ingestStats(file, gid) {
     if (!file) return Promise.resolve();
-    if (!activeGroupId()) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
+    gid = gid || activeGroupId();
+    if (!gid) { setStatus('请先新建数据组', 'bad'); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     if (/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(file.name) || (file.type && /^image\//.test(file.type))) {
       setStatus('本地文件「' + file.name + '」：图片无法提取数值（无 OCR），请保存为文本后挂载', 'bad');
@@ -280,14 +312,14 @@
     return loadParser().then(function () { return readText(file); }).then(function (text) {
       var st = root.VPP.parseAisbenchText(text);
       if (!st) throw new Error('未识别到 aisbench 实测统计（打屏表 / 汇总表 / markdown / 键值行）');
-      return persist('stats', { name: file.name, data: st }, 'activated');
+      return persist('stats', { name: file.name, data: st }, 'activated', { gid: gid, raw: file });
     }).catch(function (err) {
       setStatus('本地文件「' + file.name + '」：' + ((err && err.message) || err), 'bad');
     }).finally(function () { setWork(false); });
   }
 
-  function clearSlot(slot) {
-    return persist(slot, null, 'cleared');
+  function clearSlot(slot, gid) {
+    return persist(slot, null, 'cleared', { gid: gid || activeGroupId() });
   }
 
   function setupDrop(dropId, fileId, handler) {

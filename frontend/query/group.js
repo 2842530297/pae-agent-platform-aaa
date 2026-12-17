@@ -206,7 +206,11 @@ function (root) {
 
   function dropSched(gid) {
     var s = store();
-    return Promise.all(FAT_SLOTS.map(function (slot) { return s.kvDel(schedKey(gid, slot)); }));
+    return Promise.all(FAT_SLOTS.map(function (slot) {
+      return s.kvDel(schedKey(gid, slot));
+    }).concat(FAT_SLOTS.filter(function (slot) { return slot !== 'pdMode'; }).map(function (slot) {
+      return s.kvDel('pa:g:' + gid + ':raw:sched:' + slot);
+    })));
   }
 
   function remove(id) {
@@ -219,6 +223,8 @@ function (root) {
         : Promise.resolve();
       return pDel.then(function () { return dropSched(id); }).then(function () {
         return store().kvDel(hostKey(id));
+      }).then(function () {
+        return store().kvDel('pa:g:' + id + ':raw:host');
       }).then(function () {
         return store().kvDel(recKey(id));
       }).then(function () { return listMeta(); }).then(function (ls) {

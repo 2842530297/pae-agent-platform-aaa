@@ -1,0 +1,289 @@
+const GROUP = {
+  type: "string",
+  description: "数据组名称（数据根下的组目录名）；不传则用启动时 PAE_MCP_GROUP 指定的默认组",
+  minLength: 1,
+  maxLength: 64,
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+};
+const CARD = { type: "string", minLength: 1, maxLength: 128, description: "卡：label、rank 号或 key；不传则用默认卡" };
+const CARD_LIST = {
+  type: "array", maxItems: 32, items: { type: "string", minLength: 1, maxLength: 128 },
+};
+const TOP50 = { type: "integer", minimum: 1, maximum: 50 };
+const TOP20 = { type: "integer", minimum: 1, maximum: 20 };
+
+function object(properties, required) {
+  return { type: "object", additionalProperties: false, properties, ...(required ? { required } : {}) };
+}
+
+function profilingTool(name, description, properties = {}, required = []) {
+  return { name, description, inputSchema: object({ group: GROUP, ...properties }, required) };
+}
+
+const tools = [];
+const register = (tool) => tools.push(tool);
+
+register({
+  name: "list_data_groups",
+  description: "列出本地数据根下可用的具名数据组及各自已挂载的 Profiling / 服务日志 / Host / 社区快照。所有数据工具都可用 group 参数选择数据组。",
+  inputSchema: object({}),
+});
+
+const profiling = [
+  profilingTool("get_overview", "当前 Profiling 数据集概览：模型、数据集、卡、默认卡、阶段与总耗时。数据来自本地数据根中该组的 Profiling 原始目录或 Rank CSV。"),
+  profilingTool("get_module_breakdown", "模块耗时拆分，可传 chunkK 指定 chunk、card 指定卡。", {
+    chunkK: { type: "integer", minimum: 1 },
+    card: CARD,
+  }),
+  profilingTool("get_hot_ops", "耗时最高的算子。scope=current 看当前 chunk，scope=file 看整张卡；可传 card。", {
+    topN: TOP50,
+    scope: { type: "string", enum: ["current", "file"] },
+    card: CARD,
+  }),
+  profilingTool("search_ops", "按算子名或 Input Shapes 子串搜索，可传 card、scope、topN。", {
+    q: { type: "string", minLength: 1, maxLength: 512 },
+    topN: TOP50,
+    scope: { type: "string", enum: ["current", "file"] },
+    card: CARD,
+  }, ["q"]),
+  profilingTool("compare_chunks", "比较两个 chunk 的模块耗时差，可传 card。", {
+    a: { type: "integer", minimum: 1 },
+    b: { type: "integer", minimum: 1 },
+    card: CARD,
+  }),
+  profilingTool("list_cards", "列出 Profiling 中的卡：label、pp/tp/ep、是否代表卡、算子明细是否已解析。"),
+  profilingTool("get_comm", "查看某张卡上的集合通信核（hcom/Hccl/allReduce/allGather/alltoall/reduceScatter）。", {
+    card: CARD,
+    topN: TOP50,
+  }),
+  profilingTool("compare_cards", "对比多张卡的总耗时、通信耗时与热算子；可传 a/b 或 cards（最多 8 张）。", {
+    a: { type: "string", minLength: 1, maxLength: 128 },
+    b: { type: "string", minLength: 1, maxLength: 128 },
+    cards: { ...CARD_LIST, maxItems: 8 },
+    topN: TOP20,
+  }),
+  profilingTool("compare_card_chunks", "按模型 chunk 跨卡比较快慢：每段谁慢、slowN/dragUs 及 kind（hostGap=Host/PyTorch 空隙、compute=设备核、wait=快卡等待通信）。问快慢卡优先使用。", {
+    cards: CARD_LIST,
+    phase: { type: "string", enum: ["prefill", "decode"] },
+  }),
+  profilingTool("get_op_instances", "某算子在各卡上的每次调用：完整名、shape、绝对 startUs 与 durUs；每卡最多 30 条。", {
+    q: { type: "string", minLength: 1, maxLength: 512 },
+    cards: { ...CARD_LIST, maxItems: 8 },
+    t0: { type: "number" },
+    t1: { type: "number" },
+    limit: { type: "integer", minimum: 1, maximum: 30 },
+  }, ["q"]),
+  profilingTool("align_op", "按调用位置对比同名算子：各卡按开始时间排序后的第 i 次为同一位置；可传 cards、index、offset。", {
+    q: { type: "string", minLength: 1, maxLength: 512 },
+    cards: { ...CARD_LIST, maxItems: 8 },
+    index: { type: "integer", minimum: 1 },
+    offset: { type: "integer", minimum: 0 },
+  }, ["q"]),
+  profilingTool("get_host_apis", "某张卡 Host 侧 api_statistic.csv 中耗时最高的接口；可传 card、level（acl/node/communication）、topN。数字是 Host API 耗时，不是设备算子耗时。", {
+    card: CARD,
+    level: { type: "string", minLength: 1, maxLength: 64 },
+    topN: TOP50,
+  }),
+  profilingTool("search_host_apis", "在某张卡的 api_statistic.csv 里按 API 名子串搜索。", {
+    q: { type: "string", minLength: 1, maxLength: 512 },
+    card: CARD,
+    level: { type: "string", minLength: 1, maxLength: 64 },
+    topN: TOP50,
+  }, ["q"]),
+  profilingTool("compare_host_apis", "对比多张卡的 Host 接口；传 q 比较该 API，不传则比较总耗时与前 5 个接口。cards 最多 8 张。", {
+    q: { type: "string", minLength: 1, maxLength: 512 },
+    cards: { ...CARD_LIST, maxItems: 8 },
+    level: { type: "string", minLength: 1, maxLength: 64 },
+    topN: TOP20,
+  }),
+];
+for (const item of profiling) register(item);
+
+register({
+  name: "get_memory_context",
+  description: "读取显存计算的当前状态：可用的 Profiling / 服务日志预填参数及其来源、解析后的模型/设备/并行/长度参数；不算 GiB。显式配置的预览参数优先于日志预填。",
+  inputSchema: object({ group: GROUP }),
+});
+
+register({
+  name: "estimate_memory",
+  description: "用本地 KV Cache 计算引擎估算每 rank 可用 KV 与预算链（GiB）。复用内置模型/硬件目录；可覆盖 model、quantization、device_type、num_npus、tp/dp/ep、input_len/output_len、chat_template、max_model_len、max_num_seqs、max_num_batched_tokens、gpu_memory_utilization、block_size、num_speculative_tokens、kv_cache_memory_gb、checkpoint_weight_gb_per_npu。没有 Profiling/日志也能显式计算；数字只来自本工具返回。",
+  inputSchema: object({
+    group: GROUP,
+    model: { type: "string", minLength: 1, maxLength: 128 },
+    tp: { type: "integer", minimum: 1, maximum: 1024 },
+    dp: { type: "integer", minimum: 1, maximum: 1024 },
+    ep: { type: "integer", minimum: 0, maximum: 4096 },
+    num_npus: { type: "integer", minimum: 1, maximum: 4096 },
+    input_len: { type: "integer", minimum: 1, maximum: 10000000 },
+    output_len: { type: "integer", minimum: 0, maximum: 10000000 },
+    quantization: { type: "string", enum: ["bf16", "w8a8", "w4a8", "fp8", "fp4"] },
+    device_type: { type: "string", minLength: 1, maxLength: 32, pattern: "^[A-Za-z0-9 _-]+$" },
+    gpu_memory_utilization: { type: "number", minimum: 0.1, maximum: 0.99 },
+    max_model_len: { type: "integer", minimum: 1, maximum: 10000000 },
+    max_num_seqs: { type: "integer", minimum: 1, maximum: 100000 },
+    max_num_batched_tokens: { type: "integer", minimum: 1, maximum: 10000000 },
+    block_size: { type: "integer", minimum: 1, maximum: 65536 },
+    num_speculative_tokens: { type: "integer", minimum: 0, maximum: 64 },
+    chat_template: { type: "string", enum: ["none", "chat-thinking", "chat-no-thinking"] },
+    kv_cache_memory_gb: { type: "number", minimum: 0, maximum: 1000000 },
+    checkpoint_weight_gb_per_npu: { type: "number", minimum: 0, maximum: 1000000 },
+    weight_full_gb: { type: "number", minimum: 0, maximum: 10000000 },
+  }),
+});
+
+register({
+  name: "get_servicelog_context",
+  description: "读取该组服务化启动日志映射后的 KV 预填参数（模型/DP/TP/PP/EP、mml/mns/mnbt、KV 锚点等），区分未挂载与解析不到。",
+  inputSchema: object({ group: GROUP }),
+});
+
+register({
+  name: "get_scheduler_context",
+  description: "读取调度仿真的当前状态：数据集、pdMode、精度档、服务化参数、最近一次仿真指标；不算新的 what-if。",
+  inputSchema: object({ group: GROUP }),
+});
+
+register({
+  name: "simulate_scheduler",
+  description: "用本地调度引擎做 what-if 仿真：可覆盖 mnbt/max_num_batched_tokens、mns/max_num_seqs、max_model_len、kvTokens、mode、rate、clientC/max_concurrency、policy；返回 TTFT/TPOT 等指标与 precision。失败时返回 error，不要编造时延。",
+  inputSchema: object({
+    group: GROUP,
+    mnbt: { type: "integer", minimum: 16, maximum: 10000000 },
+    max_num_batched_tokens: { type: "integer", minimum: 16, maximum: 10000000 },
+    mns: { type: "integer", minimum: 1, maximum: 100000 },
+    max_num_seqs: { type: "integer", minimum: 1, maximum: 100000 },
+    max_model_len: { type: "integer", minimum: 64, maximum: 10000000 },
+    kvTokens: { type: "integer", minimum: 1024, maximum: 1000000000000 },
+    mode: { type: "string", enum: ["closed", "open", "rate"] },
+    rate: { type: "number", minimum: 0.01, maximum: 1000000 },
+    clientC: { type: "integer", minimum: 1, maximum: 100000 },
+    max_concurrency: { type: "integer", minimum: 1, maximum: 100000 },
+    policy: { type: "string", enum: ["fcfs", "srf"] },
+  }),
+});
+
+register({
+  name: "get_host_context",
+  description: "读取该组 Host CPU trace 的解析结果：文件、格式、summary、Top 线程列表（运行/被抢占/资源受限/中断/切换/迁移等），时长单位微秒。支持 ftrace、perf script、Chrome tracing JSON、已解析 csv/xlsx 及 gz/zip 封装。",
+  inputSchema: object({ group: GROUP }),
+});
+
+register({
+  name: "search_community_prs",
+  description: "按模型或特性读取 vLLM-Ascend 社区日报最近的 PR。可传 model、feature、category（bugfix/feature/performance/other，也接受中文 修复/功能/性能/其他）、days（1-30）、limit（1-20）。平台服务地址只能在启动时通过 PAE_MCP_COMMUNITY_URL 配置；未配置或不可达时读取本地同格式快照（显式 group 优先该组快照，否则读取启动级 PAE_MCP_COMMUNITY_SNAPSHOT），并明确来源与缺失原因。不传 group 时无需配置本地数据根；若默认组可用仍优先该组快照作离线候补，否则独立查询平台或启动级快照。",
+  inputSchema: object({
+    group: { ...GROUP, description: "可选数据组名称；传入时校验该组并优先用组内快照作离线候补。不传时独立查询平台或启动级快照" },
+    model: { type: "string", minLength: 1, maxLength: 128 },
+    feature: { type: "string", minLength: 1, maxLength: 128 },
+    category: { type: "string", minLength: 1, maxLength: 32 },
+    days: { type: "integer", minimum: 1, maximum: 30 },
+    limit: { type: "integer", minimum: 1, maximum: 20 },
+  }),
+});
+
+register({
+  name: "list_skills",
+  description: "Discovery：列出 Skill 的 id、名称、描述与状态。需要正文时用 activate_skill。web-fetch 的能力由宿主的联网工具提供，本服务器不实现抓取。",
+  inputSchema: object({}),
+});
+
+register({
+  name: "activate_skill",
+  description: "Activation：按 id 读取 Skill 的 SKILL.md 正文，并返回该 Skill 声明的工具列表。无需浏览器激活门控；每次调用独立返回正文。",
+  inputSchema: object({
+    id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[a-z0-9][a-z0-9-]*$" },
+  }, ["id"]),
+});
+
+register({
+  name: "read_skill_file",
+  description: "读取 Skill 目录下的 references/ 补充材料（相对路径必须以 references/ 开头）。",
+  inputSchema: object({
+    id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[a-z0-9][a-z0-9-]*$" },
+    path: { type: "string", minLength: 1, maxLength: 256, pattern: "^references/[A-Za-z0-9._/-]+$" },
+  }, ["id", "path"]),
+});
+
+register({
+  name: "skill_detect",
+  description: "识别某个 Skill 对应的已挂载本地数据与可调用工具：返回 skill 信息、该组内已挂载的数据域、可用工具清单和领域说明（不再返回浏览器页面地址）。",
+  inputSchema: object({
+    skill_id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[a-z0-9][a-z0-9-]*$" },
+    group: GROUP,
+  }, ["skill_id"]),
+});
+
+const WEB_CARD = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    index: { type: "integer", minimum: 0 },
+    key: { type: "string", minLength: 1, maxLength: 128 },
+    label: { type: "string", minLength: 1, maxLength: 128 },
+    rank: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        dp: { type: "integer", minimum: 0 },
+        pp: { type: "integer", minimum: 0 },
+        tp: { type: "integer", minimum: 0 },
+        dcp: { type: "integer", minimum: 0 },
+        ep: { type: "integer", minimum: 0 },
+        rn: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+};
+
+const WEB_GROUP_ID = { type: "string", minLength: 1, maxLength: 128 };
+
+register({
+  name: "pair_web_session",
+  description: "用网页联动面板显示的配对码，把本 MCP 进程与当前浏览器标签页配对。配对码只能来自用户启动时配置或手动传入，令牌只保存在进程内；未配置网页服务时不要调用。",
+  inputSchema: object({
+    code: { type: "string", minLength: 4, maxLength: 64 },
+    agent_name: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9._-]+$" },
+  }),
+});
+
+register({
+  name: "get_web_context",
+  description: "读取已配对网页会话的当前数据组、当前卡与当前选择（选择版本），以及本机数据组绑定关系。未配置/未配对/断线时返回可操作提示；回包不含令牌与原始数据。",
+  inputSchema: object({}),
+});
+
+register({
+  name: "bind_web_group",
+  description: "把网页当前数据组（或显式 web_group_id）绑定到本机数据根下的具名数据组，绑定关系保存在网页联动服务中；同名不会自动关联，必须显式绑定。绑定后分析工具在参数省略时可使用网页当前组与选择。",
+  inputSchema: object({
+    group: GROUP,
+    web_group_id: WEB_GROUP_ID,
+  }, ["group"]),
+});
+
+register({
+  name: "locate_web",
+  description: "让已配对的网页把当前图表定位到指定卡、pass/chunk、层或算子，等待网页应用后的回执。target 字段支持 kind、passIdx、chunkK、layer/w0/w1、op 等；默认按网页当前选择版本校验，过期或目标不存在会明确返回。",
+  inputSchema: object({
+    kind: { type: "string", enum: ["file", "pass", "layer", "chunk", "op"] },
+    passIdx: { type: "integer", minimum: 0 },
+    chunkK: { type: "integer", minimum: 1 },
+    chunk: { type: "integer", minimum: 1 },
+    layerJ: { type: "integer", minimum: 0 },
+    layer: { type: "integer", minimum: 0 },
+    w0: { type: "integer", minimum: 0 },
+    w1: { type: "integer", minimum: 0 },
+    t0: { type: "number" },
+    t1: { type: "number" },
+    phase: { type: "string", minLength: 1, maxLength: 64 },
+    st: { type: "integer", minimum: 0 },
+    op: { type: "string", minLength: 1, maxLength: 512 },
+    card: WEB_CARD,
+    dataset_id: { type: "string", minLength: 1, maxLength: 128 },
+    expected_version: { type: "integer", minimum: 0 },
+    wait_ms: { type: "integer", minimum: 50, maximum: 15000 },
+  }, ["kind"]),
+});
+
+export const TOOLS = tools;

@@ -2614,6 +2614,225 @@ function () {
   }
   function exposeApp(a) { app = a; }
 
+  /* ---------------- 网页 ↔ 本机 MCP 联动：上下文与定位 ---------------- */
+  function webCardOf(r) {
+    if (!r) return null;
+    return {
+      index: (vm.rec.ranks || []).indexOf(r),
+      key: r.key,
+      rank: { dp: r.dp || 0, pp: r.pp || 0, tp: r.tp || 0, dcp: r.dcp || 0, ep: r.ep || 0, rn: r.rn || 0 },
+      label: cardNameOf(r.dir)
+    };
+  }
+  function webCurrentCard() {
+    var ranks = (vm && vm.rec && vm.rec.ranks) || [];
+    var r = null;
+    if (sel && sel.rk) r = ranks.filter(function (x) { return x.key === sel.rk; })[0] || null;
+    if (!r) r = ranks[0] || null;
+    return webCardOf(r);
+  }
+  function webSelection() {
+    var out = {};
+    if (!sel) return out;
+    ['kind', 'passIdx', 'chunkK', 'w0', 'w1', 't0', 't1', 'layerJ', 'spec', 'specStep', 'phase', 'st']
+      .forEach(function (k) { if (sel[k] !== undefined && sel[k] !== null) out[k] = sel[k]; });
+    if (tblFilt) out.op = tblFilt;
+    return out;
+  }
+  function webState() {
+    if (!vm || !vm.rec) return { ready: false };
+    var rec = vm.rec;
+    return {
+      ready: true,
+      datasetId: vm.id,
+      label: rec.name || vm.id,
+      form: rec.form,
+      model: rec.model ? rec.model.id : null,
+      layerCount: rec.layers || 0,
+      rankCount: (rec.ranks || []).length,
+      card: webCurrentCard(),
+      selection: webSelection(),
+      selectionLabel: sel ? selLabel() : ''
+    };
+  }
+  function matchWebCard(card) {
+    var ranks = (vm && vm.rec && vm.rec.ranks) || [];
+    if (!card || typeof card !== 'object') return null;
+    if (card.rank && typeof card.rank === 'object') {
+      var axes = ['dp', 'pp', 'tp', 'dcp', 'ep', 'rn'];
+      var byRank = ranks.filter(function (r) {
+        return axes.every(function (k) {
+          return card.rank[k] == null || Number(card.rank[k]) === Number(r[k] || 0);
+        });
+      });
+      if (byRank.length) return byRank[0];
+    }
+    if (card.label) {
+      var byLabel = ranks.filter(function (r) { return r.dir === card.label || cardNameOf(r.dir) === card.label; });
+      if (byLabel.length) return byLabel[0];
+    }
+    if (card.key) {
+      var byKey = ranks.filter(function (r) { return r.key === card.key; });
+      if (byKey.length) return byKey[0];
+    }
+    if (card.index != null) {
+      var idx = Number(card.index);
+      if (isFinite(idx) && idx >= 0 && idx < ranks.length) return ranks[idx];
+    }
+    return null;
+  }
+  function webStageOf(rk) {
+    var stages = (vm && vm.rec && vm.rec.stages) || [];
+    for (var i = 0; i < stages.length; i++) {
+      var st = stages[i];
+      if (st.repKey === rk) return { st: st, repKey: rk, alt: false };
+      var alts = st.altKeys || [];
+      for (var j = 0; j < alts.length; j++) {
+        if (alts[j].key === rk) return { st: st, repKey: st.repKey, alt: true };
+      }
+    }
+    return null;
+  }
+  function webFail(code, message) { return { ok: false, code: code, message: message }; }
+  function resolveWebPass(seg, target) {
+    var mps = modelPassIndexes(seg);
+    if (target.passIdx != null) {
+      var pi = Number(target.passIdx);
+      if (isFinite(pi) && pi >= 0 && pi < seg.passes.length) return pi;
+      return null;
+    }
+    var chunk = target.chunkK != null ? target.chunkK : target.chunk;
+    if (chunk != null) {
+      var k = Number(chunk);
+      if (isFinite(k) && k >= 1 && k <= mps.length) return mps[k - 1];
+      return null;
+    }
+    return null;
+  }
+  function webLayerSel(rec, seg, base, target, stage, passNo, units) {
+    var lo = 0;
+    if (rec.form === 'run' && stage && stage.layerRange && stage.layerRange[0] > 0 && rec.confidence !== 'weak') {
+      lo = stage.layerRange[0];
+    }
+    var off = rec.form === 'whole' ? (ppLayerOff(rec, units.length) || 0) : (lo ? lo - 1 : 0);
+    var wantLayer = target.layerJ != null ? Number(target.layerJ) : (target.layer != null ? Number(target.layer) : null);
+    var wantW0 = target.w0 != null ? Number(target.w0) : null;
+    var hit = -1;
+    for (var j = 0; j < units.length; j++) {
+      if (wantW0 != null && units[j].w0.k === wantW0) { hit = j; break; }
+      if (wantW0 == null && wantLayer != null && (j + 1 + off) === wantLayer) { hit = j; break; }
+    }
+    if (hit < 0) return webFail('layer_missing', '这张卡当前 chunk 中找不到指定的层');
+    var u = units[hit];
+    var out = {
+      rk: base.rk, kind: 'layer', passIdx: passNo,
+      w0: u.w0.k, w1: u.w1 ? u.w1.k : null, layerJ: hit + 1 + off
+    };
+    if (rec.form === 'run') { out.st = base.st; out.chunkK = base.chunkK; }
+    return { ok: true, sel: out };
+  }
+  function buildWebLocateSel(target) {
+    var rec = vm.rec;
+    var ranks = rec.ranks || [];
+    if (!ranks.length) return webFail('no_cards', '当前数据集没有可定位的卡');
+    var kind = target.kind === 'chunk' ? 'pass' : target.kind;
+    var matched = target.card ? matchWebCard(target.card) : null;
+    if (target.card && !matched) return webFail('card_missing', '网页当前数据集中找不到这张卡');
+    var rk = matched ? matched.key : (sel && sel.rk && ranks.some(function (r) { return r.key === sel.rk; }) ? sel.rk : ranks[0].key);
+    if (kind === 'file') {
+      var stF = webStageOf(rk);
+      var fileSel = { rk: rk, kind: 'file' };
+      if (rec.form === 'run' && stF) fileSel.st = stF.st.pp;
+      return { ok: true, sel: fileSel };
+    }
+    if (kind !== 'pass' && kind !== 'layer') return webFail('unsupported_target', '不支持的定位目标');
+    var stg = webStageOf(rk);
+    if (rec.form === 'run' && stg && stg.repKey) rk = stg.repKey;
+    var seg = vm.segs.get(rk);
+    if (!seg || seg.mode !== 'layered' || !seg.passes.length) return webFail('not_layered', '这张卡没有可定位的 chunk 或层结构');
+    var pi = resolveWebPass(seg, target);
+    if (pi == null) return webFail('pass_missing', '定位 chunk 需要有效的 passIdx 或 chunkK');
+    var base = { rk: rk, st: stg ? stg.st.pp : undefined, chunkK: undefined };
+    var mpi = modelPassIndexes(seg).indexOf(pi);
+    if (mpi >= 0) base.chunkK = mpi + 1;
+    if (kind === 'pass') {
+      var passSel = { rk: rk, kind: 'pass', passIdx: pi };
+      if (rec.form === 'run') { passSel.st = base.st; passSel.chunkK = base.chunkK; }
+      return { ok: true, sel: passSel };
+    }
+    var units = unitsOf(passWindowsOf(seg, seg.passes[pi]));
+    return webLayerSel(rec, seg, base, target, stg ? stg.st : null, pi, units);
+  }
+  function waitForWebRows(datasetId, rk, done) {
+    var started = Date.now();
+    function check() {
+      if (!vm || vm.id !== datasetId) { done(webFail('dataset_changed', '网页当前数据集已经变化')); return; }
+      if (!sel || sel.rk !== rk) { done(webFail('selection_changed', '网页当前选择已经变化')); return; }
+      var seg = vm.segs.get(rk);
+      if (seg && seg.rows) { done({ ok: true }); return; }
+      if (Date.now() - started > 12000) { done(webFail('rows_unavailable', '算子明细尚未加载完成，请稍后在网页查看')); return; }
+      setTimeout(check, 120);
+    }
+    check();
+  }
+  function buildWebOpBase(target) {
+    var hasSel = target.card || target.passIdx != null || target.chunkK != null || target.chunk != null ||
+      target.layerJ != null || target.layer != null || target.w0 != null;
+    if (!hasSel) {
+      if (sel && sel.rk) return { ok: true, sel: sel };
+      return webFail('no_selection', '网页当前没有可用的选择');
+    }
+    var kind = (target.passIdx != null || target.chunkK != null || target.chunk != null) ? 'pass'
+      : ((target.layerJ != null || target.layer != null || target.w0 != null) ? 'layer' : 'file');
+    var base = { kind: kind };
+    ['card', 'passIdx', 'chunkK', 'chunk', 'layerJ', 'layer', 'w0'].forEach(function (k) {
+      if (target[k] !== undefined) base[k] = target[k];
+    });
+    return buildWebLocateSel(base);
+  }
+  function applyWebOpFilter(op) {
+    var input = $('tblFilter');
+    if (input) input.value = op;
+    tblFilt = op;
+    var x = $('tblFilterX');
+    if (x) x.style.display = 'block';
+    renderTable();
+    var panel = $('tablePanel');
+    if (panel && panel.scrollIntoView) { try { panel.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+    return !!(LAST_AG && LAST_AG.ag && LAST_AG.ag.groups && LAST_AG.ag.groups.length);
+  }
+  function webLocate(target) {
+    return new Promise(function (resolve) {
+      if (!vm || !vm.rec) { resolve(webFail('web_empty', '负载分析页面尚未打开数据集')); return; }
+      if (!target || typeof target !== 'object') { resolve(webFail('invalid_target', '定位目标缺失')); return; }
+      if (target.datasetId && target.datasetId !== vm.id) {
+        resolve(webFail('dataset_changed', '网页当前数据集已经变化，请重新读取当前上下文'));
+        return;
+      }
+      var wantOp = target.kind === 'op' ? String(target.op || '').trim() : '';
+      if (target.kind === 'op' && !wantOp) { resolve(webFail('invalid_target', '算子定位缺少算子名称')); return; }
+      if (target.kind === 'op') {
+        var base = buildWebOpBase(target);
+        if (!base.ok) { resolve(base); return; }
+        if (!sel || !sameSelDeep(sel, base.sel)) setSel(base.sel);
+        var datasetId = vm.id;
+        waitForWebRows(datasetId, base.sel.rk, function (ready) {
+          if (!ready.ok) { resolve(ready); return; }
+          if (!sel || !sameSelDeep(sel, base.sel)) { resolve(webFail('selection_changed', '网页当前选择已经变化')); return; }
+          if (applyWebOpFilter(wantOp)) resolve({ ok: true, message: '已在算子表中筛选该算子' });
+          else resolve(webFail('op_not_found', '当前选择范围内没有匹配该名称的算子'));
+        });
+        return;
+      }
+      var built = buildWebLocateSel(target);
+      if (!built.ok) { resolve(built); return; }
+      setSel(built.sel);
+      var panel = $('bandPanel');
+      if (panel && panel.scrollIntoView) { try { panel.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+      resolve({ ok: true, message: '已定位到 ' + selLabel() });
+    });
+  }
+
   /* ---------------- 初始化 ---------------- */
   function init(cb) {
     exposeApp(cb);
@@ -2660,6 +2879,7 @@ function () {
     toast: toast, confirmBox: confirmBox, progressBox: progressBox,
     dialog: dialog, hideDlg: hideDlg, showDlg: showDlg,
     catOf: catOf, catColor: catColor, selLabel: selLabel,
-    modelPassIndexes: modelPassIndexes, passWindowsOf: passWindowsOf, unitsOf: unitsOf
+    modelPassIndexes: modelPassIndexes, passWindowsOf: passWindowsOf, unitsOf: unitsOf,
+    webState: webState, webLocate: webLocate
   };
 });

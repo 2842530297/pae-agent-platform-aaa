@@ -1,0 +1,172 @@
+import { realpath } from "node:fs/promises";
+import { webLinkConfig } from "../config.js";
+import { ToolError } from "../errors.js";
+import { dataRoot, readRootMarker } from "../groups.js";
+
+const PREFIX = "/api/v1/web-link";
+const REQUEST_TIMEOUT_MS = 8000;
+let activeSession = null;
+let pairing = null;
+
+export function webLinkEnabled() {
+  return Boolean(webLinkConfig().url);
+}
+
+export function hasWebSession() {
+  return Boolean(activeSession);
+}
+
+export function resetWebSession() {
+  activeSession = null;
+  pairing = null;
+}
+
+async function send(method, pathname, { body, token } = {}) {
+  const base = webLinkConfig().url;
+  if (!base) throw new ToolError("web_not_configured", "未配置网页联动服务地址 PAE_MCP_WEB_URL");
+  const headers = { accept: "application/json" };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (token) headers["x-pae-link-token"] = token;
+  let response;
+  try {
+    response = await fetch(`${base}${PREFIX}${pathname}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    throw new ToolError("web_unreachable", "无法连接网页联动服务，请确认 PAE_MCP_WEB_URL 指向已运行的 PAE 网页服务");
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok || !payload || payload.ok === false) {
+    const failure = payload && payload.error ? payload.error : {};
+    const code = typeof failure.code === "string" && failure.code ? failure.code : `web_http_${response.status}`;
+    const message = typeof failure.message === "string" && failure.message
+      ? failure.message
+      : "网页联动服务返回了错误";
+    throw new ToolError(code, message, failure.details);
+  }
+  return payload;
+}
+
+async function claimWithCode(code, agentName) {
+  const root = dataRoot();
+  const resolvedRoot = root && await realpath(root).catch((error) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw new ToolError("missing_data_root", "无法读取 MCP 配置的本地数据根");
+  });
+  const marker = await readRootMarker(resolvedRoot);
+  const payload = await send("POST", "/claim", {
+    body: { code, agent_name: agentName || "pae-mcp", ...(marker?.root_id ? { root_id: marker.root_id } : {}) },
+  });
+  if (!payload.session_id || !payload.agent_token) {
+    throw new ToolError("web_invalid_response", "网页联动服务的配对响应缺少会话信息");
+  }
+  activeSession = {
+    sessionId: String(payload.session_id),
+    agentToken: String(payload.agent_token),
+    agentName: String(payload.agent_name || agentName || "pae-mcp"),
+  };
+  return activeSession;
+}
+
+export async function pairWebSession({ code, agentName } = {}) {
+  const config = webLinkConfig();
+  if (!config.url) {
+    throw new ToolError("web_not_configured", "未配置 PAE_MCP_WEB_URL，无法配对网页会话");
+  }
+  const pairCode = String(code || config.pairCode || "").trim();
+  if (!pairCode) {
+    throw new ToolError("web_pair_code_missing", "缺少网页配对码：请从网页联动面板复制配对码后传给 pair_web_session，或配置 PAE_MCP_WEB_PAIR_CODE");
+  }
+  return claimWithCode(pairCode, agentName);
+}
+
+async function ensureSession() {
+  if (activeSession) return activeSession;
+  const config = webLinkConfig();
+  if (!config.url) throw new ToolError("web_not_configured", "未配置 PAE_MCP_WEB_URL，无法连接网页会话");
+  if (!config.pairCode) {
+    throw new ToolError("web_not_paired", "网页会话尚未配对：请先调用 pair_web_session 并提供网页联动面板中的配对码");
+  }
+  if (!pairing) {
+    pairing = claimWithCode(config.pairCode, "pae-mcp")
+      .then((session) => session)
+      .finally(() => { pairing = null; });
+  }
+  return pairing;
+}
+
+async function withSession(operation) {
+  let session = await ensureSession();
+  try {
+    return await operation(session);
+  } catch (error) {
+    const expired = error instanceof ToolError && ["unauthorized", "session_not_found", "not_found"].includes(error.code);
+    if (!expired || !webLinkConfig().pairCode) throw error;
+    activeSession = null;
+    session = await ensureSession();
+    return operation(session);
+  }
+}
+
+export async function getWebState() {
+  return withSession((session) => send(
+    "GET",
+    `/sessions/${encodeURIComponent(session.sessionId)}/state`,
+    { token: session.agentToken },
+  ));
+}
+
+export async function bindWebGroup({ localGroup, webGroupId }) {
+  const body = { local_group: localGroup };
+  if (webGroupId) body.web_group_id = webGroupId;
+  return withSession((session) => send(
+    "POST",
+    `/sessions/${encodeURIComponent(session.sessionId)}/bind`,
+    { token: session.agentToken, body },
+  ));
+}
+
+export async function postLocate({ expectedVersion, target }) {
+  return withSession((session) => send(
+    "POST",
+    `/sessions/${encodeURIComponent(session.sessionId)}/locate`,
+    { token: session.agentToken, body: { expected_version: expectedVersion, target } },
+  ));
+}
+
+export async function getCommand(requestId) {
+  return withSession((session) => send(
+    "GET",
+    `/sessions/${encodeURIComponent(session.sessionId)}/commands/${encodeURIComponent(requestId)}`,
+    { token: session.agentToken },
+  ));
+}
+
+export function webSessionInfo() {
+  return activeSession
+    ? { sessionId: activeSession.sessionId, agentName: activeSession.agentName }
+    : null;
+}
+
+export async function loadWebStateForInjection() {
+  if (!webLinkEnabled()) return null;
+  try {
+    if (!activeSession) {
+      if (!webLinkConfig().pairCode) return null;
+      await ensureSession();
+    }
+    return await getWebState();
+  } catch (error) {
+    const code = error instanceof ToolError ? error.code : "internal_error";
+    process.stderr.write(`pae-mcp web-link 上下文不可用，回退本地数据 code=${code}\n`);
+    return null;
+  }
+}

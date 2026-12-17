@@ -1478,6 +1478,11 @@
   function applyParsed(data, fileName) {
     if (!data || data.ok === false) return;
     if (!data.threads || !data.threads.length) return;
+    // 工作台会把同一份解析结果重放给 iframe；同一对象不应重置用户已选线程
+    if (state.result === data) {
+      if (fileName) state.fileName = fileName;
+      return;
+    }
     dismissed = false;
     var prevKey = concludeKey();
     state.result = data;
@@ -1532,7 +1537,8 @@
         result: data,
         summary: data.summary || {},
         format: data.format,
-        threadCount: (data.summary && data.summary.threadCount) || 0
+        threadCount: (data.summary && data.summary.threadCount) || 0,
+        rawFile: file
       });
       toast("已在本地解析 " + file.name, "ok");
     } catch (err) {

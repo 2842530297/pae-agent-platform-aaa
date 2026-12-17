@@ -47,6 +47,145 @@
 
   function $(id) { return document.getElementById(id); }
   function api() { return root.PA && root.PA.group; }
+  function localRootApi() { return root.PA && root.PA.localRoot; }
+
+  function syncRegistration(gid) {
+    var lr = localRootApi();
+    if (!lr || typeof lr.syncGroup !== 'function') return Promise.resolve();
+    return Promise.resolve(lr.syncGroup(gid)).then(function () {
+      renderRootBar();
+      return renderBoard();
+    }).catch(function () {
+      renderRootBar();
+      return renderBoard();
+    });
+  }
+
+  function removeRegistration(gid) {
+    var lr = localRootApi();
+    if (!lr || typeof lr.removeGroup !== 'function') return Promise.resolve();
+    return Promise.resolve(lr.removeGroup(gid)).then(function () {
+      renderRootBar();
+      return renderBoard();
+    }).catch(function () {
+      renderRootBar();
+      return renderBoard();
+    });
+  }
+
+  function mcpStateText(state) {
+    var status = state && state.status;
+    if (status === 'ready') return 'MCP 已登记，Codex / Claude Code 可联动';
+    if (status === 'registering') return 'MCP 正在登记当前组数据源…';
+    if (status === 'needs_source') return 'MCP 未登记：请重新选择/导入数据源';
+    if (status === 'needs_auth') return 'MCP 需重新授权本地数据根';
+    if (status === 'needs_root') return 'MCP 尚未授权本地数据根';
+    if (status === 'unsupported') return '当前浏览器不支持 MCP 本地数据根';
+    if (status === 'failed') return 'MCP 登记失败：' + ((state && state.error) || '请重试');
+    return 'MCP 状态未知';
+  }
+
+  function renderMcpState(rec, sourceCount) {
+    var box = el('div', 'home-group-mcp');
+    var row = el('div', 'home-group-mcp-row');
+    var text = el('span');
+    var state = null;
+    var lr = localRootApi();
+    if (!lr || typeof lr.statusOf !== 'function') {
+      text.textContent = 'MCP 本地根模块未加载';
+    } else if (!sourceCount) {
+      text.textContent = '添加数据源后可联动 Codex / Claude Code';
+    } else {
+      state = lr.statusOf(rec.id);
+      text.textContent = mcpStateText(state);
+      if (state && state.status === 'ready') box.classList.add('is-ready');
+      if (state && (state.status === 'failed' || state.status === 'needs_source')) box.classList.add('is-bad');
+      if (state && state.status === 'failed') {
+        var retry = el('button', '', '重试');
+        retry.type = 'button';
+        retry.title = '重新登记本组到本地数据根';
+        retry.onclick = function (e) {
+          e.stopPropagation();
+          syncRegistration(rec.id);
+        };
+        row.appendChild(text);
+        row.appendChild(retry);
+        box.appendChild(row);
+        return box;
+      }
+    }
+    row.appendChild(text);
+    box.appendChild(row);
+    return box;
+  }
+
+  function renderRootBar() {
+    var bar = $('rootBar');
+    var stateEl = $('rootState');
+    var btn = $('btnRootChoose');
+    if (!bar || !stateEl || !btn) return;
+    var lr = localRootApi();
+    bar.classList.remove('is-ready', 'is-bad');
+    if (!lr || typeof lr.rootInfo !== 'function') {
+      stateEl.textContent = 'MCP 本地根模块未加载';
+      btn.disabled = true;
+      return;
+    }
+    var info = lr.rootInfo();
+    var status = info && info.status;
+    btn.hidden = false;
+    btn.disabled = false;
+    if (status === 'ready') {
+      bar.classList.add('is-ready');
+      stateEl.textContent = 'MCP 本地数据根：' + (info.root_name || '已授权') + '（工作台数据源自动登记）';
+      btn.textContent = '更换数据根';
+    } else if (status === 'needs_auth') {
+      bar.classList.add('is-bad');
+      stateEl.textContent = 'MCP 本地数据根：需要重新授权';
+      btn.textContent = '重新授权';
+    } else if (status === 'unsupported') {
+      bar.classList.add('is-bad');
+      stateEl.textContent = 'MCP 本地数据根：当前浏览器不支持（请用 Chromium 系浏览器）';
+      btn.hidden = true;
+    } else if (status === 'failed') {
+      bar.classList.add('is-bad');
+      stateEl.textContent = 'MCP 本地数据根授权失败：' + (info.error || '请重新选择');
+      btn.textContent = '重新选择';
+    } else {
+      stateEl.textContent = 'MCP 本地数据根：尚未授权';
+      btn.textContent = '选择本地数据根';
+    }
+  }
+
+  function onRootChoose() {
+    var lr = localRootApi();
+    if (!lr || typeof lr.authorize !== 'function') return;
+    var info = lr.rootInfo ? lr.rootInfo() : null;
+    var action = info && info.status === 'needs_auth'
+      ? lr.authorize()
+      : lr.authorize({ choose: true });
+    Promise.resolve(action).then(function () {
+      renderRootBar();
+      return renderBoard();
+    }).catch(function () {
+      renderRootBar();
+      return renderBoard();
+    });
+  }
+
+  function startLocalRoot() {
+    var lr = localRootApi();
+    if (!lr || typeof lr.init !== 'function') return Promise.resolve();
+    return ensureStore().then(function () {
+      return lr.init();
+    }).then(function () {
+      renderRootBar();
+      return renderBoard();
+    }).catch(function () {
+      renderRootBar();
+      return renderBoard();
+    });
+  }
 
   function memberValue(rec, id) {
     var m = rec && rec.members;
@@ -190,6 +329,7 @@
     });
     if (!nSrc) list.appendChild(el('p', 'home-group-empty', '还没有数据源'));
     card.appendChild(list);
+    card.appendChild(renderMcpState(rec, nSrc));
 
     var addWrap = el('div', 'home-group-add-src');
     var full = nSrc >= SOURCES.length;
@@ -217,6 +357,7 @@
     var hint = $('groupHint');
     var bar = $('groupBar');
     if (!track) return Promise.resolve();
+    renderRootBar();
     var busy = !!(g && g.isBusy && g.isBusy());
     if (bar) bar.classList.toggle('is-busy', busy);
     var add = $('btnGroupNew');
@@ -252,7 +393,10 @@
       var p1 = host && host.applyGroup ? host.applyGroup(rec) : Promise.resolve();
       var p2 = sched && sched.loadGroup ? sched.loadGroup(rec.id) : Promise.resolve();
       var p3 = hostTrace && hostTrace.loadGroup ? hostTrace.loadGroup(rec.id) : Promise.resolve();
-      return Promise.all([p1, p2, p3]).then(function () { return renderBoard(); });
+      return Promise.all([p1, p2, p3]).then(function () {
+        renderRootBar();
+        return renderBoard();
+      });
     });
   }
 
@@ -295,7 +439,9 @@
         closeModal();
         ensureStore().then(function () {
           return g.rename(id, name);
-        }).then(function () { return applyActive(); });
+        }).then(function () { return applyActive(); }).then(function () {
+          return syncRegistration(id);
+        });
       }
       inp.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); save(); }
@@ -320,7 +466,7 @@
           else if (ht && ht.forgetGroup) p = ht.forgetGroup(id);
           else p = Promise.resolve();
           return p.then(function () { return g.remove(id); });
-        }).then(function () { return applyActive(); });
+        }).then(function () { return removeRegistration(id); }).then(function () { return applyActive(); });
       });
     });
   }
@@ -357,7 +503,7 @@
     });
   }
 
-  function pickFileForSource(src) {
+  function pickFileForSource(src, gid) {
     var input = document.createElement('input');
     input.type = 'file';
     if (src.id === 'plot') input.accept = '.html,.htm';
@@ -369,14 +515,14 @@
       try { input.remove(); } catch (e) {}
       if (!f) return;
       if (src.id === 'host') {
-        if (root.PA && root.PA.hostTrace && root.PA.hostTrace.ingest) root.PA.hostTrace.ingest(f);
+        if (root.PA && root.PA.hostTrace && root.PA.hostTrace.ingest) root.PA.hostTrace.ingest(f, null, gid);
         return;
       }
       var sched = root.PA && root.PA.schedHost;
       if (!sched) return;
-      if (src.id === 'log' && sched.ingestLog) sched.ingestLog(f);
-      else if (src.id === 'plot' && sched.ingestPlot) sched.ingestPlot(f);
-      else if (src.id === 'stats' && sched.ingestStats) sched.ingestStats(f);
+      if (src.id === 'log' && sched.ingestLog) sched.ingestLog(f, null, gid);
+      else if (src.id === 'plot' && sched.ingestPlot) sched.ingestPlot(f, gid);
+      else if (src.id === 'stats' && sched.ingestStats) sched.ingestStats(f, gid);
     });
     try {
       if (typeof input.showPicker === 'function') input.showPicker();
@@ -404,7 +550,7 @@
       return;
     }
     withGroup(gid, function () {});
-    pickFileForSource(src);
+    pickFileForSource(src, gid);
     closeModal();
   }
 
@@ -436,13 +582,13 @@
           }
           if (srcId === 'host') {
             var ht = root.PA && root.PA.hostTrace;
-            if (ht && ht.clear) return ht.clear();
+            if (ht && ht.clear) return ht.clear(gid);
             return g.patchMembers(gid, { host: null });
           }
           var sched = root.PA && root.PA.schedHost;
-          if (sched && sched.clearSlot) return sched.clearSlot(srcId);
+          if (sched && sched.clearSlot) return sched.clearSlot(srcId, gid);
           return null;
-        }).then(function () { return renderBoard(); });
+        }).then(function () { return syncRegistration(gid); });
       });
     });
   }
@@ -456,6 +602,8 @@
       if (g && g.onBusy) g.onBusy(syncBusy);
       var btnNew = $('btnGroupNew');
       if (btnNew) btnNew.addEventListener('click', onCreate);
+      var btnRoot = $('btnRootChoose');
+      if (btnRoot) btnRoot.addEventListener('click', onRootChoose);
       var modal = $('groupModal');
       if (modal) {
         modal.addEventListener('click', function (e) {
@@ -468,8 +616,14 @@
         if (box && !box.hidden) closeModal();
       });
       window.addEventListener('pae-query', function () { renderBoard(); });
+      window.addEventListener('pae-local-root-change', function () {
+        renderRootBar();
+        renderBoard();
+      });
     }
+    renderRootBar();
     renderBoard();
+    startLocalRoot();
   }
 
   function restore() {

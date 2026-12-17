@@ -39,11 +39,23 @@
     }
   }
 
-  function rememberName(name) {
+  function rememberName(name, gid) {
     var g = groupApi();
-    var gid = activeGroupId();
+    gid = gid || activeGroupId();
     if (!g || !gid || !g.patchMembers) return Promise.resolve();
     return g.patchMembers(gid, { host: name || null });
+  }
+
+  function rawHostKey(gid) {
+    return "pa:g:" + gid + ":raw:host";
+  }
+
+  function localRootApi() { return root.PA && root.PA.localRoot; }
+
+  function syncGroup(gid) {
+    var lr = localRootApi();
+    if (!lr || typeof lr.syncGroup !== "function") return Promise.resolve();
+    return Promise.resolve(lr.syncGroup(gid)).catch(function () { return null; });
   }
 
   function origin() {
@@ -155,58 +167,72 @@
     notifyChips();
   });
 
-  function persist(val) {
-    cancelPushTimers();
+  function persist(val, options) {
+    var opts = options || {};
+    var gid = opts.gid || activeGroupId();
+    var raw = opts.raw !== undefined ? opts.raw : (val && val.rawFile ? val.rawFile : null);
     var explicitClear = (val == null);
     var next = explicitClear ? null : recordOf(val);
     if (!explicitClear && !next) return Promise.resolve();
-    var gen = ++pushGen;
-    persistLock += 1;
-    var k = keyOf();
-    payload = next;
-    writeSession(payload);
-    if (payload) {
-      try {
-        if (typeof window.paeEnsureHost === "function") window.paeEnsureHost();
-      } catch (e) {}
+    if (!gid) {
+      if (!explicitClear) setStatus("请先新建数据组再挂到工作台。", "bad");
+      return Promise.resolve();
     }
-    pushToFrame();
-    if (payload) {
-      [200, 600, 1500].forEach(function (ms) {
-        pushTimers.push(setTimeout(function () {
-          if (gen !== pushGen) return;
-          pushToFrame();
-        }, ms));
-      });
+    var k = keyOf(gid);
+    if (!k || !store()) return Promise.resolve();
+    var affectsCurrent = gid === activeGroupId();
+    if (affectsCurrent) {
+      cancelPushTimers();
+      var gen = ++pushGen;
+      payload = next;
+      writeSession(payload);
+      if (payload) {
+        try {
+          if (typeof window.paeEnsureHost === "function") window.paeEnsureHost();
+        } catch (e) {}
+      }
+      pushToFrame();
+      if (payload) {
+        [200, 600, 1500].forEach(function (ms) {
+          pushTimers.push(setTimeout(function () {
+            if (gen !== pushGen) return;
+            pushToFrame();
+          }, ms));
+        });
+      }
     }
-    var saved = payload;
+    var saved = next;
     var name = saved && saved.name ? saved.name : null;
+    persistLock += 1;
     function done() {
-      try {
-        window.dispatchEvent(new CustomEvent("pae-query", {
-          detail: { type: "pae-query", source: "host", action: saved ? "activated" : "cleared" }
-        }));
-      } catch (e) {}
+      var current = gid === activeGroupId();
+      if (current) {
+        try {
+          window.dispatchEvent(new CustomEvent("pae-query", {
+            detail: { type: "pae-query", source: "host", action: saved ? "activated" : "cleared" }
+          }));
+        } catch (e) {}
+      }
       if (groupApi() && groupApi().renderBoard) groupApi().renderBoard();
-      notifyChips();
-      if (name) setStatus("已在浏览器解析 Host 文件「" + name + "」（未上传）", "ok");
-      else if (explicitClear) setStatus("已移除 Host CPU trace", "ok");
+      if (current) {
+        notifyChips();
+        if (name) setStatus("已在浏览器解析 Host 文件「" + name + "」（未上传）", "ok");
+        else if (explicitClear) setStatus("已移除 Host CPU trace", "ok");
+      }
     }
     function finish(p) {
       return Promise.resolve(p).then(done).catch(function () { done(); }).then(function () {
         persistLock = Math.max(0, persistLock - 1);
       });
     }
-    if (!k) {
-      if (name) setStatus("已在浏览器解析「" + name + "」。请先新建数据组再挂到工作台。", "ok");
-      else if (!explicitClear) setStatus("请先新建数据组", "bad");
-      persistLock = Math.max(0, persistLock - 1);
-      return;
-    }
-    return finish(rememberName(explicitClear ? null : name).then(function () {
-      if (!store() || !k) return;
-      if (saved) return store().kvSet(k, saved);
-      return store().kvDel(k);
+    return finish(rememberName(explicitClear ? null : name, gid).then(function () {
+      var s = store();
+      if (!s) return null;
+      var parsedWrite = saved ? s.kvSet(k, saved) : s.kvDel(k);
+      var rawWrite = saved && raw ? s.kvSet(rawHostKey(gid), raw) : s.kvDel(rawHostKey(gid));
+      return Promise.all([parsedWrite, rawWrite]);
+    }).then(function () {
+      return syncGroup(gid);
     }));
   }
 
@@ -248,7 +274,9 @@
           err.name = "AbortError";
           throw err;
         }
-        return h.getFile();
+        return h.getFile().then(function (file) {
+          return { file: file, handle: h };
+        });
       });
     }
     return new Promise(function (resolve, reject) {
@@ -277,7 +305,7 @@
           onCancel();
           return;
         }
-        finish(resolve, f);
+        finish(resolve, { file: f, handle: null });
       });
       input.addEventListener("cancel", onCancel);
       document.body.appendChild(input);
@@ -292,15 +320,16 @@
 
   /** 精确选单个 trace / Excel 文件（任意 PC 打开页面均可选本机文件）。 */
   function mount() {
-    if (!activeGroupId()) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
+    var gid = activeGroupId();
+    if (!gid) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     setStatus("正在选择 Host trace / 解析表文件…");
-    return pickHostFile().then(function (file) {
-      if (!file) {
+    return pickHostFile().then(function (picked) {
+      if (!picked || !picked.file) {
         setStatus("未选择文件", "bad");
         return null;
       }
-      return ingest(file);
+      return ingest(picked.file, picked.handle, gid);
     }).catch(function (err) {
       if (err && err.name === "AbortError") {
         setStatus("");
@@ -312,9 +341,10 @@
     });
   }
 
-  function ingest(file) {
+  function ingest(file, handle, gid) {
     if (!file) return Promise.resolve();
-    if (!activeGroupId()) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
+    gid = gid || activeGroupId();
+    if (!gid) { setStatus("请先新建数据组", "bad"); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     var lower = String(file.name || "").toLowerCase();
     if (/\.(xls|xlsb)$/.test(lower)) {
@@ -335,18 +365,30 @@
         summary: data.summary || {},
         format: data.format,
         threadCount: (data.summary && data.summary.threadCount) || 0
-      });
+      }, { gid: gid, raw: handle || file });
     }).catch(function (err) {
       setStatus("本地文件「" + file.name + "」：" + ((err && err.message) || err), "bad");
     }).finally(function () { setWork(false); });
   }
 
-  function clear() {
-    return persist(null);
+  function clear(gid) {
+    return persist(null, { gid: gid || activeGroupId() });
   }
 
-  function forgetGroup() {
-    return Promise.resolve();
+  function forgetGroup(gid) {
+    if (!gid) return Promise.resolve();
+    var s = store();
+    if (!s) return Promise.resolve();
+    var p = Promise.all([s.kvDel(keyOf(gid)), s.kvDel(rawHostKey(gid))]);
+    if (gid === activeGroupId()) {
+      cancelPushTimers();
+      pushGen += 1;
+      payload = null;
+      writeSession(null);
+      pushToFrame();
+      notifyChips();
+    }
+    return p.catch(function () { return null; });
   }
 
   function loadGroup(gid) {

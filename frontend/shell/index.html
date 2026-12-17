@@ -72,6 +72,10 @@
         <p>每个框是一组相关联的数据。右边一格的 + 新建数据组；框内用弹窗添加 Profiling、服务化日志、请求分布图、实测结果或 Host CPU trace。同一时间只有一组生效。</p>
         <p class="home-guide-link"><a href="#guide" data-page="guide">使用说明和案例</a></p>
       </div>
+      <div class="home-mcp-bar" id="rootBar">
+        <span class="home-mcp-state" id="rootState">MCP 本地数据根：尚未授权</span>
+        <button type="button" id="btnRootChoose">选择本地数据根</button>
+      </div>
       <div class="home-groups" id="groupBar">
         <div class="home-groups-track">
           <div id="groupCards" class="home-groups-cards"></div>
@@ -308,7 +312,9 @@
 </div>
 
 <script src="pae-base.js"></script>
+<script src="../query/local_root.js"></script>
 <script src="shell.js?v=4"></script>
+<script src="../query/web_link.js" defer></script>
 <script src="../agent/md.js?v=2"></script>
 <script src="../agent/dist/agent.bundle.js?v=5" defer></script>
 </body>

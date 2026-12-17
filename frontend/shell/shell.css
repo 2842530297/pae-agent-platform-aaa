@@ -213,6 +213,23 @@ html.chat-collapsed #btnChatToggle {
   white-space:normal; text-align:right; flex-shrink:1;
 }
 .home-visit-stats b { font-weight:600; color:var(--fg2); }
+.home-mcp-bar {
+  display:flex; align-items:center; gap:10px;
+  margin:12px 36px 0; padding:9px 12px;
+  border:1px solid var(--bd); border-radius:12px; background:var(--bg1);
+}
+.home-mcp-state {
+  flex:1; min-width:0; font-size:12.5px; font-weight:600; color:var(--fg2);
+  line-height:1.5; word-break:break-word;
+}
+.home-mcp-bar.is-ready .home-mcp-state { color:var(--acc); }
+.home-mcp-bar.is-bad .home-mcp-state { color:var(--bad); }
+.home-mcp-bar button {
+  flex-shrink:0; border:1px solid var(--bd2); background:var(--bg0); color:var(--fg2);
+  border-radius:8px; padding:5px 10px; cursor:pointer; font-size:12.5px; font-weight:600;
+}
+.home-mcp-bar button:hover { border-color:var(--acc); color:var(--acc); }
+.home-mcp-bar button:disabled { opacity:.5; cursor:not-allowed; }
 .home-groups {
   display:block;
   margin:20px 36px 0; min-width:0;
@@ -285,6 +302,19 @@ html.pae-theme-dark .home-group-card-head .badge { background:rgba(77,163,255,.1
 }
 .home-group-add-src > button:hover { border-color:var(--acc); color:var(--acc); }
 .home-group-add-src > button:disabled { opacity:.5; cursor:not-allowed; }
+.home-group-mcp {
+  margin-top:8px; padding:7px 8px; border:1px solid var(--bd); border-radius:10px;
+  background:var(--bg0); font-size:12px; color:var(--fg2); line-height:1.5;
+}
+.home-group-mcp.is-ready { border-color:var(--acc); color:var(--acc); }
+.home-group-mcp.is-bad { border-color:var(--bad); color:var(--bad); }
+.home-group-mcp-row { display:flex; align-items:center; gap:8px; }
+.home-group-mcp-row span { flex:1; min-width:0; word-break:break-word; }
+.home-group-mcp button {
+  flex-shrink:0; border:1px solid var(--bd2); background:var(--bg1); color:var(--fg2);
+  border-radius:6px; padding:3px 8px; cursor:pointer; font-size:11.5px; font-weight:600;
+}
+.home-group-mcp button:hover { border-color:var(--acc); color:var(--acc); }
 .home-group-add {
   display:flex; align-items:center; justify-content:center;
   border:2px dashed var(--bd2); background:var(--bg0); color:var(--fg3);

@@ -1,0 +1,21 @@
+{
+  "name": "pae-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "将 PAE Agent Platform 的平台专属分析能力以本地 stdio MCP 服务器暴露给通用客户端",
+  "type": "module",
+  "bin": {
+    "pae-mcp": "bin/pae-mcp.js"
+  },
+  "scripts": {
+    "start": "node bin/pae-mcp.js",
+    "test": "node --test test/*.test.mjs",
+    "lint": "node scripts/lint.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

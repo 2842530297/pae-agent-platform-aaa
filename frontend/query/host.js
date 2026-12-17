@@ -98,6 +98,12 @@
     return g && g.activeId ? g.activeId() : null;
   }
 
+  function syncLocalRoot(gid) {
+    var lr = root.PA && root.PA.localRoot;
+    if (!lr || typeof lr.syncGroup !== "function") return Promise.resolve();
+    return Promise.resolve(lr.syncGroup(gid)).catch(function () { return null; });
+  }
+
   function groupLabel() {
     var g = groupApi();
     return (g && g.activeName && g.activeName()) || '';
@@ -406,9 +412,9 @@
     return activate(ds);
   }
 
-  function bindToGroup(datasetId) {
+  function bindToGroup(datasetId, gid) {
     var g = groupApi();
-    var gid = activeGroupId();
+    gid = gid || activeGroupId();
     if (!g || !gid) return Promise.resolve();
     return g.patchMembers(gid, { profiling: datasetId || null });
   }
@@ -468,7 +474,7 @@
             ? root.PA.store.deleteDataset(oldId).catch(function () { return null; })
             : Promise.resolve();
           return dropOld.then(function () {
-            return bindToGroup(out.rec.id);
+            return bindToGroup(out.rec.id, gid);
           }).then(function () {
             return hydrateFull(out.rec.id, out.rec, out.segs || new Map());
           }).then(function () {
@@ -478,7 +484,7 @@
             var extra = out.issues && out.issues.length ? '（部分失败 ' + out.issues.length + '）' : '';
             setStatus('已挂载本地目录「' + out.rec.name + '」' + extra, extra ? 'bad' : 'ok');
             setProg(1, '完成：' + out.rec.name);
-            return out.rec;
+            return syncLocalRoot(gid).then(function () { return out.rec; });
           });
         });
       });
@@ -495,16 +501,18 @@
 
   function remove(id, name) {
     if (!id) return Promise.resolve();
+    var gid = activeGroupId();
     if (!window.confirm('从本组移除「' + (name || id) + '」？将清除本机缓存，不可恢复。')) {
       return Promise.resolve();
     }
     return loadEngine().then(function () {
       return root.PA.store.deleteDataset(id).then(function () {
-        return bindToGroup(null);
+        return bindToGroup(null, gid);
       }).then(function () {
         if (currentMeta && currentMeta.id === id) clearProfiling();
         else renderList();
         setStatus('已移除', 'ok');
+        return syncLocalRoot(gid);
       });
     }).catch(function (e) {
       setStatus('删除失败：' + ((e && e.message) || e), 'bad');

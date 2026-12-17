@@ -11,6 +11,18 @@
     'community-daily': { title: '社区日报' },
     guide: { title: '使用说明和案例' }
   };
+  function pageMeta(page) {
+    var id = PAGES[page] ? page : 'home';
+    return { id: id, title: PAGES[id].title, route: '#' + id };
+  }
+  function publishPage(page) {
+    var PA = window.PA = window.PA || {};
+    PA.page = PA.page || {};
+    PA.page.current = function () { return pageMeta(page); };
+    try {
+      window.dispatchEvent(new CustomEvent('pae-page', { detail: pageMeta(page) }));
+    } catch (e) {}
+  }
   var KV_LOCAL = '/kv-calculator/';
   var SCHED_LOCAL = '/vllm-scheduler/';
   var HOST_LOCAL = '/host-analysis/';
@@ -495,6 +507,7 @@
     }
     var scope = document.getElementById('chatScope');
     if (scope && page !== 'workload-analysis') scope.textContent = PAGES[page].title;
+    publishPage(page);
   }
 
   function applyProfilingCtx(d) {

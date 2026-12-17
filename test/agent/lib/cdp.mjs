@@ -108,8 +108,22 @@ async function connect(wsUrl) {
   const { sessionId } = await api.send('Target.attachToTarget', { targetId, flatten: true });
   api.sessionId = sessionId;
   const raw = api.send.bind(api);
+  api.rawSend = raw;
   api.send = (method, params) => raw(method, params, sessionId);
   return api;
+}
+
+export async function openTab(cdp, url) {
+  const { targetId } = await cdp.rawSend('Target.createTarget', { url: url || 'about:blank' });
+  const { sessionId } = await cdp.rawSend('Target.attachToTarget', { targetId, flatten: true });
+  return {
+    targetId,
+    send: (method, params) => cdp.rawSend(method, params, sessionId),
+  };
+}
+
+export async function closeTab(cdp, tab) {
+  await cdp.rawSend('Target.closeTarget', { targetId: tab.targetId });
 }
 
 export async function evalJS(cdp, expr, awaitPromise) {

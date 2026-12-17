@@ -11,6 +11,8 @@
 
 后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 本月 / 今日访客（按浏览器会话去重，同会话刷新不加；已有计数并入当前数据里的一个月，之后按自然月留在访问量文件中）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
 
+MCP 服务器（供 Codex、Claude Code 等 stdio 客户端直接使用平台分析能力）：见 [mcp/README.md](mcp/README.md)。在工作台授权本地数据根后，网页建组并导入数据会自动登记为 MCP 本地组；“网页联动”可让本机 MCP 读取当前数据组与 Profiling 选择，并把分析结果定位回图表。
+
 ## 启动
 
 用 Docker 起一个容器。页面在宿主机 `3000`，对话代理只监听容器内的 `127.0.0.1:8000`。项目根目录执行：
@@ -65,6 +67,13 @@ docker tag docker.m.daocloud.io/library/python:3.12-slim python:3.12-slim
 6. Host分析：在工作台数据组添加「Host CPU 文件」，精确选择 `cpu_trace_all` / ftrace / xlsx 等单个文件（不同于 Profiling 选目录）。时长数字只能来自解析结果
 
 对话需要 backend 配置：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。未配置时页面仍可本地看图。模型只收到聚合查询结果，不会上传 CSV。
+
+## 网页 ↔ 本机 MCP 联动（可选）
+
+- 页面左下角“MCP 联动”按钮显示当前标签页的配对码；把配对码填进 MCP 的 `PAE_MCP_WEB_PAIR_CODE`（同时配置 `PAE_MCP_WEB_URL=http://127.0.0.1:3000`）或调用 `pair_web_session`。中继复用现有前端同源路由 `/api/v1/web-link/*`，不新增端口、不依赖模型 API Key。
+- 推荐先在工作台首页“MCP 本地数据根”区域点击“选择本地数据根”，由用户授权一个本地目录，再新建数据组并用弹窗添加本机 Profiling/服务日志/请求分布图/实测结果/Host 文件。工作台会把原始文件复制到该根内按稳定网页组 ID 命名的目录，并生成 `pae-group.json` 清单；启动 MCP 时用 `PAE_MCP_DATA_ROOT` 指向同一个根。浏览器需要支持 File System Access API（Chromium/Edge）并在安全上下文（HTTPS 或 localhost）下使用；授权失效时页面会提示重新授权。移除挂载只更新本地登记，不会删除用户原始文件。
+- 登记完成后，网页通过联动中继上报 `mcp` 状态；MCP 在网页组已登记、根 ID 一致时会按稳定 ID 自动绑定网页当前组和本地组，不依赖同名。`bind_web_group` 仍可用于手工绑定或手工搭建的本地组。之后分析工具省略参数时使用网页当前组/卡/chunk，显式参数优先。可让 Agent 把图表定位到某个 chunk、层或算子（`locate_web`），网页会在原图表中应用并回执；未登记、旧版本请求、未绑定组、断线、根不一致和越界目标会明确报错。刷新会恢复会话与自动绑定；新标签页仍是新会话，需要重新配对，但已登记的数据组会自动绑定。
+- 只同步当前选择、定位指令与必要摘要，原始 Profiling / 日志 / trace 仍留在本机；多个标签页各自拥有独立会话与绑定。完整步骤、参数和限制见 [mcp/README.md 的网页联动章节](mcp/README.md#网页联动可选)。
 
 ## Skill（静态，`/skills/`）
 

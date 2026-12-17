@@ -208,6 +208,7 @@
           output_len: input && input.output_len,
           error: st.error || null,
           hasResult: !!st.result,
+          result: st.result ? slim(st.result, input, null) : null,
           profiling: st.profiling || null,
           servicelog: readServicelog(app) || { ready: false, params: null },
         };

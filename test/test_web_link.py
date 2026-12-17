@@ -1071,6 +1071,56 @@ def test_apply_params_cleans_params_and_keeps_page_rejected_ack() -> None:
     assert "p_parallel.dp" not in nested_command["params"]
 
 
+def test_unpaired_mode_requires_explicit_switch_and_adopts_online_session() -> None:
+    import os
+
+    web_link.reset_store()
+    client = _client()
+    session = _new_session(client)
+    sid = session["session_id"]
+    browser = {"X-PAE-Link-Token": session["browser_token"]}
+    client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 1, "context": _context("web-a")},
+    )
+
+    os.environ.pop("PAE_WEB_LINK_ALLOW_UNPAIRED", None)
+    disabled = client.get("/api/v1/web-link/sessions")
+    assert disabled.status_code == 403
+    assert disabled.json()["error"]["code"] == "unpaired_disabled"
+    assert client.post(f"/api/v1/web-link/sessions/{sid}/adopt").status_code == 403
+
+    os.environ["PAE_WEB_LINK_ALLOW_UNPAIRED"] = "1"
+    try:
+        listed = client.get("/api/v1/web-link/sessions")
+        assert listed.status_code == 200, listed.text
+        summaries = listed.json()["sessions"]
+        assert any(item["session_id"] == sid for item in summaries), summaries
+        # 摘要只含元数据，不含浏览器/agent 令牌
+        assert session["browser_token"] not in listed.text
+        assert "agent_token" not in listed.text
+
+        adopted = client.post(f"/api/v1/web-link/sessions/{sid}/adopt")
+        assert adopted.status_code == 200, adopted.text
+        token = adopted.json()["agent_token"]
+        assert token and token not in listed.text
+        agent = {"X-PAE-Link-Token": token}
+        state = client.get(f"/api/v1/web-link/sessions/{sid}/state", headers=agent)
+        assert state.status_code == 200, state.text
+        assert state.json()["context"]["group_id"] == "web-a"
+        assert state.json()["agent_name"] == "pae-mcp-local"
+        # 接管后可直接下发指令
+        created = client.post(
+            f"/api/v1/web-link/sessions/{sid}/locate",
+            headers=agent,
+            json={"expected_version": 1, "target": {"kind": "pass", "passIdx": 0}},
+        )
+        assert created.status_code == 200, created.text
+    finally:
+        os.environ.pop("PAE_WEB_LINK_ALLOW_UNPAIRED", None)
+
+
 if __name__ == "__main__":
     checks = [
         test_claim_then_context_and_used_code_is_invalid,
@@ -1094,6 +1144,7 @@ if __name__ == "__main__":
         test_context_keeps_workbench_mounts_without_local_root,
         test_apply_params_lifecycle_keeps_exact_value_and_rejects_stale_or_group_switch,
         test_apply_params_cleans_params_and_keeps_page_rejected_ack,
+        test_unpaired_mode_requires_explicit_switch_and_adopts_online_session,
     ]
     for check in checks:
         check()

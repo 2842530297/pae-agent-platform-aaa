@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import secrets
 import threading
@@ -941,6 +942,11 @@ def _browser_connected(session: _Session, now: float) -> bool:
     return now - session.last_browser_poll <= session.browser_timeout_s
 
 
+def _browser_polling(session: _Session, now: float) -> bool:
+    """浏览器是否在新鲜轮询（不要求已配对，用于免配对模式列出可接管会话）。"""
+    return session.last_browser_poll is not None and now - session.last_browser_poll <= session.browser_timeout_s
+
+
 def _status(session: _Session, now: float) -> str:
     if session.agent_token is None:
         return "not_paired"
@@ -1011,6 +1017,28 @@ def _auth_error(session: _Session, request: Request, role: str) -> Optional[JSON
     if allowed:
         return None
     return _error("unauthorized", "会话令牌无效或与当前角色不匹配", 401)
+
+
+def allow_unpaired() -> bool:
+    """本机免配对模式：由 PAE_WEB_LINK_ALLOW_UNPAIRED=1 显式开启。
+    开启后允许本机进程列出在线会话并无码接管（读到网页状态并下发指令）；
+    默认关闭，保持「必须配对码授权」的安全行为。"""
+    raw = os.environ.get("PAE_WEB_LINK_ALLOW_UNPAIRED", "").strip().lower()
+    return raw in ("1", "true", "yes")
+
+
+def _session_summary(session: _Session) -> Dict[str, Any]:
+    context = session.context or {}
+    page = context.get("page") or {}
+    return {
+        "session_id": session.session_id,
+        "paired": session.agent_token is not None,
+        "selection_version": session.selection_version,
+        "group_id": context.get("group_id"),
+        "group_name": context.get("group_name"),
+        "page_id": page.get("id") if isinstance(page, dict) else None,
+        "last_browser_poll": session.last_browser_poll,
+    }
 
 
 def _update_session_root(session: _Session, context: Dict[str, Any]) -> None:
@@ -1171,6 +1199,49 @@ def create_router() -> APIRouter:
                 }
             }
         )
+
+    @router.get("/sessions")
+    async def list_sessions() -> JSONResponse:
+        """免配对模式：列出浏览器在线的会话摘要（仅元数据），供本机 Agent 无码接管。"""
+        if not allow_unpaired():
+            return _error("unpaired_disabled", "本机免配对模式未开启（PAE_WEB_LINK_ALLOW_UNPAIRED=1），请使用配对码", 403)
+        now = time.time()
+        with STORE.lock:
+            summaries = []
+            for session in STORE.sessions.values():
+                if not _browser_polling(session, now):
+                    continue
+                summaries.append(_session_summary(session))
+            summaries.sort(key=lambda item: item.get("last_browser_poll") or 0.0, reverse=True)
+        return _ok({"sessions": summaries[:16]})
+
+    @router.post("/sessions/{session_id}/adopt")
+    async def adopt_session(session_id: str) -> JSONResponse:
+        """免配对模式：无码接管指定会话（浏览器在线即可），覆盖已有 agent 令牌。"""
+        if not allow_unpaired():
+            return _error("unpaired_disabled", "本机免配对模式未开启（PAE_WEB_LINK_ALLOW_UNPAIRED=1），请使用配对码", 403)
+        session = STORE.sessions.get(session_id)
+        if session is None:
+            return _error("session_not_found", "联动会话不存在或已过期，请重新打开网页会话", 404)
+        now = time.time()
+        with STORE.lock:
+            if not _browser_polling(session, now):
+                return _error("web_disconnected", "网页已断开轮询，请刷新或重新打开网页后重试", 409)
+            session.agent_token = secrets.token_urlsafe(32)
+            session.agent_name = "pae-mcp-local"
+            session.paired_at = now
+            session.last_agent_access = now
+            session.pair_code = None
+            session.pair_expires_at = None
+            return _ok(
+                {
+                    "session_id": session.session_id,
+                    "agent_token": session.agent_token,
+                    "agent_name": session.agent_name,
+                    "selection_version": session.selection_version,
+                    "status": _status(session, now),
+                }
+            )
 
     @router.post("/sessions/{session_id}/poll")
     async def poll_session(session_id: str, request: Request) -> JSONResponse:

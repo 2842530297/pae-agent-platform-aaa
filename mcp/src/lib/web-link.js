@@ -34,6 +34,13 @@ export function webLinkEnabled() {
   return Boolean(webLinkConfig().url);
 }
 
+/** 本机免配对模式：与前端 PAE_WEB_LINK_ALLOW_UNPAIRED=1 配套，未配对时自动接管在线浏览器会话。 */
+export function webLinkAllowUnpaired() {
+  return ["1", "true", "yes"].includes(
+    String(process.env.PAE_WEB_LINK_ALLOW_UNPAIRED || "").trim().toLowerCase(),
+  );
+}
+
 export function hasWebSession() {
   return Boolean(webLinkCtx().activeSession);
 }
@@ -115,7 +122,8 @@ async function ensureSession() {
   const config = webLinkConfig();
   if (!config.url) throw new ToolError("web_not_configured", "未配置 PAE_MCP_WEB_URL，无法连接网页会话");
   if (!config.pairCode) {
-    throw new ToolError("web_not_paired", "网页会话尚未配对：请先调用 pair_web_session 并提供网页联动面板中的配对码");
+    if (webLinkAllowUnpaired()) return adoptLocalSession();
+    throw new ToolError("web_not_paired", "网页会话尚未配对：请先调用 pair_web_session 并提供网页联动面板中的配对码（或开启本机免配对模式 PAE_WEB_LINK_ALLOW_UNPAIRED=1）");
   }
   if (!context.pairing) {
     context.pairing = claimWithCode(config.pairCode, "pae-mcp")
@@ -123,6 +131,29 @@ async function ensureSession() {
       .finally(() => { context.pairing = null; });
   }
   return context.pairing;
+}
+
+/** 免配对模式：列出在线会话并接管最近活跃的一个。 */
+async function adoptLocalSession() {
+  const listed = await send("GET", "/sessions");
+  const sessions = Array.isArray(listed.sessions) ? listed.sessions : [];
+  const target = sessions[0];
+  if (!target || typeof target.session_id !== "string") {
+    throw new ToolError(
+      "web_not_paired",
+      "没有在线的网页会话可免配对接管；请打开 PAE 网页（http://127.0.0.1:3000）后重试",
+    );
+  }
+  const adopted = await send("POST", `/sessions/${encodeURIComponent(target.session_id)}/adopt`);
+  if (!adopted.session_id || !adopted.agent_token) {
+    throw new ToolError("web_invalid_response", "网页联动服务的免配对接管响应缺少会话信息");
+  }
+  webLinkCtx().activeSession = {
+    sessionId: String(adopted.session_id),
+    agentToken: String(adopted.agent_token),
+    agentName: String(adopted.agent_name || "pae-mcp-local"),
+  };
+  return webLinkCtx().activeSession;
 }
 
 async function withSession(operation) {
@@ -193,7 +224,7 @@ export async function loadWebStateForInjection() {
   if (!webLinkEnabled()) return null;
   try {
     if (!webLinkCtx().activeSession) {
-      if (!webLinkConfig().pairCode) return null;
+      if (!webLinkConfig().pairCode && !webLinkAllowUnpaired()) return null;
       await ensureSession();
     }
     return await getWebState();

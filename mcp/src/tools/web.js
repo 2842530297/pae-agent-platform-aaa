@@ -3,7 +3,7 @@ import { dataRoot, loadGroup } from "../groups.js";
 import { webLinkConfig } from "../config.js";
 import {
   bindWebGroup, getCommand, getWebState, hasWebSession, pairWebSession, postApplyCommand, postLocate,
-  webLinkEnabled, webSessionInfo,
+  webLinkAllowUnpaired, webLinkEnabled, webSessionInfo,
 } from "../lib/web-link.js";
 
 const WAIT_DEFAULT_MS = 5000;
@@ -349,7 +349,7 @@ export async function handleGetWebContext() {
     };
   }
   const config = webLinkConfig();
-  if (!hasWebSession() && !config.pairCode) {
+  if (!hasWebSession() && !config.pairCode && !webLinkAllowUnpaired()) {
     return {
       configured: true,
       paired: false,
@@ -370,7 +370,7 @@ export async function handleGetWorkbenchMounts() {
     };
   }
   const config = webLinkConfig();
-  if (!hasWebSession() && !config.pairCode) {
+  if (!hasWebSession() && !config.pairCode && !webLinkAllowUnpaired()) {
     return {
       configured: true,
       paired: false,

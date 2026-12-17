@@ -6,7 +6,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../src/server.js";
 import { newWebLinkContext, runWithWebLinkContext } from "../src/lib/web-link.js";
 
-const ENV_KEYS = ["PAE_MCP_DATA_ROOT", "PAE_MCP_GROUP", "PAE_MCP_WEB_URL", "PAE_MCP_WEB_PAIR_CODE"];
+const ENV_KEYS = [
+  "PAE_MCP_DATA_ROOT", "PAE_MCP_GROUP", "PAE_MCP_WEB_URL", "PAE_MCP_WEB_PAIR_CODE",
+  "PAE_WEB_LINK_ALLOW_UNPAIRED",
+];
 
 async function withEnv(env, fn) {
   const saved = {};
@@ -123,6 +126,35 @@ function startApplyRelay(overrides = {}) {
         ok: true, session_id: relay.sessionId, agent_token: relay.agentToken,
         agent_name: "pae-mcp", selection_version: relay.selectionVersion,
         status: relay.browserConnected ? "connected" : "browser_disconnected",
+      });
+      return;
+    }
+    // 免配对模式端点（无 token）
+    if (req.method === "GET" && url.pathname === "/api/v1/web-link/sessions") {
+      json(200, {
+        ok: true,
+        sessions: [{
+          session_id: relay.sessionId,
+          paired: relay.paired,
+          selection_version: relay.selectionVersion,
+          group_id: relay.context.group_id || null,
+          group_name: relay.context.group_name || null,
+          page_id: (relay.context.page && relay.context.page.id) || null,
+          last_browser_poll: Date.now() / 1000,
+        }],
+      });
+      return;
+    }
+    const adoptMatch = /^\/api\/v1\/web-link\/sessions\/([^/]+)\/adopt$/.exec(url.pathname);
+    if (req.method === "POST" && adoptMatch) {
+      relay.paired = true;
+      json(200, {
+        ok: true,
+        session_id: relay.sessionId,
+        agent_token: relay.agentToken,
+        agent_name: "pae-mcp-local",
+        selection_version: relay.selectionVersion,
+        status: "connected",
       });
       return;
     }
@@ -401,6 +433,36 @@ test("apply_memory_params 回执返回页面 result（gib / concurrency）", { t
         assert.equal(r.data.result.caliber, "estimate");
         assert.equal(r.data.result.concurrency.effective, 61);
         assert.equal(r.data.result.gib.available_kv, 64.8);
+      } finally {
+        await close();
+      }
+    });
+  } finally {
+    await relay.close();
+  }
+});
+
+test("免配对模式：未配置配对码时自动接管在线网页会话，可读工作台清单", { timeout: 20000 }, async () => {
+  const relay = await startApplyRelay();
+  try {
+    await withEnv({
+      PAE_MCP_DATA_ROOT: "",
+      PAE_MCP_GROUP: "",
+      PAE_MCP_WEB_URL: relay.url,
+      PAE_MCP_WEB_PAIR_CODE: "",
+      PAE_WEB_LINK_ALLOW_UNPAIRED: "1",
+    }, async () => {
+      const { call, close } = await connectInProcess();
+      try {
+        const r = await call("get_workbench_mounts", {});
+        assert.equal(r.result.isError, undefined, r.text);
+        assert.equal(r.data.paired, true, "未配对但自动接管成功");
+        assert.equal(r.data.web_group_id, "web-sched");
+        assert.ok(r.data.workbench.groups.some((item) => item.name === "数据组 2"));
+        // 接管后应用工具同样可用
+        const applied = await call("apply_scheduler_params", { mnbt: 8888 });
+        assert.equal(applied.result.isError, undefined, applied.text);
+        assert.equal(applied.data.applied_params.mnbt, 8888);
       } finally {
         await close();
       }

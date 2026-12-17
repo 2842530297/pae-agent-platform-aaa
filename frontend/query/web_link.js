@@ -1132,6 +1132,14 @@
         root.addEventListener('pae-local-root-change', function () { refreshWorkbench(); }, false);
       }
     } catch (e) { /* 事件监听失败不阻塞 */ }
+    try {
+      // 标签页从后台回到前台时立即恢复轮询（浏览器会节流后台定时器）
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) void tick();
+        });
+      }
+    } catch (e) { /* 事件监听失败不阻塞 */ }
     if (!pollTimer) pollTimer = root.setInterval(function () { void tick(); }, POLL_MS);
     void tick();
   }

@@ -35,6 +35,60 @@ export function webLinkConfig() {
   return { url, pairCode };
 }
 
+function positiveInt(raw, fallback, { name, min, max }) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} 必须是 ${min}-${max} 的整数`);
+  }
+  return value;
+}
+
+/** Streamable HTTP /mcp 配置；示例默认只绑定 localhost，容器内显式 0.0.0.0 由宿主机 loopback 映射。 */
+export function httpConfig(overrides = {}) {
+  const env = process.env;
+  const envOrigins = String(env.PAE_MCP_HTTP_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const base = {
+    host: String(env.PAE_MCP_HTTP_HOST || "").trim() || "127.0.0.1",
+    port: positiveInt(env.PAE_MCP_HTTP_PORT, 8787, { name: "PAE_MCP_HTTP_PORT", min: 0, max: 65535 }),
+    token: String(env.PAE_MCP_HTTP_TOKEN || ""),
+    allowedOrigins: envOrigins,
+    maxSessions: positiveInt(env.PAE_MCP_HTTP_MAX_SESSIONS, 32, { name: "PAE_MCP_HTTP_MAX_SESSIONS", min: 1, max: 1000 }),
+    sessionIdleMs: positiveInt(
+      env.PAE_MCP_HTTP_SESSION_IDLE_MS,
+      30 * 60 * 1000,
+      { name: "PAE_MCP_HTTP_SESSION_IDLE_MS", min: 30 * 1000, max: 24 * 60 * 60 * 1000 },
+    ),
+    bodyLimitBytes: positiveInt(
+      env.PAE_MCP_HTTP_BODY_LIMIT_BYTES,
+      2 * 1024 * 1024,
+      { name: "PAE_MCP_HTTP_BODY_LIMIT_BYTES", min: 1024, max: 32 * 1024 * 1024 },
+    ),
+    pairCode: overrides.pairCode !== undefined ? String(overrides.pairCode || "") : webLinkConfig().pairCode,
+  };
+  const merged = { ...base, ...overrides };
+  if (Array.isArray(overrides.allowedOrigins)) merged.allowedOrigins = overrides.allowedOrigins.slice();
+  return merged;
+}
+
+/** HTTP 模式启动校验：强制 Bearer；禁止跨客户端全局一次性配对码；参数范围。 */
+export function validateHttpConfig(config) {
+  if (!config.token) {
+    throw new Error("PAE_MCP_HTTP_TOKEN 未配置：远程 HTTP 模式强制 Bearer 鉴权，无令牌拒绝启动");
+  }
+  if (config.pairCode) {
+    throw new Error("PAE_MCP_WEB_PAIR_CODE 仅限 stdio 使用：HTTP 多客户端禁止跨客户端全局一次性配对码，请让各客户端调用 pair_web_session 手动配对");
+  }
+  if (!config.host || /[\s/]/.test(config.host)) {
+    throw new Error("PAE_MCP_HTTP_HOST 不合法");
+  }
+  positiveInt(config.port, 0, { name: "PAE_MCP_HTTP_PORT", min: 0, max: 65535 });
+  return config;
+}
+
 export function validateStartupConfig() {
   const { url } = communityConfig();
   if (url) validateHttpUrl(url, "PAE_MCP_COMMUNITY_URL");

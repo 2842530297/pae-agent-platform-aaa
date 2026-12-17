@@ -9,7 +9,10 @@
   },
   "scripts": {
     "start": "node bin/pae-mcp.js",
+    "start:http": "node bin/pae-mcp-http.js",
     "test": "node --test test/*.test.mjs",
+    "test:http": "node --test test/http.test.mjs",
+    "test:web-memory": "node --test test/web-memory.test.mjs",
     "lint": "node scripts/lint.mjs"
   },
   "engines": {

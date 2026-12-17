@@ -11,7 +11,7 @@
 
 后端藏住 `OPENAI_API_KEY`，把对话转发给 OpenAI 兼容网关，并落盘整站访问量与意见反馈。Skill 目录和解析都在前端。工作台标题旁小字为累计 / 本月 / 今日访客（按浏览器会话去重，同会话刷新不加；已有计数并入当前数据里的一个月，之后按自然月留在访问量文件中）。运维可通过前端同源地址查看：`GET http://<IP>:3000/api/v1/stats`、意见列表 `GET http://<IP>:3000/api/v1/feedback`（JSON 分别为 `/api/v1/stats/summary`、`/api/v1/feedback/summary`）。分析助手没有对应 tool，人设上也不应读取这些运维数据。
 
-MCP 服务器（供 Codex、Claude Code 等 stdio 客户端直接使用平台分析能力）：见 [mcp/README.md](mcp/README.md)。在工作台授权本地数据根后，网页建组并导入数据会自动登记为 MCP 本地组；“网页联动”可让本机 MCP 读取当前数据组与 Profiling 选择，并把分析结果定位回图表。
+MCP 服务器（供 Codex、Claude Code 等 stdio 客户端直接使用平台分析能力；远程 Streamable HTTP 接入见 [mcp/docs/remote.md](mcp/docs/remote.md)）：见 [mcp/README.md](mcp/README.md)。在工作台授权本地数据根后，网页建组并导入数据会自动登记为 MCP 本地组；“网页联动”可让本机 MCP 读取当前数据组与 Profiling 选择，并把分析结果定位回图表。
 
 ## 启动
 

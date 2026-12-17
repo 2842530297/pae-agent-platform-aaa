@@ -63,6 +63,32 @@ group('跨轮去重：同工具同参在窗口内返回缓存');
   ok(r5.deduped === false, '切组/换数据后重置缓存，不再误用旧结果');
 }
 
+group('noDedupe：实时状态工具（activate_skill / get_memory_context / estimate_memory）不被同参缓存挡住重试');
+{
+  let executed = 0;
+  const g = new ToolGuard({});
+  g.beginRun();
+  const raw = JSON.stringify({ ok: true, value: 'live' });
+  g.guard('get_memory_context', {}, raw, { noDedupe: true });
+  g.guard('get_memory_context', {}, raw, { noDedupe: true });
+  executed += 2;
+  const r = g.guard('get_memory_context', {}, raw, { noDedupe: true });
+  executed += 1;
+  ok(r.deduped === false, 'noDedupe 时不命中同参缓存');
+  ok(r.out === raw, '每次返回当前执行结果');
+  g.endRun();
+  g.beginRun();
+  const r2 = g.guard('get_memory_context', {}, raw, { noDedupe: true });
+  ok(r2.deduped === false, '跨轮 noDedupe 同样不返回上一轮结果');
+  eq(executed, 3, '三次调用都真实执行（加载失败可重试、表单变更取新值）');
+  // 对照组：不带 noDedupe 会命中缓存
+  g.resetSessionCache();
+  g.beginRun();
+  g.guard('get_memory_context', {}, raw, {});
+  const cached = g.guard('get_memory_context', {}, raw, {});
+  ok(cached.deduped === true, '对照：不带 noDedupe 仍去重');
+}
+
 group('防御性查询：不误拦合法算子名，仅拦凭据类词');
 {
   eq(rejectQuery(''), '查询串为空', '空查询拒绝');

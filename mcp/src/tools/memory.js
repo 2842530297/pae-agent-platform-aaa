@@ -130,6 +130,7 @@ function memoryArgsSchema() {
 }
 
 export async function handleGetMemoryContext(args) {
+  if (args.__webMemory) return args.__webMemory;
   const loaded = await loadGroup(args.group);
   return buildMemoryContext(loaded);
 }
@@ -152,9 +153,46 @@ async function optionalGroupPrefill(args) {
 }
 
 export async function handleEstimateMemory(args) {
-  const prefill = await optionalGroupPrefill(args);
+  const webMemory = args.__webMemory;
+  const explicitOnly = args.__webExplicitOnly === true;
+  let prefill = null;
+  if (webMemory) {
+    prefill = {
+      group: null,
+      source: "web",
+      name: webMemory.name,
+      params: webMemory.params,
+      sources: webMemory.sources,
+      warnings: webMemory.warnings,
+      ready: webMemory.ready,
+    };
+    if (!webMemory.ready && !hasExplicitMemoryParams(args)) {
+      throw new ToolError(
+        "web_memory_incomplete",
+        `网页显存计算页当前没有可用的已验证参数${webMemory.error ? `（${webMemory.error}）` : ""}；请先在网页显存计算页设置参数，或显式传 model 等计算参数独立分析`,
+        { hint: "set_page_params_or_explicit" },
+      );
+    }
+  } else if (!explicitOnly) {
+    prefill = await optionalGroupPrefill(args);
+  }
   const merged = { ...(prefill ? prefill.params : {}) };
   const sources = { ...(prefill ? prefill.sources : {}) };
+  if (webMemory) {
+    // 显式改了并行/卡数，或显式更换 model / quantization 时，
+    // 网页预填的每卡权重不再沿用（页面口径已变，交由引擎重新切分/读取）
+    const parallelChanged = ["tp", "num_npus", "dp", "ep"].some(
+      (key) => args[key] !== undefined && args[key] !== null,
+    );
+    const explicitModel = args.model !== undefined && args.model !== null;
+    const explicitQuant = args.quantization !== undefined && args.quantization !== null;
+    const modelChanged = explicitModel && String(args.model) !== String(webMemory.params.model || "");
+    const quantChanged = explicitQuant && String(args.quantization) !== String(webMemory.params.quantization || "");
+    if (parallelChanged || modelChanged || quantChanged) {
+      delete merged.checkpoint_weight_gb_per_npu;
+      delete sources.checkpoint_weight_gb_per_npu;
+    }
+  }
   for (const key of MEMORY_KEYS) {
     if (args[key] !== undefined && args[key] !== null) {
       merged[key] = args[key];
@@ -167,7 +205,14 @@ export async function handleEstimateMemory(args) {
   const result = await estimateMemory(merged);
   if (result.error) throw new ToolError(result.error.code, result.error.message, result.error.models ? { models: result.error.models } : undefined);
   if (prefill) {
-    result.prefill = { group: prefill.group, sources, warnings: prefill.warnings };
+    result.prefill = { group: prefill.group, source: prefill.source, sources, warnings: prefill.warnings };
   }
   return result;
+}
+
+function hasExplicitMemoryParams(args) {
+  for (const key of MEMORY_KEYS) {
+    if (args[key] !== undefined && args[key] !== null) return true;
+  }
+  return false;
 }

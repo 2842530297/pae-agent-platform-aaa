@@ -5,6 +5,7 @@ import { capChars, estimateTokens } from './context.js';
 import { HistoryStore } from './history.js';
 import { ToolGuard } from './guard.js';
 import { SnapshotBuilder, defaultSlim } from './snapshot.js';
+import { skillBodiesForPrompt, decideActivation, SKILL_BODY_CAP } from './skill-loader.js';
 import { makeMetrics } from './metrics.js';
 import { MountRevisions, schedRecordFingerprint, hostRecordFingerprint } from './revise.js';
 import { semanticSummarize } from './semantic.js';
@@ -15,7 +16,6 @@ function paeUrl(path) {
 }
 
 const MAX_TURNS = 16;
-const SKILL_BODY_CAP = 4000;
 /** read_fetch 单页默认字符数 */
 const FETCH_PAGE_CHARS = 4000;
 /** read_fetch 单页硬上限（配合工具回包单次上限，避免一页打穿预算） */
@@ -35,7 +35,7 @@ const SYSTEM =
   '用户问瓶颈在哪、哪张卡慢、快慢卡、计算还是通信、下发跟不上时：activate_skill("profiling-query") 后先 read_skill_file，path 为 references/triage.md，再按其中顺序取证。不要调用 msprof，不要估算 device Free、通信带宽或 MFU。' +
   '分析性能且当前快照 overview.model 有值时，在给出算子和层耗时的同时 activate_skill("community-daily")，用这个模型 id 调用 search_community_prs，并传 category=performance。items 是模型页「性能」栏。relatedFeatures 是同一窗口里命中特性目录、页面没有标成性能的 PR，例如图模式、量化、MTP，其中不少会改变耗时；它们的 categoryName 保持返回值，不要改称性能。耗时数字仍只来自 Profiling。接口失败、没有模型、或名字对上多个社区模型时，性能结论照常给出，并说明没能唯一对应到社区日报，不要编造 PR。' +
   '用户直接问某个模型或特性最近合入了什么时，先 activate_skill("community-daily")，PR 编号、标题和链接只引用 search_community_prs。' +
-  '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
+  '显存 / KV Cache：activate_skill("kv-calculator") 后用 get_memory_context / estimate_memory。数字只能来自 estimate_memory 的 gib / pool / concurrency，不要手编 GiB。concurrency 以 effective（受 KV 与 max_num_seqs 共同约束的有效并发）为准，max_num_seqs 是配置的服务端批宽上限，vllm / max_model_len_vllm 只是 vLLM 参考口径、不是有效上限。当前组已挂服务化日志时 get_servicelog_context 已启用，不必 activate_skill；服务化参数与日志 KV 锚点只引用该 tool 或 get_memory_context.servicelog，不要编。计算失败时据实说明，请用户在中间「显存计算」页改参数。' +
   '调度 / 排队 / TTFT / TPOT / max-num-seqs / max-num-batched-tokens：activate_skill("vllm-scheduler") 后用 get_scheduler_context / simulate_scheduler。按快照 precision.pdMode 读 references/pd_mixed.md 或 pd_disagg.md。数字只能来自 simulate_scheduler 的 metrics，不要手编时延。precision.tier=scheduler 时只讲方向、不要当压测绝对值；hybrid 时可再激活 profiling-query 解释算子，deviceTable=false 时不要声称逐步精准仿真。' +
   'Host / ftrace / 线程打断 / CPU 迁移：activate_skill("host-analysis") 后用 get_host_context。数字只能来自该 tool（微秒），页上尚未在本地打开 trace 则请用户去中间「Host分析」页选择文件，不要编造时长。' +
   '用中文 Markdown 回答：可用标题、粗体、列表和表格；算子名用行内代码。' +
@@ -272,16 +272,18 @@ async function askInput(userText) {
 /** 工具回包守卫包装：限制单次/累计、去重、拒绝无关查询，并抽取事实进摘要。 */
 function gt(name, spec) {
   const orig = spec.execute;
+  const { noDedupe, ...specRest } = spec;
   const queryCheck = /^(search_ops|search_host_apis)$/.test(name);
+  const guardOpts = { queryCheck, ...(noDedupe ? { noDedupe: true } : {}) };
   return tool({
-    ...spec,
+    ...specRest,
     execute: async (args) => {
       if (turnMismatch()) {
         if (activeTurn) activeTurn.aborted = true;
         const out = JSON.stringify({ error: '数据组在分析期间已切换，本轮已停止；请在新数据组重新提问', dropped: true });
         return out;
       }
-      const pre = toolGuard.precheck(name, args, { queryCheck });
+      const pre = toolGuard.precheck(name, args, guardOpts);
       if (pre) {
         if (pre.facts && pre.facts.length) runFacts.push(...pre.facts);
         return pre.out;
@@ -291,7 +293,7 @@ function gt(name, spec) {
         if (activeTurn) activeTurn.aborted = true;
         return JSON.stringify({ error: '数据组在分析期间已切换，本轮已停止；请在新数据组重新提问', dropped: true });
       }
-      const r = toolGuard.complete(name, args, raw, { queryCheck });
+      const r = toolGuard.complete(name, args, raw, guardOpts);
       if (r.facts && r.facts.length && Array.isArray(runFacts)) runFacts.push(...r.facts);
       return r.out;
     }
@@ -577,24 +579,25 @@ async function activateSkill(skillId) {
   const id = String(skillId || '').trim();
   if (!id) return JSON.stringify({ error: '缺少 id' });
   const found = findSkill(id);
-  function finishLocal(body) {
-    if (!found && !body) return JSON.stringify({ error: '未找到 Skill: ' + id });
-    const skill = found ? { ...found } : {};
-    skill.id = id;
-    if (body) skill.body = body;
-    activeSkills[id] = skill;
-    return JSON.stringify({
-      ok: true, id, name: skill.name || id, handler: skill.handler,
-      tools: skill.tools || [], status: skill.status,
-      body: String(skill.body || '').slice(0, SKILL_BODY_CAP),
-    });
-  }
+  let fetchedOk = false;
+  let fetchedText = '';
   try {
     const r = await fetch(paeUrl('/skills/' + encodeURIComponent(id) + '/SKILL.md'));
-    const text = await r.text();
-    if (r.ok && text) return finishLocal(text);
-  } catch (e) { /* fall through */ }
-  return finishLocal();
+    fetchedText = await r.text();
+    fetchedOk = Boolean(r.ok && fetchedText);
+  } catch (e) { /* 网络失败按加载失败处理 */ }
+  const decision = decideActivation({ id, catalogEntry: found, activeSkills, fetchedOk, fetchedText });
+  if (decision.action === 'error') {
+    return JSON.stringify({ ok: false, id, error: decision.error, retryable: decision.retryable, loaded: false });
+  }
+  const skill = decision.skill;
+  if (decision.action === 'register') activeSkills[id] = skill;
+  return JSON.stringify({
+    ok: true, id, name: skill.name || id, handler: skill.handler,
+    tools: skill.tools || [], status: skill.status,
+    body: String(skill.body || '').slice(0, SKILL_BODY_CAP),
+    ...(decision.action === 'reuse' ? { reused: true } : {}),
+  });
 }
 
 function detectSkill(args) {
@@ -662,14 +665,8 @@ function systemWithSnap(snap) {
   extra += '\n匹配任务后 activate_skill(id)；解析只在浏览器本地完成。';
   const ids = Object.keys(activeSkills);
   if (ids.length) extra += '\n已激活 Skill：' + ids.join(', ') + '。';
-  let skillBudget = caps.skill;
-  for (const id of ids) {
-    const sk = activeSkills[id];
-    if (!sk || !sk.body) continue;
-    const chunk = String(sk.body).slice(0, Math.min(SKILL_BODY_CAP, skillBudget));
-    extra += '\n\n## Skill ' + (sk.name || id) + '\n' + chunk;
-    skillBudget -= chunk.length;
-    if (skillBudget <= 0) break;
+  for (const chunk of skillBodiesForPrompt(activeSkills, page, caps.skill)) {
+    extra += '\n\n## Skill ' + chunk.name + '\n' + chunk.body;
   }
   let snapJson = JSON.stringify(snap);
   if (snapJson.length > caps.snap) {
@@ -1011,6 +1008,7 @@ function makeTools() {
     }),
     gt('activate_skill', {      name: 'activate_skill',
       description: 'Activation：按 id 读取 SKILL.md，并启用该 Skill 声明的 tools。',
+      noDedupe: true, // 加载失败可重试；成功/失败结果不应被跨轮缓存挡住重试
       parameters: z.object({ id: z.string().describe('Skill 目录名，如 kv-calculator 或 profiling-query') }),
       execute: async ({ id }) => activateSkill(id),
     }),
@@ -1044,6 +1042,7 @@ function makeTools() {
     }),
     gt('get_memory_context', {      name: 'get_memory_context',
       description: '读取显存页当前状态：已选模型、设备、卡数、TP、长度，以及 profiling / servicelog 预填。不算 GiB。',
+      noDedupe: true, // 结果随显存页表单实时变化，不能用同参缓存返回上一轮
       parameters: z.object({}),
       execute: async () => {
         const api = await waitMemory();
@@ -1054,6 +1053,7 @@ function makeTools() {
     }),
     gt('estimate_memory', {      name: 'estimate_memory',
       description: '用页面同一套本地公式估算每 rank 可用 KV 与预算链（GiB）。可覆盖 tp / 卡数 / 长度 / 量化。失败则返回 error，不要编造数字。',
+      noDedupe: true, // 结果随显存页表单实时变化，不能用同参缓存返回上一轮
       parameters: z.object({
         tp: z.number().int().positive().optional().nullable(),
         num_npus: z.number().int().positive().optional().nullable(),

@@ -812,6 +812,265 @@ def test_switching_data_root_revokes_old_pairing_bindings_and_commands() -> None
     assert client.get(f"{url}/commands/{command_id}", headers=new_agent).status_code == 404
 
 
+def _workbench_context(group_id: str, page_id: str, version: int = 1) -> dict:
+    context = _context(group_id)
+    context["page"] = {"id": page_id, "title": page_id, "route": "#" + page_id}
+    context["page_state"] = {"ready": True}
+    context["workbench"] = {
+        "ready": True,
+        "groups": [
+            {
+                "id": group_id,
+                "name": "数据组 " + group_id,
+                "sources": [
+                    {"type": "log", "name": "log2.log"},
+                    {"type": "plot", "name": "gsm8kdataset_plot.html"},
+                    {"type": "host", "name": "sample.ftrace"},
+                    {"type": "evil", "name": "C:/secret/path.txt"},
+                ],
+                "mcp": _mcp("needs_root", group_id, registered=False),
+            },
+            {
+                "id": "gweb-2",
+                "name": "数据组 gweb-2",
+                "sources": [{"type": "stats", "name": "aisbench.log"}],
+                "mcp": _mcp("ready", "gweb-2", root_id="root-1"),
+            },
+        ],
+    }
+    return context
+
+
+def test_context_keeps_workbench_mounts_without_local_root() -> None:
+    web_link.reset_store()
+    client = _client()
+    session = _new_session(client)
+    sid = session["session_id"]
+    browser = {"X-PAE-Link-Token": session["browser_token"]}
+    client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 1, "context": _workbench_context("web-a", "vllm-scheduler")},
+    )
+    agent = {"X-PAE-Link-Token": _claim(client, session["pair_code"])["agent_token"]}
+    state_response = client.get(f"/api/v1/web-link/sessions/{sid}/state", headers=agent)
+    state = state_response.json()
+    wb = state["context"]["workbench"]
+    assert wb["ready"] is True
+    assert len(wb["groups"]) == 2
+    group = wb["groups"][0]
+    assert group["id"] == "web-a"
+    assert group["name"] == "数据组 web-a"
+    types = [(item["type"], item["name"]) for item in group["sources"]]
+    assert ("log", "log2.log") in types
+    assert ("plot", "gsm8kdataset_plot.html") in types
+    assert ("host", "sample.ftrace") in types
+    assert ("evil", "C:/secret/path.txt") not in types, "非白名单源类型必须丢弃"
+    assert group["mcp"]["status"] == "needs_root"
+    assert group["mcp"]["registered"] is False
+    second = wb["groups"][1]
+    assert second["sources"] == [{"type": "stats", "name": "aisbench.log"}]
+    assert second["mcp"]["status"] == "ready"
+    assert "log2.log" in state_response.text and "gsm8kdataset_plot.html" in state_response.text
+    assert "C:/secret" not in state_response.text and "sample.ftrace" in state_response.text
+
+
+def test_apply_params_lifecycle_keeps_exact_value_and_rejects_stale_or_group_switch() -> None:
+    web_link.reset_store()
+    client = _client()
+    session = _new_session(client)
+    sid = session["session_id"]
+    browser = {"X-PAE-Link-Token": session["browser_token"]}
+    context = _workbench_context("web-a", "vllm-scheduler")
+    context["page_state"] = {
+        "ready": True, "dataset": "4096_128", "pd_mode": "colocated",
+        "params": {"mnbt": 8192, "mns": 256, "client_c": 64, "mode": "closed"},
+        "metrics": {"ttft_mean": 1.2},
+    }
+    assert client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 2, "context": context},
+    ).status_code == 200
+    agent = {"X-PAE-Link-Token": _claim(client, session["pair_code"])["agent_token"]}
+
+    stale = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={"kind": "scheduler_params", "expected_version": 1, "params": {"mnbt": 8888}},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "stale_selection"
+
+    group_switch = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={
+            "kind": "scheduler_params", "expected_version": 2,
+            "expected_group_id": "web-z", "params": {"mnbt": 8888},
+        },
+    )
+    assert group_switch.status_code == 409
+    assert group_switch.json()["error"]["code"] == "group_mismatch"
+    assert group_switch.json()["error"]["details"]["current_group_id"] == "web-a"
+
+    created = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={
+            "kind": "scheduler_params", "expected_version": 2,
+            "expected_group_id": "web-a",
+            "params": {"mnbt": 8888, "client_c": 64, "mode": "closed"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    request_id = created.json()["request_id"]
+    assert created.json()["kind"] == "scheduler_params"
+    assert created.json()["web_group_id"] == "web-a"
+
+    polled = client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 2},
+    ).json()
+    command = polled["pending_command"]
+    assert command["request_id"] == request_id
+    assert command["kind"] == "scheduler_params"
+    assert command["params"]["mnbt"] == 8888
+    assert command["params"]["mode"] == "closed"
+    assert command["expected_group_id"] == "web-a"
+    assert command["target"] is None
+
+    receipt = {
+        "ready": True,
+        "params": {"mnbt": 8888, "mns": 256, "client_c": 64, "mode": "closed", "kv_tokens": 1000000},
+        "metrics": {"done": 512, "preempts": 3, "ttft_mean": 0.42, "ttft_p90": 0.9, "tpot_mean": 0.03},
+        "dataset": "4096_128",
+        "pd_mode": "colocated",
+        "precision": "scheduler",
+        "error": None,
+    }
+    ack = client.post(
+        f"/api/v1/web-link/sessions/{sid}/commands/{request_id}/ack",
+        headers=browser,
+        json={"client_version": 3, "context": context, "ok": True, "applied": receipt},
+    )
+    assert ack.status_code == 200, ack.text
+    assert ack.json()["status"] == "done"
+
+    done_response = client.get(f"/api/v1/web-link/sessions/{sid}/commands/{request_id}", headers=agent)
+    done = done_response.json()
+    assert done["status"] == "done"
+    assert done["result"]["ok"] is True
+    applied = done["result"]["applied"]
+    assert applied["params"]["mnbt"] == 8888, "精确值不能被滑块步长舍入"
+    assert applied["metrics"]["done"] == 512
+    assert applied["metrics"]["preempts"] == 3
+    assert applied["metrics"]["ttft_mean"] == 0.42
+    assert applied["precision"] == "scheduler"
+    assert session["browser_token"] not in done_response.text
+    assert agent["X-PAE-Link-Token"] not in done_response.text
+
+
+def test_apply_params_cleans_params_and_keeps_page_rejected_ack() -> None:
+    web_link.reset_store()
+    client = _client()
+    session = _new_session(client)
+    sid = session["session_id"]
+    browser = {"X-PAE-Link-Token": session["browser_token"]}
+    context = _workbench_context("web-a", "vllm-scheduler")
+    assert client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 1, "context": context},
+    ).status_code == 200
+    agent = {"X-PAE-Link-Token": _claim(client, session["pair_code"])["agent_token"]}
+
+    bad_kind = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={"kind": "delete_everything", "expected_version": 1, "params": {}},
+    )
+    assert bad_kind.status_code == 400 and bad_kind.json()["error"]["code"] == "invalid_kind"
+
+    empty = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={"kind": "scheduler_params", "expected_version": 1, "params": {"exec": "rm -rf"}},
+    )
+    assert empty.status_code == 400 and empty.json()["error"]["code"] == "invalid_params"
+
+    only_unknown = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={"kind": "memory_params", "expected_version": 1, "params": {"mnbt": 8888}},
+    )
+    assert only_unknown.status_code == 400 and only_unknown.json()["error"]["code"] == "invalid_params"
+
+    valid = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={
+            "kind": "memory_params", "expected_version": 1,
+            "expected_group_id": "web-a",
+            "params": {"model": "Qwen3-32B", "tp": 2, "num_npus": 2},
+        },
+    )
+    assert valid.status_code == 200, valid.text
+    request_id = valid.json()["request_id"]
+
+    # 点号键并入并行嵌套（scheduler 域）
+    nested = client.post(
+        f"/api/v1/web-link/sessions/{sid}/apply",
+        headers=agent,
+        json={
+            "kind": "scheduler_params", "expected_version": 1,
+            "expected_group_id": "web-a",
+            "params": {"mnbt": 4096, "p_parallel.dp": 1, "p_parallel.tp": 2, "d_parallel.tp": 2},
+        },
+    )
+    assert nested.status_code == 200, nested.text
+    nested_id = nested.json()["request_id"]
+
+    polled = client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 1},
+    ).json()
+    command = polled["pending_command"]
+    assert command["request_id"] == request_id
+    assert command["kind"] == "memory_params"
+    assert command["params"]["model"] == "Qwen3-32B"
+    assert command["params"]["tp"] == 2 and command["params"]["num_npus"] == 2
+
+    # 页面拒绝（如不在目标页）：回执带 ok:false + code，命令状态 done 但 result.ok=False
+    rejected = client.post(
+        f"/api/v1/web-link/sessions/{sid}/commands/{request_id}/ack",
+        headers=browser,
+        json={
+            "client_version": 2, "context": context,
+            "ok": False, "code": "page_not_ready", "message": "网页不在显存计算页",
+        },
+    )
+    assert rejected.status_code == 200, rejected.text
+    done = client.get(f"/api/v1/web-link/sessions/{sid}/commands/{request_id}", headers=agent).json()
+    assert done["result"]["ok"] is False
+    assert done["result"]["code"] == "page_not_ready"
+    assert done["result"]["message"] == "网页不在显存计算页"
+
+    polled2 = client.post(
+        f"/api/v1/web-link/sessions/{sid}/poll",
+        headers=browser,
+        json={"client_version": 3, "context": context},
+    ).json()
+    nested_command = polled2["pending_command"]
+    assert nested_command["request_id"] == nested_id
+    assert nested_command["kind"] == "scheduler_params"
+    assert nested_command["params"]["p_parallel"] == {"dp": 1, "tp": 2}
+    assert nested_command["params"]["d_parallel"] == {"tp": 2}
+    assert "p_parallel.dp" not in nested_command["params"]
+
+
 if __name__ == "__main__":
     checks = [
         test_claim_then_context_and_used_code_is_invalid,
@@ -832,6 +1091,9 @@ if __name__ == "__main__":
         test_auto_binding_does_not_override_manual_and_is_removed_on_failure,
         test_auto_binding_removed_when_group_switches_to_unready,
         test_switching_data_root_revokes_old_pairing_bindings_and_commands,
+        test_context_keeps_workbench_mounts_without_local_root,
+        test_apply_params_lifecycle_keeps_exact_value_and_rejects_stale_or_group_switch,
+        test_apply_params_cleans_params_and_keeps_page_rejected_ack,
     ]
     for check in checks:
         check()

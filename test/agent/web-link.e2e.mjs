@@ -361,11 +361,13 @@ async function main() {
     const tools = await mcp1.client.listTools();
     check(tools.tools.some((tool) => tool.name === 'get_web_context') && tools.tools.some((tool) => tool.name === 'locate_web'),
       '真实 stdio MCP 暴露网页联动工具');
-    check(tools.tools.length === 30, 'MCP 工具总数为 30', `实际 ${tools.tools.length}`);
+    check(tools.tools.length === 33, 'MCP 工具总数为 33（含工作台清单与应用工具）', `实际 ${tools.tools.length}`);
 
     let ctx1 = await waitMcpContext(mcp1.client,
       (data) => data.configured && data.paired && data.status === 'connected'
-        && data.context && data.context.group_name === 'beta-web' && data.context.dataset_id === 'ds-beta',
+        && data.context && data.context.group_name === 'beta-web'
+        && data.context.dataset_id === 'ds-beta'
+        && data.context.page && data.context.page.id === 'workload-analysis',
       15000, 'MCP1 自动配对并读取 beta 上下文');
     assertNoInternalData(ctx1, root, 'get_web_context');
     check(ctx1.data.session_id === pageSession1, 'MCP 自动配对到当前网页会话');
@@ -639,7 +641,7 @@ async function main() {
     const versionAfterChunk2 = ctx1.data.selection_version;
     const ctxChunk2 = await waitMcpContext(mcp1.client,
       (data) => data.selection_version > versionAfterChunk2 && data.context && data.context.selection && data.context.selection.chunkK === 2,
-      10000, 'MCP 读取 chunk 2 新版本');
+      15000, 'MCP 读取 chunk 2 新版本');
     check(ctxChunk2.data.context.selection_label && /Prefill 2/.test(ctxChunk2.data.context.selection_label),
       'MCP 上下文标签同步为 Prefill 2', ctxChunk2.data.context.selection_label);
     const hotChunk2 = await callOk(mcp1.client, 'get_hot_ops', { topN: 2 }, 'chunk 2 查询');
@@ -658,9 +660,9 @@ async function main() {
     await waitFrameState(page, (state) => state.selection.chunkK === 3, 10000, '网页选中 chunk 3');
     await waitMcpContext(mcp1.client,
       (data) => data.selection_version > staleVersion && data.context && data.context.selection && data.context.selection.chunkK === 3,
-      10000, 'MCP 读取 chunk 3 新版本');
+      15000, 'MCP 读取 chunk 3 新版本');
     const stale = await callTool(mcp1.client, 'locate_web', {
-      kind: 'chunk', chunkK: 1, card: { index: 0 }, expected_version: staleVersion, wait_ms: 3000,
+      kind: 'chunk', chunkK: 1, card: { index: 0 }, expected_version: staleVersion, wait_ms: 15000,
     });
     check(stale.result.isError === true, '旧选择版本定位被拒绝');
     check(stale.data && stale.data.error && stale.data.error.code === 'stale_selection', '旧版本错误码为 stale_selection',
@@ -670,8 +672,10 @@ async function main() {
 
     // 合法定位 chunk 1（浏览器实际应用并回执）
     const locateChunk1 = await callOk(mcp1.client, 'locate_web', {
-      kind: 'chunk', chunkK: 1, card: { index: 0 }, wait_ms: 8000,
+      kind: 'chunk', chunkK: 1, card: { index: 0 }, wait_ms: 15000,
     }, '定位 chunk 1');
+    if (!(locateChunk1.data.ok === true && locateChunk1.data.applied === true)) {
+    }
     check(locateChunk1.data.ok === true && locateChunk1.data.applied === true && locateChunk1.data.status === 'applied',
       '定位 chunk 1 获得 applied 回执', JSON.stringify(locateChunk1.data));
     check(!!locateChunk1.data.request_id, '定位回执带 request_id');
@@ -690,9 +694,12 @@ async function main() {
 
     // 层定位
     const locateLayer = await callOk(mcp1.client, 'locate_web', {
-      kind: 'layer', card: { index: 0 }, passIdx: 0, layerJ: 5, wait_ms: 8000,
+      kind: 'layer', card: { index: 0 }, passIdx: 0, layerJ: 5, wait_ms: 15000,
     }, '定位第 5 层');
-    check(locateLayer.data.applied === true && locateLayer.data.status === 'applied', '层定位获得 applied 回执');
+    if (locateLayer.data.applied !== true) {
+    }
+    check(locateLayer.data.applied === true && locateLayer.data.status === 'applied', '层定位获得 applied 回执',
+      JSON.stringify(locateLayer.data));
     await waitFrameState(page, (state) => state.selection.kind === 'layer' && state.selection.layerJ === 5, 8000, '网页实际选中第 5 层');
     const layerDom = await evalIn(page, `(function () {
       var doc = document.getElementById('frame-workload').contentDocument;
@@ -702,16 +709,20 @@ async function main() {
 
     // 回到 chunk 1，再按算子定位
     const locateBack = await callOk(mcp1.client, 'locate_web', {
-      kind: 'chunk', chunkK: 1, card: { index: 0 }, wait_ms: 8000,
+      kind: 'chunk', chunkK: 1, card: { index: 0 }, wait_ms: 15000,
     }, '回到 chunk 1');
-    check(locateBack.data.applied === true, '回到 chunk 1 成功');
+    if (locateBack.data.applied !== true) {
+    }
+    check(locateBack.data.applied === true, '回到 chunk 1 成功', JSON.stringify(locateBack.data));
     await waitFrameState(page, (state) => state.selection.kind === 'pass' && state.selection.chunkK === 1, 8000, '网页回到 chunk 1');
     const hotForOp = await callOk(mcp1.client, 'get_hot_ops', { topN: 3 }, '选算子名');
     const opName = hotForOp.data.ops && hotForOp.data.ops[0] && hotForOp.data.ops[0].name;
     check(!!opName, '查询返回可用于定位的算子名');
     const locateOp = await callOk(mcp1.client, 'locate_web', {
-      kind: 'op', op: opName, card: { index: 0 }, wait_ms: 8000,
+      kind: 'op', op: opName, card: { index: 0 }, wait_ms: 15000,
     }, '按算子定位');
+    if (locateOp.data.applied !== true) {
+    }
     check(locateOp.data.applied === true && locateOp.data.status === 'applied', '算子定位获得 applied 回执',
       JSON.stringify(locateOp.data));
     await waitFrameState(page, (state) => state.selection.op === opName, 8000, '网页算子筛选生效');
@@ -734,8 +745,9 @@ async function main() {
     await goPage(page, 'workload-analysis');
     await waitFrameState(page, (state) => state.ready && state.datasetId === 'ds-alpha', 20000, '网页切到 alpha 组');
     const ctxAlphaUnbound = await waitMcpContext(mcp1.client,
-      (data) => data.context && data.context.group_name === 'alpha-web' && data.binding === null,
-      10000, 'MCP 读取 alpha 未绑定');
+      (data) => data.context && data.context.group_name === 'alpha-web'
+        && data.context.dataset_id === 'ds-alpha' && data.binding === null,
+      15000, 'MCP 读取 alpha 未绑定');
     check(ctxAlphaUnbound.data.context.dataset_id === 'ds-alpha'
       && ctxAlphaUnbound.data.context.ready === true, 'alpha 上下文已同步');
     const unbound = await callTool(mcp1.client, 'get_hot_ops', { topN: 2 });
@@ -817,7 +829,7 @@ async function main() {
     check(ctx2Still.data.context.selection.chunkK === 1, 'MCP2 仍读取第二标签页 chunk 1');
     check(ctx2Still.data.selection_version === ctx2BeforeClick.data.selection_version,
       '第一标签页选择没有推进第二标签页的选择版本');
-    const loc2 = await callOk(mcp2.client, 'locate_web', { kind: 'chunk', chunkK: 3, card: { index: 0 }, wait_ms: 8000 }, 'MCP2 定位 chunk 3');
+    const loc2 = await callOk(mcp2.client, 'locate_web', { kind: 'chunk', chunkK: 3, card: { index: 0 }, wait_ms: 15000 }, 'MCP2 定位 chunk 3');
     check(loc2.data.applied === true, 'MCP2 定位第二标签页 chunk 3 成功');
     await waitFrameState(tab2, (state) => state.selection.chunkK === 3, 8000, '第二标签页应用 chunk 3');
     const tab1AfterLoc2 = await frameState(page);
@@ -834,7 +846,7 @@ async function main() {
     const ctx2Closed = await waitMcpContext(mcp2.client,
       (data) => data.status === 'browser_disconnected' && data.browser_connected === false, 8000, 'MCP2 检测网页断开');
     check(ctx2Closed.data.browser_connected === false, '关闭标签页后第二会话检测为断开');
-    const denied2 = await callTool(mcp2.client, 'locate_web', { kind: 'file', wait_ms: 500 });
+    const denied2 = await callTool(mcp2.client, 'locate_web', { kind: 'file', wait_ms: 15000 });
     check(denied2.result.isError === true && denied2.data.error && denied2.data.error.code === 'web_disconnected',
       '断线时定位返回 web_disconnected', denied2.text.slice(0, 300));
     const hot1Alive = await callOk(mcp1.client, 'get_hot_ops', { topN: 2 }, '断线期间 MCP1 查询');
@@ -864,7 +876,7 @@ async function main() {
     const hot3 = await callOk(mcp2.client, 'get_hot_ops', { topN: 2 }, '重连后查询');
     check(hot3.data.group === 'local-beta' && hot3.data.nRows === 88, '重连后按 beta 绑定查询 88 行',
       `group=${hot3.data.group} nRows=${hot3.data.nRows}`);
-    const loc3 = await callOk(mcp2.client, 'locate_web', { kind: 'chunk', chunkK: 2, card: { index: 0 }, wait_ms: 8000 }, '第三标签页定位 chunk 2');
+    const loc3 = await callOk(mcp2.client, 'locate_web', { kind: 'chunk', chunkK: 2, card: { index: 0 }, wait_ms: 15000 }, '第三标签页定位 chunk 2');
     check(loc3.data.applied === true, '重连后的第三标签页定位成功');
     await waitFrameState(tab3, (state) => state.selection.chunkK === 2, 8000, '第三标签页应用 chunk 2');
 

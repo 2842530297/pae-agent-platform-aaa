@@ -47,9 +47,17 @@ function toCallResult(outcome) {
 }
 
 export function createServer() {
+  const instructions =
+    "PAE 平台 MCP。涉及「当前 / 指代」网页内容时，先调用 get_web_context 获取配对状态与当前页面，再按需 activate_skill(id) / read_skill_file 后调用对应领域工具。"
+    + "问「数据组里有什么 / 挂了哪些文件」时调用 get_workbench_mounts（即使数据根未登记，只要网页持有挂载信息就能返回清单与本地登记状态）。"
+    + "试算与正式应用分离：simulate_scheduler / estimate_memory 只做本地 what-if、不改网页表单；"
+    + "要让网页写入准确值并重新仿真，用 apply_scheduler_params / apply_memory_params，回执含实际应用值、done、preempts 与带单位 s 的 TTFT/TPOT 均值及 p50/p90/p99 尾延迟。"
+    + "显存估算（estimate_memory）的 concurrency 区：effective 是受 KV 容量与 max_num_seqs 共同约束的有效并发，memory 是按 KV 容量可达的并发，"
+    + "max_num_seqs 是配置的服务端批宽上限；concurrency.vllm / max_model_len_vllm 只是 vLLM 参考口径，不是有效上限。"
+    + "未配对时先提示配对；只有显式传入 group 或计算参数时才脱离当前网页独立分析，避免静默默认本地数据。";
   const server = new Server(
     { name: "pae-mcp", version: "1.0.0" },
-    { capabilities: { tools: { listChanged: false } } },
+    { capabilities: { tools: { listChanged: false } }, instructions },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {

@@ -1,8 +1,8 @@
 import { ToolError } from "../errors.js";
-import { loadGroup } from "../groups.js";
+import { dataRoot, loadGroup } from "../groups.js";
 import { webLinkConfig } from "../config.js";
 import {
-  bindWebGroup, getCommand, getWebState, hasWebSession, pairWebSession, postLocate,
+  bindWebGroup, getCommand, getWebState, hasWebSession, pairWebSession, postApplyCommand, postLocate,
   webLinkEnabled, webSessionInfo,
 } from "../lib/web-link.js";
 
@@ -310,6 +310,35 @@ function shapeWebState(state) {
   };
 }
 
+function shapeWorkbench(state) {
+  const context = state.context && typeof state.context === "object" ? state.context : {};
+  const wb = context.workbench;
+  if (!wb || typeof wb !== "object" || !Array.isArray(wb.groups)) return null;
+  const groups = [];
+  for (const raw of wb.groups.slice(0, 32)) {
+    if (!raw || typeof raw !== "object") continue;
+    const gid = typeof raw.id === "string" ? raw.id.slice(0, 128) : "";
+    if (!gid) continue;
+    const out = {
+      web_group_id: gid,
+      name: typeof raw.name === "string" ? raw.name.slice(0, 200) : gid,
+      sources: [],
+    };
+    const mcp = shapeMcp(raw.mcp);
+    if (mcp) out.mcp = mcp;
+    if (Array.isArray(raw.sources)) {
+      for (const src of raw.sources.slice(0, 12)) {
+        if (!src || typeof src !== "object") continue;
+        const type = typeof src.type === "string" ? src.type.slice(0, 24) : "";
+        const name = typeof src.name === "string" ? src.name.slice(0, 200) : "";
+        if (type && name) out.sources.push({ type, name });
+      }
+    }
+    groups.push(out);
+  }
+  return { ready: wb.ready === true, groups };
+}
+
 export async function handleGetWebContext() {
   if (!webLinkEnabled()) {
     return {
@@ -330,6 +359,47 @@ export async function handleGetWebContext() {
   }
   const state = await getWebState();
   return shapeWebState(state);
+}
+
+export async function handleGetWorkbenchMounts() {
+  if (!webLinkEnabled()) {
+    return {
+      configured: false,
+      status: "not_configured",
+      hint: "设置 PAE_MCP_WEB_URL 为 PAE 网页服务地址后，可读取网页工作台实际显示的挂载清单（即使 MCP 数据根尚未登记）",
+    };
+  }
+  const config = webLinkConfig();
+  if (!hasWebSession() && !config.pairCode) {
+    return {
+      configured: true,
+      paired: false,
+      status: "not_paired",
+      hint: "请在网页联动面板复制配对码，然后调用 pair_web_session 完成配对（也可配置 PAE_MCP_WEB_PAIR_CODE）",
+    };
+  }
+  const state = await getWebState();
+  const status = state.status || (state.paired ? (state.browser_connected ? "connected" : "browser_disconnected") : "not_paired");
+  const base = {
+    configured: true,
+    paired: Boolean(state.paired),
+    status,
+    browser_connected: Boolean(state.browser_connected),
+    selection_version: Number.isFinite(Number(state.selection_version)) ? Number(state.selection_version) : null,
+    web_group_id: state.web_group_id || (state.context && state.context.group_id) || null,
+    binding: shapeBinding(state.binding),
+    bindings: shapeBindings(state.bindings),
+    data_root_configured: Boolean(dataRoot()),
+  };
+  const workbench = shapeWorkbench(state);
+  if (!workbench) {
+    return {
+      ...base,
+      workbench: null,
+      hint: "网页工作台还没有上报挂载清单；请确认浏览器已打开 PAE 平台、已建立数据组并已挂载数据源",
+    };
+  }
+  return { ...base, workbench };
 }
 
 export async function handlePairWebSession(args) {
@@ -450,4 +520,179 @@ export async function handleLocateWeb(args) {
     }
     await sleep(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - Date.now())));
   }
+}
+
+const SCHEDULER_APPLY_KEYS = [
+  "mnbt", "mns", "mml", "kv_tokens", "block_size", "chunked", "long_th",
+  "max_pp", "policy", "srf_th", "long_max_wait_ms", "prefix_cache", "prefix_hit",
+  "mode", "rate", "client_c", "req_num", "pd_mode", "p_parallel", "d_parallel",
+];
+const MEMORY_APPLY_KEYS = [
+  "model", "quantization", "device_type", "num_npus", "tp", "input_len", "output_len",
+];
+
+function buildApplyParams(args, keys) {
+  const out = {};
+  for (const key of keys) {
+    if (args[key] === undefined || args[key] === null) continue;
+    out[key] = args[key];
+  }
+  return out;
+}
+
+function shapeApplyReceipt(command, requestId) {
+  const result = command && command.result && typeof command.result === "object" ? command.result : {};
+  const applied = result.applied && typeof result.applied === "object" ? result.applied : null;
+  if (result.ok && applied) {
+    if (command.kind === "memory_params") {
+      return {
+        ok: true,
+        applied: true,
+        status: "applied",
+        request_id: requestId,
+        kind: "memory_params",
+        web_group_id: command.web_group_id || null,
+        result: applied.result && typeof applied.result === "object" ? applied.result : null,
+      };
+    }
+    const params = applied.params && typeof applied.params === "object" ? applied.params : {};
+    const metrics = applied.metrics && typeof applied.metrics === "object" ? applied.metrics : {};
+    const receipt = {
+      ok: true,
+      applied: true,
+      status: "applied",
+      request_id: requestId,
+      kind: command.kind || null,
+      web_group_id: command.web_group_id || null,
+      applied_params: params,
+      dataset: applied.dataset || null,
+      pd_mode: applied.pd_mode || null,
+      precision: applied.precision || null,
+      done: metrics.done !== undefined ? metrics.done : null,
+      capped: metrics.capped !== undefined ? metrics.capped : null,
+      preempts: metrics.preempts !== undefined ? metrics.preempts : null,
+      sim_dur_s: metrics.sim_dur !== undefined ? metrics.sim_dur : null,
+    };
+    // 均值和尾延迟分开返回，单位显式标注（秒）
+    if (metrics.ttft_mean !== undefined) {
+      receipt.ttft = {
+        unit: "s",
+        mean_s: metrics.ttft_mean,
+        p50_s: metrics.ttft_p50 !== undefined ? metrics.ttft_p50 : null,
+        p90_s: metrics.ttft_p90 !== undefined ? metrics.ttft_p90 : null,
+        p99_s: metrics.ttft_p99 !== undefined ? metrics.ttft_p99 : null,
+      };
+    }
+    if (metrics.tpot_mean !== undefined) {
+      receipt.tpot = {
+        unit: "s",
+        mean_s: metrics.tpot_mean,
+        p50_s: metrics.tpot_p50 !== undefined ? metrics.tpot_p50 : null,
+        p90_s: metrics.tpot_p90 !== undefined ? metrics.tpot_p90 : null,
+      };
+    }
+    if (metrics.e2e_mean !== undefined) {
+      receipt.e2e = {
+        unit: "s",
+        mean_s: metrics.e2e_mean,
+        p50_s: metrics.e2e_p50 !== undefined ? metrics.e2e_p50 : null,
+      };
+    }
+    if (metrics.throughput !== undefined) {
+      receipt.throughput = { unit: "req/s", value: metrics.throughput };
+    }
+    if (metrics.out_tok !== undefined) receipt.out_tok = metrics.out_tok;
+    return receipt;
+  }
+  if (result.ok) {
+    return {
+      ok: true,
+      applied: false,
+      status: "applied_without_receipt",
+      request_id: requestId,
+      kind: command.kind || null,
+      web_group_id: command.web_group_id || null,
+      message: "网页已应用，但回执缺少页面摘要",
+    };
+  }
+  return {
+    ok: false,
+    applied: false,
+    status: "rejected",
+    request_id: requestId,
+    kind: command.kind || null,
+    code: result.code || "rejected",
+    message: result.message || "网页未应用该请求",
+  };
+}
+
+async function applyParamsOnWeb({ kind, params, expectedVersion, expectedGroupId, waitMs }) {
+  const state = await getWebState();
+  if (!state.paired) {
+    throw new ToolError("not_paired", "网页会话尚未配对，请先调用 pair_web_session");
+  }
+  const currentGroup = state.web_group_id || (state.context && state.context.group_id) || null;
+  const targetGroup = expectedGroupId || currentGroup;
+  if (!targetGroup) {
+    throw new ToolError("web_group_unbound", "网页当前没有数据组；请先在网页工作台选择数据组后再应用参数");
+  }
+  if (expectedGroupId && currentGroup && expectedGroupId !== currentGroup) {
+    throw new ToolError(
+      "group_mismatch",
+      "网页当前数据组已切换，拒绝把旧请求应用到新数据组",
+      { current_group_id: currentGroup, expected_group_id: expectedGroupId },
+    );
+  }
+  const version = expectedVersion !== undefined && expectedVersion !== null
+    ? Number(expectedVersion)
+    : Number(state.selection_version);
+  const started = await postApplyCommand({ kind, params, expectedVersion: version, expectedGroupId: targetGroup });
+  const requestId = String(started.request_id || "");
+  if (!requestId) throw new ToolError("web_invalid_response", "网页联动服务没有返回应用请求编号");
+  const wait = Math.max(50, Math.min(Number(waitMs) || WAIT_DEFAULT_MS, WAIT_MAX_MS));
+  const deadline = Date.now() + wait;
+  while (true) {
+    const command = await getCommand(requestId);
+    if (command.status === "done") return shapeApplyReceipt(command, requestId);
+    if (Date.now() >= deadline) {
+      return {
+        ok: false,
+        applied: false,
+        status: "timeout",
+        request_id: requestId,
+        kind,
+        code: "timeout",
+        message: "应用请求尚未回执；请检查网页连接后重新发起",
+      };
+    }
+    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - Date.now())));
+  }
+}
+
+export async function handleApplySchedulerParams(args) {
+  const params = buildApplyParams(args, SCHEDULER_APPLY_KEYS);
+  if (!Object.keys(params).length) {
+    throw new ToolError("invalid_argument", "缺少可应用的调度参数（如 mnbt / mns / kv_tokens / policy / mode 等）");
+  }
+  return applyParamsOnWeb({
+    kind: "scheduler_params",
+    params,
+    expectedVersion: args.expected_version,
+    expectedGroupId: args.expected_group_id,
+    waitMs: args.wait_ms,
+  });
+}
+
+export async function handleApplyMemoryParams(args) {
+  const params = buildApplyParams(args, MEMORY_APPLY_KEYS);
+  if (!Object.keys(params).length) {
+    throw new ToolError("invalid_argument", "缺少可应用的显存参数（如 model / num_npus / tp / input_len 等）");
+  }
+  return applyParamsOnWeb({
+    kind: "memory_params",
+    params,
+    expectedVersion: args.expected_version,
+    expectedGroupId: args.expected_group_id,
+    waitMs: args.wait_ms,
+  });
 }

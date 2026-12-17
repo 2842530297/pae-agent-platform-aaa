@@ -33,7 +33,10 @@ test("tools/list 覆盖原 Agent 全部领域能力，且不暴露宿主通用�
       assert.ok(names.includes(required), `缺少工具 ${required}`);
     }
     assert.ok(names.includes("list_data_groups"));
-    for (const required of ["pair_web_session", "get_web_context", "bind_web_group", "locate_web"]) {
+    for (const required of [
+      "pair_web_session", "get_web_context", "get_workbench_mounts", "bind_web_group", "locate_web",
+      "apply_scheduler_params", "apply_memory_params",
+    ]) {
       assert.ok(names.includes(required), `缺少网页联动工具 ${required}`);
     }
     assert.equal(names.includes("fetch_url"), false);

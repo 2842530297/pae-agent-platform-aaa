@@ -139,14 +139,18 @@ node mcp/scripts/prepare-group.mjs `
 | --- | --- |
 | `pair_web_session` | 用面板配对码把本 MCP 进程与一个网页会话配对；`agent_name` 可选。再次配对另一个配对码会把本进程切换到新会话。 |
 | `get_web_context` | 返回配对/连接状态、网页当前组、卡、选择与版本、绑定关系，以及 `page/page_state/recent_actions` 页面上下文；未配置/未配对/断线返回可操作提示，不含令牌或路径。 |
+| `get_workbench_mounts` | 读取网页工作台实际显示的挂载清单：每个数据组的 id/名称、挂载源类型（profiling/log/logP/logD/plot/stats/host）与显示文件名、该组本地登记状态（`mcp.status/registered/local_group/error`）与绑定。**即使 `PAE_MCP_DATA_ROOT` 未配置或该组未登记，只要网页仍持有挂载信息就能返回清单**；原始文件与本机路径不上报。 |
 | `bind_web_group` | 把当前网页组（或显式 `web_group_id`）绑定到本地具名数据组 `group`；绑定属于当前会话。工作台自动登记后通常无需手动调用，此工具仍可用于手工本地组或显式覆盖。 |
 | `locate_web` | 让已配对网页定位到 `kind=file/pass/chunk/layer/op` 等目标，带 `expected_version`（默认当前选择版本），等待网页应用后回执，`wait_ms` 默认 5000、最大 15000。 |
+| `apply_scheduler_params` | 把调度参数**正式应用**到网页调度仿真页：写入准确值（不被滑块步长舍入，如 `mnbt=8888`）、触发网页重新仿真，返回回执（实际应用参数、`done` 完成请求数、`preempts` 抢占数、带单位 `s` 的 TTFT/TPOT 均值与 `p50/p90/p99` 尾延迟）。预试算用 `simulate_scheduler`（本地 what-if，不改表单）；本工具仅当网页当前在调度仿真页且数据组未切换时生效，组/页切换返回 `group_mismatch`/`page_not_ready`。 |
+| `apply_memory_params` | 把显存参数**正式应用**到网页显存计算页：写入准确值、触发页面重算，返回回执（页面 `result`：gib / pool / concurrency）。预试算用 `estimate_memory`（不碰表单）；仅当网页当前在显存计算页时生效。 |
 
 绑定与注入规则：
 
 - `get_overview` 到 `compare_host_apis` 的 14 个 Profiling 工具、`get_memory_context`、`estimate_memory`、`get_scheduler_context`、`simulate_scheduler`、`get_servicelog_context`、`get_host_context` 在**没有显式传 `group`** 且网页已配对、浏览器在线时，会查询当前网页组的绑定。当前网页组未绑定时这些调用返回 `web_group_unbound`（提示先完成工作台登记/绑定，或显式传 `group` 脱离网页独立分析）。登记未就绪或根/组不一致时返回 `web_group_not_ready`、`web_group_missing`、`web_group_mismatch`、`web_root_mismatch`，不会退回同名组。
 - 只有 Profiling 工具会进一步套用网页当前卡与选择（含 `passIdx`/`chunkK`/`layerJ` 等）；显式传 `card`/`cards`/`a`/`b`/`scope` 等时以显式参数为准。未配对、未配置或浏览器断线时，分析工具退回原有行为，不注入网页选择。
 - `locate_web` 成功返回 `status: "applied"` 与网页回执；目标不存在、已切组、版本过期或尝试覆盖新选择时返回 `rejected`/`timeout` 及错误码（如 `stale_selection`），网页不会应用旧请求。网页当前选择版本可通过 `get_web_context` 读取；网页每次选择变化都会递增版本。
+- `apply_scheduler_params` / `apply_memory_params` 与试算工具分离：`simulate_scheduler` / `estimate_memory` 只做本地 what-if、不改网页表单；应用工具走网页联动桥，由浏览器执行明确授权的写表单 + 重算动作并返回回执。应用按标签页/会话/数据组隔离：签发后页面或数据组切换，服务端与浏览器双重校验拒绝把旧请求写到新目标（`stale_selection` / `group_mismatch` / `page_not_ready`），不会静默应用。
 - 浏览器每 900ms 轮询中继。超过约 15 秒没有轮询时状态变为 `browser_disconnected`，分析工具停止注入，定位返回明确错误。刷新同一标签页时页面用 `sessionStorage` 恢复原会话和自动/手动绑定；新标签页是新会话，需要重新配对，但工作台已登记的组在配对后会按稳定网页组 ID 自动绑定，不再必须手工 `bind_web_group`。
 - 工作台自动登记要求同一个数据根同时被网页和 `PAE_MCP_DATA_ROOT` 指向；网页只上报登记状态和 `root_id`，不传绝对路径或原始数据。目录权限不足、挂载源缺失或登记中断时，页面显示需要授权/重选/重试，MCP 不会越过浏览器直接读取原始数据。
 - 一个 MCP 进程同一时间只配对一个网页会话；多个标签页并行联动时，为每个标签页运行各自的 MCP 进程/客户端实例，各用该标签页的配对码。中继按会话隔离选择、绑定、版本和定位命令。
@@ -156,7 +160,7 @@ node mcp/scripts/prepare-group.mjs `
 
 ## 工具与覆盖表
 
-`tools/list` 暴露 30 个工具。原 Agent `makeTools` 的 27 项领域能力中，25 项由 MCP 工具保留，2 项（`fetch_url`、`read_fetch`）属于宿主通用联网/分页能力，本服务器明确不实现；另新增 `list_data_groups` 与 4 个网页联动工具。覆盖测试 `mcp/test/coverage.test.mjs` 锁定工具清单与缺失/禁止项。
+`tools/list` 暴露 33 个工具。原 Agent `makeTools` 的 27 项领域能力中，25 项由 MCP 工具保留，2 项（`fetch_url`、`read_fetch`）属于宿主通用联网/分页能力，本服务器明确不实现；另新增 `list_data_groups` 与 7 个网页联动工具（含工作台清单与应用工具）。覆盖测试 `mcp/test/coverage.test.mjs` 锁定工具清单与缺失/禁止项。
 
 | 原 Agent 能力 | MCP 工具 | 说明 |
 | --- | --- | --- |
@@ -189,8 +193,11 @@ node mcp/scripts/prepare-group.mjs `
 | — | `list_data_groups` | 列出本地数据根下的组与已挂载域 |
 | — | `pair_web_session` | 用网页联动面板配对码配对当前 MCP 进程（新增） |
 | — | `get_web_context` | 读取网页会话当前组/卡/选择/版本与绑定（新增） |
+| — | `get_workbench_mounts` | 读取网页工作台挂载清单（组/源类型/显示文件名/登记状态），无数据根也能读（新增） |
 | — | `bind_web_group` | 将网页组显式绑定到本地数据组（新增） |
 | — | `locate_web` | 请求网页定位到卡/chunk/层/算子并等待回执（新增） |
+| — | `apply_scheduler_params` | 把调度参数正式应用到网页并取回执（试算用 simulate_scheduler）（新增） |
+| — | `apply_memory_params` | 把显存参数正式应用到网页并取回执（试算用 estimate_memory）（新增） |
 
 领域语义说明：
 
@@ -229,7 +236,7 @@ env = { PAE_MCP_DATA_ROOT = "/abs/path/pae-data", PAE_MCP_GROUP = "demo" }
 # 可选：PAE_MCP_WEB_PAIR_CODE = "ABCD-EFGH"（由网页面板显示，过期需刷新）
 ```
 
-本仓库实测（2026-12-17，隔离临时配置，仅使用合成数据）：Codex 0.174.0 在 `codex exec` 中经 stdio 自动发现 30 个工具，并完成自然语言端到端验证。模型依次调用 `get_web_context`、`get_hot_ops`、`get_module_breakdown`、`get_overview` 与多次 `get_op_instances`，分析网页当前选中的 pp1 / Prefill 2，再调用 `locate_web`；网页图标实际选中 `SparseAttentionSparseAttnSoftmaxFusionOp` 并回执 `applied`，测试未修改用户全局配置。
+本仓库实测（2026-12-17，隔离临时配置，仅使用合成数据）：Codex 0.174.0 在 `codex exec` 中经 stdio 自动发现 33 个工具，并完成自然语言端到端验证。模型依次调用 `get_web_context`、`get_hot_ops`、`get_module_breakdown`、`get_overview` 与多次 `get_op_instances`，分析网页当前选中的 pp1 / Prefill 2，再调用 `locate_web`；网页图标实际选中 `SparseAttentionSparseAttnSoftmaxFusionOp` 并回执 `applied`，测试未修改用户全局配置。
 
 ### Claude Code（stdio）
 
@@ -275,6 +282,13 @@ claude mcp add --transport stdio pae `
 
 ## 测试与自验
 
+### 远程 Streamable HTTP `/mcp`（可选）
+
+`node bin/pae-mcp-http.js` 启动远程入口（默认 `127.0.0.1:8787`，强制 `PAE_MCP_HTTP_TOKEN`）。
+每个 HTTP 客户端独立配对网页会话；`PAE_MCP_WEB_PAIR_CODE` 仅限 stdio。健康检查 `GET /healthz`。
+Codex / Claude Code / Cursor / VS Code 配置、反代与运维说明见 [`docs/remote.md`](docs/remote.md)；
+HTTP 外层错误码登记见 [`error-codes.md`](error-codes.md)。
+
 ```powershell
 cd mcp
 npm test
@@ -283,6 +297,7 @@ cd ..
 node test/query/local_root.js       # 浏览器本地数据根登记逻辑（Node 模拟 FSA 句柄）
 node test/agent/web-link.e2e.mjs    # 旧网页联动链路回归（需 Edge/Chrome 与带 fastapi/gradio 的 Python，可用 PAE_PYTHON 指定）
 node test/agent/local-root.e2e.mjs  # 工作台授权/自动登记/自动绑定真实浏览器 + 真实 stdio MCP 端到端
+node test/agent/mcp-capability.e2e.mjs  # 外部 MCP 客户端能力验收：工作台清单→基线→候选比较→应用→读回→组/页切换拒绝→HTTP 抽查（52 项）
 bash test/run.sh   # 仓库回归（若当前环境缺少依赖会如实说明并跑对应替代）
 ```
 
@@ -297,15 +312,19 @@ bash test/run.sh   # 仓库回归（若当前环境缺少依赖会如实说明�
 - `host.test.mjs`：ftrace/xlsx、字段与缺失
 - `community.test.mjs` / `groups.test.mjs` / `skills.test.mjs` / `coverage.test.mjs`：快照筛选、在线/快照/不可达区分、无数据组独立查询、响应字节上限、清单越界拒绝、技能语义、覆盖表、`prepare-group` 脚本与组隔离
 - `web-link.test.mjs`：模拟中继下的网页联动（未配置、配对不泄令牌、显式绑定、注入与显式 group 覆盖、多卡映射、旧版本拒绝、超时、断线回退、页面上下文白名单与最近操作）
-- `test/test_web_link.py`：同源中继接口、令牌校验、会话隔离、配对码过期与重新生成（旧码失效、替换前连接与绑定可用、跨会话隔离）、版本过期、组绑定与定位回执
+- `web-memory.test.mjs`：已配对在线且当前页为显存计算时，get_memory_context 返回网页实时状态（无数据根/绑定也可用，group:null 视为未传）；estimate_memory 无显式 group 按网页已验证参数计算、显式参数覆盖；仅校验通过的最新 result 才继承每卡权重与 max_model_len/gpu_memory_utilization/chat_template/max_num_seqs_per_rank/block_size，换 model/quantization/并行即丢弃旧权重；页面空白/失败不静默回退默认组；断线/不可达报告可操作状态；其他页有有效绑定时沿用旧合同
+- `web-apply.test.mjs`：get_workbench_mounts 无数据根也能读网页工作台挂载清单与本地登记状态（含未配对可操作提示）；apply_scheduler_params 回执保留精确值 8888（不被滑块步长舍入）、返回 done/preempts 与带单位 s 的 TTFT/TPOT 均值及 p50/p90/p99 尾延迟、固定客户端负载；空参数/组切换 409/页面拒绝回执透传；apply_memory_params 回执返回页面 result（gib/concurrency）
+- `http.test.mjs`：真实 SDK 经 Streamable HTTP 完成 initialize/list/call、GET SSE 与 DELETE；无令牌/错误令牌 401、Origin 默认拒绝与白名单放行；两客户端分别配对互不可见、并发不串会话；DELETE 与断线恢复后旧会话 404；外层错误恰为顶层 code/中文 message/requestId；流式超长请求体可靠返回 413；HTTP 模式禁止全局配对码
+- `test/test_web_link.py`：同源中继接口、令牌校验、会话隔离、配对码过期与重新生成（旧码失效、替换前连接与绑定可用、跨会话隔离）、版本过期、组绑定与定位回执、工作台挂载清单上下文（未登记根也保留组/源/登记状态）、/apply 参数应用生命周期（精确值、点号键并入并行嵌套、组切换/版本过期拒绝、页面拒绝回执透传）
 - `test/query/local_root.js`：数据根授权、根标记、源复制与清单、重命名/移除/重试/撤销/并发/删除组等登记语义（55 项检查）
-- `test/agent/web-link.e2e.mjs`：真实浏览器页面与真实 stdio MCP 全链路（真实点击组卡/选择/定位、同一标签页切页、调度参数修改与仿真摘要、Host 选文件/线程、显存参数与结果、工作台切组、多标签隔离、断开与刷新重连），自验通过 101 项检查
-- `test/agent/local-root.e2e.mjs`：网页授权根、建组并添加数据源后的自动登记/自动绑定、按稳定 ID 切组查询、定位回执、重命名、移除 Host、刷新、第二标签页与空组未绑定，自验通过 68 项检查
+- `test/agent/web-link.e2e.mjs`：真实浏览器页面与真实 stdio MCP 全链路（真实点击组卡/选择/定位、同一标签页切页、调度参数修改与仿真摘要、Host 选文件/线程、显存参数与结果、工作台切组、多标签隔离、断开与刷新重连），自验通过 118 项检查
+- `test/agent/local-root.e2e.mjs`：网页授权根、建组并添加数据源后的自动登记/自动绑定、按稳定 ID 切组查询、定位回执、重命名、移除 Host、刷新、第二标签页与空组未绑定，自验通过 71 项检查
+- `test/agent/mcp-capability.e2e.mjs`：外部 MCP 客户端能力验收（详见 [`docs/capability-map.md`](docs/capability-map.md)）：未绑定数据根读工作台清单、读调度基线、批量比较候选不改表单、应用 mnbt=8888 精确写入并读回网页结果、组切换 `group_mismatch` 与离开调度页 `page_not_ready` 拒绝、Streamable HTTP 入口手动配对后同样读取，自验通过 52 项检查
 - 所有测试先以失败用例形式落地再实现；`npm run lint` 对全部源文件做语法/风格检查。
 
 ## 已知限制与范围
 
-- 本服务是本地 stdio 服务，不监听端口，不做 HTTP 服务端；不实现任何终端命令、代理、任意文件读取或漏洞利用工具。
+- 默认是本地 stdio 服务；另可选 Streamable HTTP `/mcp` 入口（`bin/pae-mcp-http.js`，见 [`docs/remote.md`](docs/remote.md)），HTTP 模式强制 Bearer、默认只监听 localhost。不实现任何终端命令、代理、任意文件读取或漏洞利用工具。
 - 不直接读取浏览器 IndexedDB；工作台自动登记会把原始分析文件复制到授权数据根并写清单，手工方式则按上面的清单放入原始文件。MCP 只读数据根，网页离线时已登记数据仍可独立分析。
 - 工作台自动登记依赖支持 File System Access API 的 Chromium/Edge 与安全上下文（HTTPS 或 localhost）；首次选择根、刷新或权限被撤销后可能需要用户在页面手势重新授权，MCP 不能代选目录或绕过浏览器权限。只复制分析必需文件，移除挂载/删除组不删除用户原始文件。
 - 调度 PD 分离的速度/指标与混合共用的调度引擎建模一致（引擎本身未对 PD 做单独公式），输出形态与输入识别已区分。

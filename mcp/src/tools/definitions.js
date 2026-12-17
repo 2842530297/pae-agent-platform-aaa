@@ -101,13 +101,13 @@ for (const item of profiling) register(item);
 
 register({
   name: "get_memory_context",
-  description: "读取显存计算的当前状态：可用的 Profiling / 服务日志预填参数及其来源、解析后的模型/设备/并行/长度参数；不算 GiB。显式配置的预览参数优先于日志预填。",
+  description: "读取显存计算的当前状态：网页显存计算页实时参数与已算出的 result（gib / pool / concurrency 及来源），以及 Profiling / 服务日志预填参数。问当前显存并发、或刚改显存参数后，先调用本工具读已有 result；只有参数变化或没有现成结果时才用 estimate_memory 做 what-if。",
   inputSchema: object({ group: GROUP }),
 });
 
 register({
   name: "estimate_memory",
-  description: "用本地 KV Cache 计算引擎估算每 rank 可用 KV 与预算链（GiB）。复用内置模型/硬件目录；可覆盖 model、quantization、device_type、num_npus、tp/dp/ep、input_len/output_len、chat_template、max_model_len、max_num_seqs、max_num_batched_tokens、gpu_memory_utilization、block_size、num_speculative_tokens、kv_cache_memory_gb、checkpoint_weight_gb_per_npu。没有 Profiling/日志也能显式计算；数字只来自本工具返回。",
+  description: "用本地 KV Cache 计算引擎做显存 what-if：估算每 rank 可用 KV 与预算链（GiB）。仅当参数变化或网页/数据组没有现成 result 时才调用；已有网页 result 时优先 get_memory_context.result，不要重复估算。可覆盖 model、quantization、device_type、num_npus、tp/dp/ep、input_len/output_len、chat_template、max_model_len、max_num_seqs、max_num_batched_tokens、gpu_memory_utilization、block_size、num_speculative_tokens、kv_cache_memory_gb、checkpoint_weight_gb_per_npu；无网页/日志时也能显式计算。数字只来自本工具返回。",
   inputSchema: object({
     group: GROUP,
     model: { type: "string", minLength: 1, maxLength: 128 },
@@ -249,7 +249,13 @@ register({
 
 register({
   name: "get_web_context",
-  description: "读取已配对网页会话的当前数据组、当前卡与当前选择（选择版本），以及本机数据组绑定关系。未配置/未配对/断线时返回可操作提示；回包不含令牌与原始数据。",
+  description: "读取已配对网页会话的当前页面（page / page_state 摘要）、当前数据组、卡与选择（版本），以及本机数据组绑定关系。问「当前页在做什么 / 刚改了什么参数」时优先调用本工具。未配置/未配对/断线时返回可操作提示；回包不含令牌与原始数据。",
+  inputSchema: object({}),
+});
+
+register({
+  name: "get_workbench_mounts",
+  description: "读取网页工作台实际显示的挂载清单：每个数据组的 id/名称、挂载源类型（profiling/log/logP/logD/plot/stats/host）、显示文件名，以及该组的本地登记状态（mcp.status / registered / local_group / error）。即使 PAE_MCP_DATA_ROOT 未配置或该组未登记，只要网页仍持有挂载信息即可返回清单；原始文件与本机路径不上报。",
   inputSchema: object({}),
 });
 
@@ -284,6 +290,57 @@ register({
     expected_version: { type: "integer", minimum: 0 },
     wait_ms: { type: "integer", minimum: 50, maximum: 15000 },
   }, ["kind"]),
+});
+
+const APPLY_GROUP = { type: "string", minLength: 1, maxLength: 128, description: "预期网页数据组 id；不传则用网页当前组。页面或组切换后服务端会拒绝把旧请求应用到新目标" };
+const APPLY_VERSION = { type: "integer", minimum: 0, description: "预期选择版本；不传则用网页当前版本，变化后返回 stale_selection" };
+const APPLY_WAIT = { type: "integer", minimum: 50, maximum: 15000, description: "等待网页回执的毫秒数" };
+
+register({
+  name: "apply_scheduler_params",
+  description: "把调度参数应用到网页调度仿真页：写入准确值（不被滑块步长舍入）、触发网页重新仿真，并返回回执（实际应用参数、完成请求数 done、抢占数 preempts、带单位 s 的 TTFT/TPOT 均值与尾延迟 p50/p90/p99）。预试算用 simulate_scheduler（不碰表单）；本工具是正式应用，仅当网页当前在调度仿真页且数据组未切换时生效。可覆盖 mnbt、mns、mml、kv_tokens、block_size、chunked、long_th、policy、srf_th、long_max_wait_ms、prefix_cache、prefix_hit、mode、rate、client_c、req_num、pd_mode、p_parallel、d_parallel。",
+  inputSchema: object({
+    mnbt: { type: "integer", minimum: 16, maximum: 10000000 },
+    mns: { type: "integer", minimum: 1, maximum: 100000 },
+    mml: { type: "integer", minimum: 64, maximum: 10000000 },
+    kv_tokens: { type: "integer", minimum: 1024, maximum: 1000000000000 },
+    block_size: { type: "integer", minimum: 1, maximum: 65536 },
+    chunked: { type: "boolean" },
+    long_th: { type: "integer", minimum: 0, maximum: 10000000 },
+    max_pp: { type: "integer", minimum: 1, maximum: 1024 },
+    policy: { type: "string", enum: ["fcfs", "srf"] },
+    srf_th: { type: "integer", minimum: 1, maximum: 10000000 },
+    long_max_wait_ms: { type: "number", minimum: 0, maximum: 3600000 },
+    prefix_cache: { type: "boolean" },
+    prefix_hit: { type: "number", minimum: 0, maximum: 1 },
+    mode: { type: "string", enum: ["closed", "open", "rate"] },
+    rate: { type: "number", minimum: 0.01, maximum: 1000000 },
+    client_c: { type: "integer", minimum: 1, maximum: 100000 },
+    req_num: { type: "integer", minimum: 0, maximum: 1000000000 },
+    pd_mode: { type: "string", enum: ["colocated", "disagg"] },
+    p_parallel: { type: "object", additionalProperties: false, properties: { dp: { type: "integer", minimum: 1 }, tp: { type: "integer", minimum: 1 }, pp: { type: "integer", minimum: 1 }, ep: { type: "integer", minimum: 1 } } },
+    d_parallel: { type: "object", additionalProperties: false, properties: { dp: { type: "integer", minimum: 1 }, tp: { type: "integer", minimum: 1 }, pp: { type: "integer", minimum: 1 }, ep: { type: "integer", minimum: 1 } } },
+    expected_group_id: APPLY_GROUP,
+    expected_version: APPLY_VERSION,
+    wait_ms: APPLY_WAIT,
+  }),
+});
+
+register({
+  name: "apply_memory_params",
+  description: "把显存参数应用到网页显存计算页：写入准确值、触发页面重算，并返回回执（页面 result：gib / pool / concurrency）。预试算用 estimate_memory（不碰表单）；本工具是正式应用，仅当网页当前在显存计算页且数据组未切换时生效。可覆盖 model、quantization、device_type、num_npus、tp、input_len、output_len。",
+  inputSchema: object({
+    model: { type: "string", minLength: 1, maxLength: 128 },
+    quantization: { type: "string", enum: ["bf16", "w8a8", "w4a8", "fp8", "fp4"] },
+    device_type: { type: "string", minLength: 1, maxLength: 32, pattern: "^[A-Za-z0-9 _-]+$" },
+    num_npus: { type: "integer", minimum: 1, maximum: 4096 },
+    tp: { type: "integer", minimum: 1, maximum: 1024 },
+    input_len: { type: "integer", minimum: 1, maximum: 10000000 },
+    output_len: { type: "integer", minimum: 0, maximum: 10000000 },
+    expected_group_id: APPLY_GROUP,
+    expected_version: APPLY_VERSION,
+    wait_ms: APPLY_WAIT,
+  }),
 });
 
 export const TOOLS = tools;

@@ -654,7 +654,7 @@ async function main() {
     mcpClients.push({ client, transport });
 
     const tools = await client.listTools();
-    check(tools.tools.length === 30, 'MCP 暴露 30 个工具', String(tools.tools.length));
+  check(tools.tools.length === 33, 'MCP 暴露 33 个工具（含工作台清单与应用工具）', String(tools.tools.length));
 
     const ctxBeta = await waitMcpContext(client,
       (data) => data.status === 'connected' && data.context && data.context.group_name === 'beta-web'

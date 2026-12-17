@@ -31,7 +31,7 @@
   var statusKind = 'connecting';
   var statusText = '正在连接本机联动服务…';
   var busy = false;
-  var timer = null;
+  var pollTimer = null;
   var els = null;
   var bootStarted = false;
   var bootObserver = null;
@@ -505,11 +505,104 @@
       rank_count: web && web.rankCount,
       mcp: mcp
     };
+    if (workbenchCache) context.workbench = workbenchCache;
     return prune(context);
   }
 
+  /* ---------------- 工作台挂载清单（只上报元数据） ---------------- */
+  var MAX_WORKBENCH_GROUPS = 32;
+  var MAX_WORKBENCH_SOURCES = 12;
+  var workbenchCache = null;
+  var workbenchLoadP = null;
+  var tickCount = 0;
+  var lastTickError = null;
+  var busySince = 0;
+
+  function mountFileName(label) {
+    if (label === null || label === undefined) return null;
+    var text = String(label).replace(/[\\/]+/g, '/');
+    text = text.slice(text.lastIndexOf('/') + 1).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!text || text === '.' || text === '..') return null;
+    return text.slice(0, 200);
+  }
+
+  function mountSource(type, label) {
+    var name = mountFileName(label);
+    return name ? { type: type, name: name } : null;
+  }
+
+  function pushMount(sources, source) {
+    if (!source || sources.length >= MAX_WORKBENCH_SOURCES) return;
+    sources.push(source);
+  }
+
+  async function collectWorkbench() {
+    var api = root.PA || {};
+    var group = api.group;
+    var lr = api.localRoot;
+    var store = api.store;
+    if (!group || typeof group.list !== 'function' || typeof group.get !== 'function') return null;
+    var list;
+    try { list = await Promise.resolve(group.list()); } catch (e) { return null; }
+    if (!Array.isArray(list)) return null;
+    var groups = [];
+    for (var i = 0; i < list.length && groups.length < MAX_WORKBENCH_GROUPS; i++) {
+      var meta = list[i] || {};
+      var gid = typeof meta.id === 'string' ? meta.id : '';
+      if (!gid) continue;
+      var rec = null;
+      try { rec = await Promise.resolve(group.get(gid)); } catch (e) { rec = null; }
+      var members = rec && rec.members ? rec.members : {};
+      var sources = [];
+      // Profiling 只上报数据集显示名，不上报目录句柄或本机路径
+      if (members.profiling) {
+        var dsName = null;
+        try {
+          if (store && typeof store.getMeta === 'function') {
+            var dsMeta = await Promise.resolve(store.getMeta(members.profiling));
+            dsName = dsMeta && dsMeta.name ? dsMeta.name : null;
+          }
+        } catch (e) { /* 记录缺失时用数据集 id 兜底 */ }
+        pushMount(sources, mountSource('profiling', dsName || members.profiling));
+      }
+      var scheduler = members.scheduler && typeof members.scheduler === 'object' ? members.scheduler : {};
+      ['log', 'logP', 'logD', 'plot', 'stats'].forEach(function (slot) {
+        pushMount(sources, mountSource(slot, scheduler[slot]));
+      });
+      pushMount(sources, mountSource('host', members.host));
+      var groupOut = {
+        id: String(gid).slice(0, 128),
+        name: String(rec && rec.name || meta.name || gid).slice(0, 200),
+        sources: sources
+      };
+      try {
+        if (lr && typeof lr.statusOf === 'function') groupOut.mcp = lr.statusOf(gid);
+      } catch (e) { /* 本地登记状态缺失不影响挂载清单 */ }
+      groups.push(groupOut);
+    }
+    return { ready: true, groups: groups };
+  }
+
+  function refreshWorkbench() {
+    if (workbenchLoadP) return workbenchLoadP;
+    workbenchLoadP = collectWorkbench().then(function (value) {
+      workbenchCache = value;
+      workbenchLoadP = null;
+    }, function (error) {
+      lastTickError = String((error && error.message) || error);
+      workbenchCache = null;
+      workbenchLoadP = null;
+    });
+    return workbenchLoadP;
+  }
+
   async function requestJson(path, options) {
-    var response = await root.fetch(linkUrl(path), Object.assign({ credentials: 'same-origin' }, options || {}));
+    var opts = Object.assign({ credentials: 'same-origin' }, options || {});
+    // 联动请求有界：中继偶发挂起时不阻塞轮询循环
+    if (root.AbortSignal && typeof root.AbortSignal.timeout === 'function') {
+      opts.signal = root.AbortSignal.timeout(5000);
+    }
+    var response = await root.fetch(linkUrl(path), opts);
     var data = null;
     try { data = await response.json(); } catch (e) { data = null; }
     return { status: response.status, data: data };
@@ -559,21 +652,51 @@
   }
 
   async function handleCommand(command, polledContext) {
-    var target = command && command.target;
     var context = contextWithPage(readSnapshot());
     if (contextRootId(context) !== contextRootId(polledContext)) return;
     if (!command || command.expected_version !== state.version) {
       await sendAck(command, { ok: false, code: 'stale_selection', message: '网页当前选择已经变化，旧定位请求未应用' }, context, false);
       return;
     }
+    // 数据组隔离：指令签发时的组与当前组不一致时拒绝应用（不把旧请求写到新目标）
+    if (command.expected_group_id && context.group_id !== command.expected_group_id) {
+      await sendAck(
+        command,
+        { ok: false, code: 'group_mismatch', message: '网页当前数据组已切换，拒绝把旧请求应用到新数据组' },
+        context,
+        false
+      );
+      return;
+    }
     var result = null;
     try {
-      var frame = workloadFrame();
-      var win = frame && frame.contentWindow;
-      if (!win || !win.PA || !win.PA.ui || typeof win.PA.ui.webLocate !== 'function') {
-        result = { ok: false, code: 'web_not_ready', message: '负载分析页面尚未打开，请先切换到负载分析页' };
+      var kind = command.kind || 'locate';
+      if (kind === 'locate') {
+        var frame = workloadFrame();
+        var win = frame && frame.contentWindow;
+        if (!win || !win.PA || !win.PA.ui || typeof win.PA.ui.webLocate !== 'function') {
+          result = { ok: false, code: 'web_not_ready', message: '负载分析页面尚未打开，请先切换到负载分析页' };
+        } else {
+          result = await boundedCommand(
+            function () { return win.PA.ui.webLocate(command.target); },
+            6000,
+            function () { return { ok: false, code: 'locate_timeout', message: '网页定位执行超时，请稍后重试' }; }
+          );
+        }
+      } else if (kind === 'scheduler_params') {
+        result = await boundedCommand(
+          function () { return applySchedulerParams(command); },
+          8000,
+          function () { return { ok: false, code: 'apply_timeout', message: '网页应用调度参数超时' }; }
+        );
+      } else if (kind === 'memory_params') {
+        result = await boundedCommand(
+          function () { return applyMemoryParams(command); },
+          12000,
+          function () { return { ok: false, code: 'apply_timeout', message: '网页应用显存参数超时' }; }
+        );
       } else {
-        result = await win.PA.ui.webLocate(target);
+        result = { ok: false, code: 'unsupported_command', message: '未知的指令类型：' + String(kind).slice(0, 40) };
       }
     } catch (e) {
       result = { ok: false, code: 'locate_failed', message: '网页无法应用这次定位' };
@@ -586,7 +709,7 @@
       var newContext = contextWithPage(snapshot);
       state.last_context_key = JSON.stringify(newContext);
       saveState();
-      await sendAck(command, { ok: true }, newContext, true);
+      await sendAck(command, { ok: true, applied: result.applied }, newContext, true);
       setStatus('paired', '已应用 Agent 定位请求');
     } else {
       await sendAck(
@@ -601,6 +724,117 @@
       );
       setStatus('paired', (result && result.message) || '网页无法应用这次定位');
     }
+  }
+
+  var SCHEDULER_APPLY_KEY_MAP = {
+    mnbt: 'mnbt', mns: 'mns', mml: 'mml', kv_tokens: 'kvTokens', block_size: 'blockSize',
+    chunked: 'chunked', long_th: 'longTh', max_pp: 'maxPP', policy: 'policy', srf_th: 'srfTh',
+    long_max_wait_ms: 'longMaxWaitMs', prefix_cache: 'prefixCache', prefix_hit: 'prefixHit',
+    mode: 'mode', rate: 'rate', client_c: 'clientC', req_num: 'reqNum', pd_mode: 'pdMode',
+    p_parallel: 'pParallel', d_parallel: 'dParallel'
+  };
+
+  function applySchedulerParams(command) {
+    var page = pageInfo();
+    if (page.id !== 'vllm-scheduler') {
+      return Promise.resolve({
+        ok: false, code: 'page_not_ready',
+        message: '网页不在调度仿真页，无法应用调度参数；请先切到调度仿真页'
+      });
+    }
+    var api = frameApi('frame-scheduler', 'scheduler');
+    if (!api || typeof api.simulate !== 'function') {
+      return Promise.resolve({ ok: false, code: 'web_not_ready', message: '调度仿真页查询桥尚未就绪' });
+    }
+    var raw = command.params || {};
+    var over = {};
+    Object.keys(SCHEDULER_APPLY_KEY_MAP).forEach(function (key) {
+      if (raw[key] !== undefined && raw[key] !== null) over[SCHEDULER_APPLY_KEY_MAP[key]] = raw[key];
+    });
+    if (!Object.keys(over).length) {
+      return Promise.resolve({ ok: false, code: 'invalid_params', message: '调度参数为空' });
+    }
+    try {
+      var st = api.simulate(over);
+      if (!st || !st.ready) {
+        return Promise.resolve({
+          ok: false, code: 'apply_failed',
+          message: (st && st.error) || '调度仿真页尚未完成仿真'
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        applied: {
+          ready: true,
+          params: schedulerParams(st.params),
+          metrics: schedulerMetrics(st.metrics),
+          dataset: st.dataset,
+          pd_mode: st.pdMode,
+          precision: st.precision && st.precision.tier ? st.precision.tier : (st.precision || null),
+          error: st.error || null
+        }
+      });
+    } catch (e) {
+      return Promise.resolve({ ok: false, code: 'apply_failed', message: '网页应用调度参数失败' });
+    }
+  }
+
+  function applyMemoryParams(command) {
+    var page = pageInfo();
+    if (page.id !== 'kv-calculator') {
+      return Promise.resolve({
+        ok: false, code: 'page_not_ready',
+        message: '网页不在显存计算页，无法应用显存参数；请先切到显存计算页'
+      });
+    }
+    var api = frameApi('frame-kv', 'memory');
+    if (!api || typeof api.apply !== 'function') {
+      return Promise.resolve({ ok: false, code: 'web_not_ready', message: '显存计算页查询桥尚未就绪' });
+    }
+    var raw = command.params || {};
+    var over = {};
+    ['model', 'quantization', 'device_type', 'num_npus', 'tp', 'input_len', 'output_len']
+      .forEach(function (key) {
+        if (raw[key] !== undefined && raw[key] !== null) over[key] = raw[key];
+      });
+    if (!Object.keys(over).length) {
+      return Promise.resolve({ ok: false, code: 'invalid_params', message: '显存参数为空' });
+    }
+    try {
+      var st = api.apply(over);
+      if (!st || st.error) {
+        return Promise.resolve({
+          ok: false, code: 'apply_failed',
+          message: (st && st.error) || '显存计算页应用参数失败'
+        });
+      }
+      return Promise.resolve({ ok: true, applied: { ready: true, result: st, error: null } });
+    } catch (e) {
+      return Promise.resolve({ ok: false, code: 'apply_failed', message: '网页应用显存参数失败' });
+    }
+  }
+
+  /* 指令执行上限：网页操作（定位/参数应用）在浏览器侧有界执行，
+   * 避免异步回执迟迟不来把联动轮询卡死；超时也照常回执（明确失败码）。 */
+  function boundedCommand(promiseFactory, timeoutMs, onTimeout) {
+    return new Promise(function (resolve) {
+      var timer = null;
+      var settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        if (timer) root.clearTimeout(timer);
+        resolve(value);
+      }
+      timer = root.setTimeout(function () {
+        finish((onTimeout && onTimeout()) || { ok: false, code: 'command_timeout', message: '网页执行指令超时' });
+      }, timeoutMs);
+      Promise.resolve()
+        .then(promiseFactory)
+        .then(finish, function () {
+          finish({ ok: false, code: 'command_failed', message: '网页执行指令失败' });
+        });
+    });
   }
 
   async function sendAck(command, result, context, bumpVersion) {
@@ -645,10 +879,23 @@
   }
 
   async function tick() {
-    if (busy) return;
+    if (busy) {
+      // 看门狗：单轮执行超过 12s 视为联动轮询卡死，强制复位后继续（不阻塞网页其他功能）
+      if (busySince && Date.now() - busySince > 12000) {
+        busy = false;
+        busySince = 0;
+        lastTickError = 'watchdog:busy_reset';
+      } else {
+        return;
+      }
+    }
     busy = true;
+    busySince = Date.now();
     try {
       if (!state.session_id) await createSession();
+      // 工作台摘要每 ~4.5s 刷新一次（IndexedDB 汇总，不占用每次轮询）
+      tickCount += 1;
+      if (tickCount % 5 === 1) refreshWorkbench();
       var snapshot = readSnapshot();
       observeChanges(snapshot);
       var context = syncContext(contextWithPage(snapshot));
@@ -678,12 +925,18 @@
       }
       if (response.data.pending_command) await handleCommand(response.data.pending_command, context);
     } catch (e) {
+      lastTickError = String((e && e.message) || e);
       setStatus('error', '无法连接本机联动服务，页面其他功能不受影响');
     } finally {
       busy = false;
-      render();
-      if (timer) root.clearTimeout(timer);
-      timer = root.setTimeout(tick, POLL_MS);
+      busySince = 0;
+      try {
+        render();
+      } catch (renderError) {
+        lastTickError = 'render:' + String((renderError && renderError.message) || renderError);
+      }
+      // 轮询周期由 start() 启动的 setInterval 统一驱动，单轮不再自行续期，
+      // 配合 busy 看门狗，联动轮询循环在网页生命周期内不会因单轮异常永久停摆。
     }
   }
 
@@ -844,6 +1097,9 @@
     } else {
       els.expiry.textContent = '';
     }
+    // 面板折叠时不读取页面快照：避免每次轮询都同步访问工作负载 iframe
+    // （同进程 iframe 的重渲染会拖住联动轮询），打开面板时才刷新详情。
+    if (els.panel && els.panel.hidden) return;
     var context = contextWithPage(readSnapshot());
     var lines = [];
     lines.push('当前页面：' + pageInfo().title);
@@ -869,7 +1125,15 @@
       setStatus('error', '当前浏览器不支持网页联动');
       return;
     }
-    tick();
+    refreshWorkbench();
+    try {
+      // 本地数据根登记状态变化时立即刷新工作台摘要
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('pae-local-root-change', function () { refreshWorkbench(); }, false);
+      }
+    } catch (e) { /* 事件监听失败不阻塞 */ }
+    if (!pollTimer) pollTimer = root.setInterval(function () { void tick(); }, POLL_MS);
+    void tick();
   }
 
   function boot() {

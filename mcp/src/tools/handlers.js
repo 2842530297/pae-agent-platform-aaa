@@ -11,7 +11,8 @@ import { handlerGetHostContext } from "./host.js";
 import { handleSearchCommunityPrs } from "./community.js";
 import { handleActivateSkill, handleListSkills, handleReadSkillFile, handleSkillDetect } from "./skills.js";
 import {
-  handleBindWebGroup, handleGetWebContext, handleLocateWeb, handlePairWebSession,
+  handleApplyMemoryParams, handleApplySchedulerParams, handleBindWebGroup, handleGetWebContext,
+  handleGetWorkbenchMounts, handleLocateWeb, handlePairWebSession,
 } from "./web.js";
 
 export const HANDLERS = {
@@ -43,6 +44,9 @@ export const HANDLERS = {
   skill_detect: handleSkillDetect,
   pair_web_session: handlePairWebSession,
   get_web_context: handleGetWebContext,
+  get_workbench_mounts: handleGetWorkbenchMounts,
   bind_web_group: handleBindWebGroup,
   locate_web: handleLocateWeb,
+  apply_scheduler_params: handleApplySchedulerParams,
+  apply_memory_params: handleApplyMemoryParams,
 };

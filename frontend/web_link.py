@@ -124,7 +124,7 @@ def _clean_selection(value: Any) -> Optional[Dict[str, Any]]:
     kind = _clean_str(value.get("kind"), 24)
     if kind:
         cleaned["kind"] = kind
-    for field in ("passIdx", "chunkK", "w0", "w1", "t0", "t1", "layerJ"):
+    for field in ("passIdx", "chunkK", "w0", "w1", "t0", "t1", "layerJ", "spec", "specStep", "st"):
         number = _clean_int(value.get(field))
         if number is not None:
             cleaned[field] = number
@@ -144,6 +144,9 @@ def _clean_card(value: Any) -> Optional[Dict[str, Any]]:
     index = _clean_int(value.get("index"))
     if index is not None:
         cleaned["index"] = index
+    key = _clean_str(value.get("key"), 128)
+    if key:
+        cleaned["key"] = key
     rank = _clean_rank(value.get("rank"))
     if rank is not None:
         cleaned["rank"] = rank
@@ -534,6 +537,87 @@ def _clean_host_state(value: Any) -> Optional[Dict[str, Any]]:
     })
 
 
+APPLY_KINDS = {"scheduler_params", "memory_params"}
+
+
+def _clean_apply_params(kind: str, value: Any) -> Optional[Dict[str, Any]]:
+    """参数应用指令的参数清洗：只放行 PARAM_ACTION_FIELDS 白名单，点号键并入并行嵌套。"""
+    if kind not in APPLY_KINDS or not isinstance(value, dict):
+        return None
+    fields = PARAM_ACTION_FIELDS.get(kind, set())
+    cleaned: Dict[str, Any] = {}
+    for key in fields:
+        if key not in value or value[key] is None:
+            continue
+        raw = value[key]
+        if "." in key:
+            parent, child = key.split(".", 1)
+            if parent not in ("p_parallel", "d_parallel") or not re.fullmatch(r"[A-Za-z]+", child):
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                continue
+            number = _clean_number(raw)
+            if number is not None:
+                cleaned.setdefault(parent, {})[child] = number
+            continue
+        if key in ("chunked", "prefix_cache"):
+            if isinstance(raw, bool):
+                cleaned[key] = raw
+            continue
+        if key in ("policy", "mode", "pd_mode", "model", "quantization", "device_type"):
+            limit = 120 if key == "model" else 32
+            text = _clean_str(raw, limit)
+            if text:
+                cleaned[key] = text
+            continue
+        if key in ("p_parallel", "d_parallel"):
+            parallel = _clean_scheduler_parallel(raw)
+            if parallel is not None:
+                cleaned[key] = parallel
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        number = _clean_number(raw)
+        if number is not None:
+            cleaned[key] = number
+    return cleaned or None
+
+
+def _clean_apply_result(kind: str, value: Any) -> Optional[Dict[str, Any]]:
+    """浏览器应用参数后的回执：只保留页面摘要（实际应用参数 / 指标 / 状态），有界清洗。"""
+    if kind not in APPLY_KINDS or not isinstance(value, dict):
+        return None
+    cleaned: Dict[str, Any] = {}
+    if isinstance(value.get("ready"), bool):
+        cleaned["ready"] = value["ready"]
+    error = _clean_str(value.get("error"), 200)
+    if error:
+        cleaned["error"] = error
+    if kind == "scheduler_params":
+        params = _clean_scheduler_params(value.get("params"))
+        if params is not None:
+            cleaned["params"] = params
+        metrics = _clean_scheduler_metrics(value.get("metrics"))
+        if metrics is not None:
+            cleaned["metrics"] = metrics
+        dataset = _clean_str(value.get("dataset"), 160)
+        if dataset:
+            cleaned["dataset"] = dataset
+        pd_mode = _clean_str(value.get("pd_mode"), 24)
+        if pd_mode:
+            cleaned["pd_mode"] = pd_mode
+        precision = _clean_str(value.get("precision"), 32)
+        if precision:
+            cleaned["precision"] = precision
+        return cleaned or None
+    if kind == "memory_params":
+        result = _clean_memory_result(value.get("result"))
+        if result is not None:
+            cleaned["result"] = result
+        return cleaned or None
+    return None
+
+
 def _clean_action(value: Any) -> Optional[Dict[str, Any]]:
     cleaned = _clean_spec(value, {
         "kind": lambda raw: _clean_str(raw, 32),
@@ -566,6 +650,59 @@ def _clean_recent_actions(value: Any) -> Optional[List[Dict[str, Any]]]:
         if action is not None:
             cleaned.append(action)
     return cleaned[-MAX_RECENT_ACTIONS:]
+
+
+MAX_WORKBENCH_GROUPS = 32
+MAX_WORKBENCH_SOURCES = 12
+
+
+def _clean_workbench_source(value: Any) -> Optional[Dict[str, Any]]:
+    return _clean_spec(value, {
+        "type": lambda raw: _clean_str(raw, 24),
+        "name": lambda raw: _clean_filename(raw),
+    })
+
+
+def _clean_workbench_group(value: Any) -> Optional[Dict[str, Any]]:
+    """工作台单个数据组的摘要：只保留组 id/名称、挂载源类型与显示文件名、本地登记状态。"""
+    if not isinstance(value, dict):
+        return None
+    cleaned = _clean_spec(value, {
+        "id": lambda raw: _clean_str(raw, 128),
+        "name": lambda raw: _clean_str(raw, 200),
+    })
+    if not cleaned or not cleaned.get("id"):
+        return None
+    if isinstance(value.get("sources"), list):
+        sources = []
+        for item in value["sources"][:MAX_WORKBENCH_SOURCES]:
+            source = _clean_workbench_source(item)
+            if source is not None and source.get("type") and source.get("name"):
+                sources.append(source)
+        if sources:
+            cleaned["sources"] = sources
+    mcp = _clean_mcp(value.get("mcp"))
+    if mcp is not None:
+        cleaned["mcp"] = mcp
+    return cleaned
+
+
+def _clean_workbench(value: Any) -> Optional[Dict[str, Any]]:
+    """工作台挂载清单：网页实际显示的组与挂载源（仅元数据，不含原始文件与本机路径）。"""
+    if not isinstance(value, dict):
+        return None
+    cleaned: Dict[str, Any] = {}
+    if isinstance(value.get("ready"), bool):
+        cleaned["ready"] = value["ready"]
+    if isinstance(value.get("groups"), list):
+        groups = []
+        for item in value["groups"][:MAX_WORKBENCH_GROUPS]:
+            group = _clean_workbench_group(item)
+            if group is not None:
+                groups.append(group)
+        if groups:
+            cleaned["groups"] = groups
+    return cleaned or None
 
 
 def _clean_page(value: Any) -> Optional[Dict[str, str]]:
@@ -632,6 +769,9 @@ def _clean_context(value: Any) -> Optional[Dict[str, Any]]:
         state = _clean_page_state(page["id"], value.get("page_state"))
         if state is not None:
             cleaned["page_state"] = state
+    workbench = _clean_workbench(value.get("workbench"))
+    if workbench is not None:
+        cleaned["workbench"] = workbench
     actions = _clean_recent_actions(value.get("recent_actions"))
     if actions is not None:
         cleaned["recent_actions"] = actions
@@ -985,13 +1125,22 @@ def _next_pending(session: _Session) -> Optional[Dict[str, Any]]:
 
 
 def _command_payload(command: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+    payload = {
         "request_id": command["request_id"],
         "expected_version": command["expected_version"],
         "target": command["target"],
         "created_at": command["created_at"],
         "expires_at": command["expires_at"],
     }
+    kind = command.get("kind")
+    if kind:
+        payload["kind"] = kind
+    if kind in APPLY_KINDS and isinstance(command.get("params"), dict):
+        payload["params"] = command["params"]
+        expected_group_id = command.get("expected_group_id")
+        if expected_group_id:
+            payload["expected_group_id"] = expected_group_id
+    return payload
 
 
 def _command_detail(command: Dict[str, Any]) -> Dict[str, Any]:
@@ -1198,6 +1347,7 @@ def create_router() -> APIRouter:
             request_id = "req-" + secrets.token_hex(8)
             command = {
                 "request_id": request_id,
+                "kind": "locate",
                 "expected_version": expected_version,
                 "target": target,
                 "status": "pending",
@@ -1217,6 +1367,84 @@ def create_router() -> APIRouter:
                     "status": "pending",
                     "expected_version": expected_version,
                     "web_group_id": command["web_group_id"],
+                    "expires_at": command["expires_at"],
+                }
+            )
+
+    @router.post("/sessions/{session_id}/apply")
+    async def apply_params(session_id: str, request: Request) -> JSONResponse:
+        """参数应用指令：只接受显式授权动作（scheduler_params / memory_params）。
+        写入准确值、由网页触发重算/重仿真并返回回执；按会话/数据组/选择版本隔离，
+        页面或数据组切换后拒绝把旧请求应用到新目标。
+        """
+        session = STORE.sessions.get(session_id)
+        if session is None:
+            return _error("session_not_found", "联动会话不存在或已过期", 404)
+        payload, parse_error = await _read_payload(request)
+        if parse_error is not None or payload is None:
+            return parse_error  # type: ignore[return-value]
+        kind = _clean_str(payload.get("kind"), 32)
+        if kind not in APPLY_KINDS:
+            return _error("invalid_kind", "kind 必须是 scheduler_params 或 memory_params", 400)
+        params = _clean_apply_params(kind, payload.get("params"))
+        if params is None:
+            return _error("invalid_params", "params 缺少合法的可应用参数", 400)
+        expected_version = _clean_version(payload.get("expected_version"), 0)
+        if expected_version is None:
+            return _error("invalid_argument", "expected_version 必须是非负整数", 400)
+        expected_group_id = _clean_str(payload.get("expected_group_id"), 128)
+        now = time.time()
+        with STORE.lock:
+            auth = _auth_error(session, request, "agent")
+            if auth is not None:
+                return auth
+            if expected_version != session.selection_version:
+                return _error(
+                    "stale_selection",
+                    "网页当前状态已经变化，请读取最新上下文后重试",
+                    409,
+                    {"current_version": session.selection_version},
+                )
+            current_group = _current_group_id(session)
+            if expected_group_id and current_group and expected_group_id != current_group:
+                return _error(
+                    "group_mismatch",
+                    "网页当前数据组已切换，拒绝把旧请求应用到新数据组",
+                    409,
+                    {"current_group_id": current_group, "expected_group_id": expected_group_id},
+                )
+            if not _browser_connected(session, now):
+                return _error("web_disconnected", "网页已断开轮询，请刷新或重新打开网页后重试", 409)
+            _prune_commands(session, now)
+            pending = [command for command in session.commands.values() if command["status"] == "pending"]
+            if len(pending) >= MAX_PENDING_COMMANDS:
+                return _error("too_many_commands", "待处理的应用请求过多，请等待网页完成后再试", 429)
+            request_id = "req-" + secrets.token_hex(8)
+            command = {
+                "request_id": request_id,
+                "kind": kind,
+                "params": params,
+                "expected_version": expected_version,
+                "expected_group_id": expected_group_id or current_group,
+                "target": None,
+                "status": "pending",
+                "created_at": now,
+                "expires_at": now + session.command_timeout_s,
+                "delivered_at": None,
+                "acked_at": None,
+                "timed_out": False,
+                "result": None,
+                "web_group_id": current_group,
+            }
+            session.commands[request_id] = command
+            session.last_agent_access = now
+            return _ok(
+                {
+                    "request_id": request_id,
+                    "status": "pending",
+                    "kind": kind,
+                    "expected_version": expected_version,
+                    "web_group_id": current_group,
                     "expires_at": command["expires_at"],
                 }
             )
@@ -1281,6 +1509,11 @@ def create_router() -> APIRouter:
                 return _error("web_root_changed", "数据根已切换，之前的定位请求已失效", 409)
             if ok_value:
                 result: Dict[str, Any] = {"ok": True}
+                kind = command.get("kind")
+                if kind in APPLY_KINDS:
+                    applied = _clean_apply_result(kind, payload.get("applied"))
+                    if applied is not None:
+                        result["applied"] = applied
             else:
                 code = _clean_str(payload.get("code"), 64)
                 if not code or not CODE_RE.match(code):

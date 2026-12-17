@@ -265,7 +265,7 @@ export async function createHttpServer(overrides = {}) {
       sendEnvelope(res, 403, "ORIGIN_NOT_ALLOWED", "浏览器跨域请求默认拒绝；如确需浏览器接入，请配置明确的来源白名单", requestId);
       return;
     }
-    if (!safeEqual(parseBearer(req.headers.authorization), config.token)) {
+    if (config.authMode === "bearer" && !safeEqual(parseBearer(req.headers.authorization), config.token)) {
       logLine(requestId, "UNAUTHORIZED", 401);
       sendEnvelope(res, 401, "UNAUTHORIZED", "需要有效的 Bearer 令牌；请携带 Authorization: Bearer <token>", requestId);
       return;

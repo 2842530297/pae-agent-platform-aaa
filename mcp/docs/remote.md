@@ -43,6 +43,7 @@ docker run -d --name pae-mcp-http --restart unless-stopped \
 | `PAE_MCP_HTTP_HOST` | `127.0.0.1` | 监听地址；容器内设 `0.0.0.0`，宿主机仍只映射 loopback |
 | `PAE_MCP_HTTP_PORT` | `8787` | 监听端口 |
 | `PAE_MCP_HTTP_TOKEN` | 无 | **必需**；Bearer 令牌，恒时比较，覆盖 `/mcp` 全部协议操作 |
+| `PAE_MCP_HTTP_AUTH` | `bearer` | `bearer`（默认，必须配置 token）或 `none`（**仅限环回绑定**：本机开发免鉴权试用；`0.0.0.0` 等非环回地址直接拒绝启动） |
 | `PAE_MCP_HTTP_ALLOWED_ORIGINS` | 空 | 逗号分隔的浏览器来源白名单；默认拒绝一切带 `Origin` 的跨域请求，不提供 CORS |
 | `PAE_MCP_HTTP_MAX_SESSIONS` | `32` | 并发 MCP 会话上限（内存） |
 | `PAE_MCP_HTTP_SESSION_IDLE_MS` | `1800000` | 会话闲置清理，默认 30 分钟 |
@@ -52,6 +53,19 @@ docker run -d --name pae-mcp-http --restart unless-stopped \
 | `PAE_MCP_WEB_PAIR_CODE` | 空 | **HTTP 模式禁止**：它是跨客户端全局一次性码；请让每个客户端 `pair_web_session` 手动配对 |
 
 TLS 由反向代理终止；示例默认 HTTP 只监听 localhost，公网暴露前必须加反代与 TLS。
+
+### 本机免鉴权（可选）
+
+只在本机试用、不想每次带 Bearer 时，可以显式关闭鉴权（仍强制环回绑定）：
+
+```bash
+export PAE_MCP_HTTP_AUTH=none
+node bin/pae-mcp-http.js          # 无需 PAE_MCP_HTTP_TOKEN
+```
+
+此时 `Authorization` 头可省略，但服务只接受来自 `127.0.0.1`/`localhost` 的客户端；
+不要把 `PAE_MCP_HTTP_AUTH=none` 与 `PAE_MCP_HTTP_HOST=0.0.0.0` 或公网反代一起使用。
+默认（不设置该变量）仍是强制 Bearer。
 
 ## 反向代理（Nginx 示例）
 

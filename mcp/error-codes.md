@@ -7,7 +7,7 @@ MCP 协议内部错误保持标准 JSON-RPC（-32700 / -32600 / -32601 / -32602 
 
 | code（HTTP 外层） | HTTP 状态 | 说明 / 触发 |
 |---|---|---|
-| `UNAUTHORIZED` | 401 | 缺少或错误的 `Authorization: Bearer <token>`；HTTP 模式强制 Bearer，无令牌拒绝启动 |
+| `UNAUTHORIZED` | 401 | 缺少或错误的 `Authorization: Bearer <token>`；默认 HTTP 模式强制 Bearer，无令牌拒绝启动。`PAE_MCP_HTTP_AUTH=none`（仅环回）时不校验该头 |
 | `ORIGIN_NOT_ALLOWED` | 403 | 请求带 `Origin` 且不在 `PAE_MCP_HTTP_ALLOWED_ORIGINS` 白名单（默认全拒） |
 | `ROUTE_NOT_FOUND` | 404 | 非 `/mcp`、非 `/healthz` 的路由 |
 | `SESSION_NOT_FOUND` | 404 | `Mcp-Session-Id` 对应会话不存在/已过期；断线/重启后需重新 initialize 并重新配对 |

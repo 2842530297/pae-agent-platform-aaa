@@ -467,3 +467,31 @@ test("PAE_MCP_WEB_PAIR_CODE 在 HTTP 模式被禁止（跨客户端全局一次�
     /PAE_MCP_WEB_PAIR_CODE|stdio/,
   );
 });
+
+test("PAE_MCP_HTTP_AUTH=none：环回绑定免鉴权也能 initialize/list；非环回绑定拒绝启动", async () => {
+  const server = await startHttpServer(httpConfig("", { authMode: "none" }));
+  try {
+    // 无 Authorization 头也能握手
+    const init = await rawRequest(server.port, {
+      headers: { "content-type": "application/json", accept: JSON_ACCEPT },
+      body: initializeBody(1),
+    });
+    assert.equal(init.json.error, undefined, JSON.stringify(init.json));
+    const sessionId = init.headers.get("mcp-session-id");
+    assert.ok(sessionId, "无鉴权模式仍返回会话 id");
+    const listed = await rawRequest(server.port, {
+      headers: { "content-type": "application/json", accept: JSON_ACCEPT, "mcp-session-id": sessionId },
+      body: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    });
+    assert.equal(listed.json.error, undefined, JSON.stringify(listed.json).slice(0, 300));
+    assert.ok(listed.json.result.tools.length >= 30);
+
+    // 非环回 + 无鉴权：拒绝启动
+    await assert.rejects(
+      startHttpServer(httpConfig("", { authMode: "none", host: "0.0.0.0" })),
+      /环回|loopback/i,
+    );
+  } finally {
+    await server.close();
+  }
+});

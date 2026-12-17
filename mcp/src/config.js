@@ -55,6 +55,8 @@ export function httpConfig(overrides = {}) {
     host: String(env.PAE_MCP_HTTP_HOST || "").trim() || "127.0.0.1",
     port: positiveInt(env.PAE_MCP_HTTP_PORT, 8787, { name: "PAE_MCP_HTTP_PORT", min: 0, max: 65535 }),
     token: String(env.PAE_MCP_HTTP_TOKEN || ""),
+    // bearer（默认）| none：none 仅允许环回绑定，供本机开发免鉴权试用
+    authMode: String(env.PAE_MCP_HTTP_AUTH || "").trim().toLowerCase() || "bearer",
     allowedOrigins: envOrigins,
     maxSessions: positiveInt(env.PAE_MCP_HTTP_MAX_SESSIONS, 32, { name: "PAE_MCP_HTTP_MAX_SESSIONS", min: 1, max: 1000 }),
     sessionIdleMs: positiveInt(
@@ -74,9 +76,17 @@ export function httpConfig(overrides = {}) {
   return merged;
 }
 
-/** HTTP 模式启动校验：强制 Bearer；禁止跨客户端全局一次性配对码；参数范围。 */
+/** HTTP 模式启动校验：默认强制 Bearer；none 仅限环回；禁止跨客户端全局一次性配对码；参数范围。 */
 export function validateHttpConfig(config) {
-  if (!config.token) {
+  if (config.authMode !== "bearer" && config.authMode !== "none") {
+    throw new Error("PAE_MCP_HTTP_AUTH 只能是 bearer 或 none");
+  }
+  if (config.authMode === "none") {
+    const loopback = ["127.0.0.1", "localhost", "::1"].includes(String(config.host || "").trim().toLowerCase());
+    if (!loopback) {
+      throw new Error("PAE_MCP_HTTP_AUTH=none 仅允许绑定环回地址（127.0.0.1/localhost），禁止无鉴权对外暴露");
+    }
+  } else if (!config.token) {
     throw new Error("PAE_MCP_HTTP_TOKEN 未配置：远程 HTTP 模式强制 Bearer 鉴权，无令牌拒绝启动");
   }
   if (config.pairCode) {
